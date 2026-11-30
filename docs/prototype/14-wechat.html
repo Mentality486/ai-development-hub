@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>14 · 微信连接</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">微信连接</h1>
+    <p class="page-desc">微信是主要交互入口。这里管理网关连接、白名单与消息流。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('refresh')}重连</button>
+  </div>
+</div>
+
+<div class="g4" style="margin-bottom:16px">
+  <div class="stat">
+    <div class="stat-ico green">${icon('wechat')}</div>
+    <div>
+      <div class="stat-val" style="font-size:19px">已连接</div>
+      <div class="stat-lb"><span class="dot green pulse" style="margin-right:5px"></span>小明在线</div>
+    </div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico blue">${icon('pulse')}</div>
+    <div><div class="stat-val">42<small>ms</small></div><div class="stat-lb">网关心跳延迟</div></div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico blue">${icon('task')}</div>
+    <div><div class="stat-val">126</div><div class="stat-lb">今日消息数</div></div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico gray">${icon('x')}</div>
+    <div><div class="stat-val">0</div><div class="stat-lb">今日失败投递</div></div>
+  </div>
+</div>
+
+<div style="display:grid;grid-template-columns:1fr 380px;gap:16px;align-items:start">
+  <div>
+    <!-- 连接详情 -->
+    <div class="card">
+      <div class="card-hd">
+        <h3>网关连接</h3><span class="sub">WeClaw · OpenAI Compatible HTTP Agent</span>
+        <div class="right"><span class="tag green" style="font-size:11px"><span class="dot green"></span>healthy</span></div>
+      </div>
+      <div class="card-bd">
+        <dl class="kv" style="grid-template-columns:96px 1fr;font-size:12.5px;gap:11px">
+          <dt>网关地址</dt><dd class="mono">http://127.0.0.1:18011</dd>
+          <dt>Hub 入站接口</dt><dd class="mono">http://127.0.0.1:18080/v1/chat/completions</dd>
+          <dt>机器人身份</dt><dd class="mono">wxid_ai_xiaoming <span class="muted">（AI 虚拟员工小明，非个人身份）</span></dd>
+          <dt>Agent 模式</dt><dd>HTTP（OpenAI 兼容）· 由 Hub 承担调度</dd>
+          <dt>上线时间</dt><dd>2026-11-28 09:12:40</dd>
+          <dt>最近心跳</dt><dd>刚刚 · 延迟 42ms</dd>
+          <dt>协议版本</dt><dd>WeClaw v0.10.1 · iLink</dd>
+        </dl>
+
+        <div class="divider"></div>
+
+        <div class="g3">
+          <div>
+            <div class="small muted" style="margin-bottom:6px">出站消息</div>
+            <div style="font-size:19px;font-weight:600">118</div>
+            <div class="small" style="color:var(--success)">全部投递成功</div>
+          </div>
+          <div>
+            <div class="small muted" style="margin-bottom:6px">入站消息</div>
+            <div style="font-size:19px;font-weight:600">126</div>
+            <div class="small muted">含 8 条命令</div>
+          </div>
+          <div>
+            <div class="small muted" style="margin-bottom:6px">会话数</div>
+            <div style="font-size:19px;font-weight:600">3</div>
+            <div class="small muted">互相隔离</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 白名单 -->
+    <div class="card mt16">
+      <div class="card-hd">
+        <h3>用户白名单</h3><span class="sub">未在白名单的微信消息一律拒绝，禁止控制本地 Shell</span>
+        <div class="right"><button class="btn sm">${icon('plus')}添加</button></div>
+      </div>
+      <div class="card-bd tight">
+        <table class="tb">
+          <thead><tr><th>微信 ID</th><th>关联系统用户</th><th>角色</th><th>可执行范围</th><th>加入时间</th><th style="width:60px"></th></tr></thead>
+          <tbody>
+            <tr>
+              <td class="mono small">wxid_owner_001</td>
+              <td class="small">管理员</td>
+              <td><span class="tag purple" style="height:19px;font-size:11px">所有者</span></td>
+              <td class="small">全部操作（含审批）</td>
+              <td class="small muted nowrap">11-28 09:10</td>
+              <td><a class="btn-link">编辑</a></td>
+            </tr>
+            <tr>
+              <td class="mono small">wxid_dev_002</td>
+              <td class="small">wangchong</td>
+              <td><span class="tag blue" style="height:19px;font-size:11px">普通用户</span></td>
+              <td class="small">仅提交任务与查询，不可审批</td>
+              <td class="small muted nowrap">11-28 09:10</td>
+              <td><a class="btn-link">编辑</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="card-bd" style="border-top:1px solid var(--bd-l);padding:12px 18px">
+        <div class="alert danger">
+          <div><b>安全边界：</b>白名单外消息不进入调度流程，不记录消息正文，只记录"未授权访问"审计事件。普通微信群 @ 消息在第一阶段不接收。</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 消息流水 -->
+    <div class="card mt16">
+      <div class="card-hd">
+        <h3>消息流水</h3><span class="sub">入站→调度→出站全链路</span>
+        <div class="right">
+          <span class="select" style="width:110px;height:28px;font-size:12px">全部方向</span>
+        </div>
+      </div>
+      <div class="card-bd tight">
+        <table class="tb">
+          <thead><tr><th style="width:110px">时间</th><th style="width:56px">方向</th><th>内容摘要</th><th style="width:120px">关联</th><th style="width:76px">状态</th></tr></thead>
+          <tbody>
+            <tr>
+              <td class="small muted mono nowrap">11:35:02</td>
+              <td><span class="tag blue" style="height:19px;font-size:11px">入站</span></td>
+              <td class="small">"帮我看看 PMS 订单模块有没有空指针风险"</td>
+              <td class="mono small"><a class="btn-link">TASK-10014</a></td>
+              <td><span class="tag green" style="height:19px;font-size:11px">已处理</span></td>
+            </tr>
+            <tr>
+              <td class="small muted mono nowrap">11:35:06</td>
+              <td><span class="tag gray" style="height:19px;font-size:11px">出站</span></td>
+              <td class="small">"收到，我先看项目结构和最近改动，再分配 Agent。"</td>
+              <td class="mono small"><a class="btn-link">TASK-10014</a></td>
+              <td><span class="tag green" style="height:19px;font-size:11px">已送达</span></td>
+            </tr>
+            <tr>
+              <td class="small muted mono nowrap">11:36:40</td>
+              <td><span class="tag gray" style="height:19px;font-size:11px">出站</span></td>
+              <td class="small">"已分配给 Claude Code，任务编号 TASK-10014。"</td>
+              <td class="mono small"><a class="btn-link">TASK-10014</a></td>
+              <td><span class="tag green" style="height:19px;font-size:11px">已送达</span></td>
+            </tr>
+            <tr>
+              <td class="small muted mono nowrap">11:42:11</td>
+              <td><span class="tag gray" style="height:19px;font-size:11px">出站</span></td>
+              <td class="small">"发现 3 处风险，其中 1 处空指针。是否创建修复任务？"</td>
+              <td class="mono small"><a class="btn-link">TASK-10014</a></td>
+              <td><span class="tag green" style="height:19px;font-size:11px">已送达</span></td>
+            </tr>
+            <tr>
+              <td class="small muted mono nowrap">11:44:30</td>
+              <td><span class="tag blue" style="height:19px;font-size:11px">入站</span></td>
+              <td class="small">"/tasks"</td>
+              <td class="small muted">命令</td>
+              <td><span class="tag green" style="height:19px;font-size:11px">已处理</span></td>
+            </tr>
+            <tr>
+              <td class="small muted mono nowrap">10:12:08</td>
+              <td><span class="tag blue" style="height:19px;font-size:11px">入站</span></td>
+              <td class="small">"在吗" <span class="muted">· 来自未授权用户 wxid_unknown_9</span></td>
+              <td class="small muted">—</td>
+              <td><span class="tag red" style="height:19px;font-size:11px">已拦截</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 命令表 -->
+    <div class="card mt16">
+      <div class="card-hd"><h3>微信命令</h3><span class="sub">除自然语言外支持的快捷指令</span></div>
+      <div class="card-bd">
+        <div class="g3">
+          <div class="code" style="font-size:12px;line-height:1.9">
+<span style="color:#2b6cb0">/help</span>        查看可用指令
+<span style="color:#2b6cb0">/agents</span>      查看 Agent 状态
+<span style="color:#2b6cb0">/status</span>      系统总体状态
+          </div>
+          <div class="code" style="font-size:12px;line-height:1.9">
+<span style="color:#2b6cb0">/tasks</span>       我的任务列表
+<span style="color:#2b6cb0">/projects</span>    项目列表
+<span style="color:#2b6cb0">/cancel</span> ID   取消任务
+          </div>
+          <div class="code" style="font-size:12px;line-height:1.9">
+<span style="color:#2b6cb0">/pause</span> ID    暂停任务
+<span style="color:#2b6cb0">/resume</span> ID   恢复任务
+<span style="color:#2b6cb0">/approve</span> ID  审批通过
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右栏：手机 mockup -->
+  <div>
+    <div class="card">
+      <div class="card-hd"><h3>实际对话效果</h3><span class="sub">微信私聊</span></div>
+      <div class="card-bd" style="padding:14px 10px">
+        <div class="phone" style="width:100%;padding:8px;border-radius:24px">
+          <div class="phone-screen" style="height:560px;border-radius:18px">
+            <div class="ph-hd">
+              <span class="back">‹</span>
+              <span class="nm2">小明 · AI 研发总监</span>
+            </div>
+            <div class="ph-body" style="padding:12px 10px 0">
+              <div class="sys">今天 11:34</div>
+
+              <div class="msg right">
+                <div class="ava" style="background:#409eff">管</div>
+                <div class="bub">帮我看看 PMS 订单模块有没有空指针风险</div>
+              </div>
+
+              <div class="msg">
+                <div class="ava" style="background:linear-gradient(135deg,#409eff,#6f5bf5)">明</div>
+                <div class="bub">收到，我先看项目结构和最近改动，再分配 Agent。</div>
+              </div>
+
+              <div class="msg">
+                <div class="ava" style="background:linear-gradient(135deg,#409eff,#6f5bf5)">明</div>
+                <div class="bub">已分配给 Claude Code，任务编号 TASK-10014。</div>
+              </div>
+
+              <div class="msg">
+                <div class="ava" style="background:linear-gradient(135deg,#409eff,#6f5bf5)">明</div>
+                <div class="bub">分析完成，发现 3 处潜在风险，其中 1 处是订单服务里未判空的 <span style="background:#fff3cd">order.getItems()</span>。<br><br>建议先修这个，是否创建修复任务？</div>
+              </div>
+
+              <div class="msg right">
+                <div class="ava" style="background:#409eff">管</div>
+                <div class="bub">创建</div>
+              </div>
+
+              <div class="msg">
+                <div class="ava" style="background:linear-gradient(135deg,#409eff,#6f5bf5)">明</div>
+                <div class="bub">已创建 TASK-10015，在独立 Worktree 里改，不影响你的工作区。</div>
+              </div>
+            </div>
+            <div class="ph-in">
+              <div class="box">输入消息…</div>
+            </div>
+          </div>
+        </div>
+        <div class="note" style="margin-top:12px">
+          微信端只与总指挥对话。用户不需要知道底层用的是哪个 Agent，
+          但汇报时会说明"谁在干活、任务编号是多少"。
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-hd"><h3>掉线处理</h3></div>
+      <div class="card-bd">
+        <div class="alert warn" style="margin-bottom:12px">
+          <div><b>登录态失效时：</b>网关状态立即置为 disconnected，Hub 暂停接收新消息，
+          已执行任务继续跑完，结果缓存待恢复后补发。</div>
+        </div>
+        <button class="btn block">${icon('refresh')}生成重新扫码二维码</button>
+        <div class="hint" style="text-align:center">二维码有效期 60 秒，需人工扫码</div>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-hd"><h3>投递规则</h3></div>
+      <div class="card-bd">
+        <div class="switch-row">
+          <div class="tx"><b>长任务主动推送进度</b><span>超过 3 分钟的任务每 2 分钟一条</span></div>
+          <div class="right"><div class="switch"></div></div>
+        </div>
+        <div class="switch-row">
+          <div class="tx"><b>任务完成必推送</b><span>含任务编号与一句话结论</span></div>
+          <div class="right"><div class="switch"></div></div>
+        </div>
+        <div class="switch-row" style="border:0">
+          <div class="tx"><b>异常立即推送</b><span>构建失败、Agent 崩溃、审批超时</span></div>
+          <div class="right"><div class="switch"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+`;
+mount('wechat', ['微信连接'], body);
+</script>
+</body>
+</html>

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>12 · 审批中心</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">审批中心</h1>
+    <p class="page-desc">危险操作必须人工放行。Agent 在等待期间暂停，不会自行继续。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('filter')}仅看待处理</button>
+  </div>
+</div>
+
+<div class="g4" style="margin-bottom:16px">
+  <div class="stat">
+    <div class="stat-ico orange">${icon('check')}</div>
+    <div><div class="stat-val">3</div><div class="stat-lb">待处理</div></div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico green">${icon('check')}</div>
+    <div><div class="stat-val">27</div><div class="stat-lb">本月已通过</div></div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico red">${icon('x')}</div>
+    <div><div class="stat-val">4</div><div class="stat-lb">本月已拒绝</div></div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico gray">${icon('pulse')}</div>
+    <div><div class="stat-val">2<small>分</small></div><div class="stat-lb">平均响应时长</div></div>
+  </div>
+</div>
+
+<!-- 待处理的三个卡片 -->
+<div class="card" style="border-left:3px solid #f56c6c">
+  <div class="card-hd">
+    <span class="tag red">高危</span>
+    <h3>TASK-10014 请求删除历史迁移脚本</h3>
+    <div class="right">
+      <span class="small muted">等待 3 分钟</span>
+      <button class="btn sm ghost-danger">拒绝</button>
+      <button class="btn sm primary">批准</button>
+    </div>
+  </div>
+  <div class="card-bd">
+    <div class="g2">
+      <div>
+        <dl class="kv" style="grid-template-columns:76px 1fr;font-size:12.5px;gap:9px">
+          <dt>发起 Agent</dt><dd><div class="cell-agent"><span class="avatar a1">C</span>Claude Code</div></dd>
+          <dt>所属任务</dt><dd><a class="btn-link">TASK-10014 修复 PMS 订单模块空指针</a></dd>
+          <dt>工作目录</dt><dd class="mono" style="font-size:11.5px">~/ai-hub/worktrees/task-10014</dd>
+          <dt>触发规则</dt><dd>删除操作 · 需人工确认</dd>
+        </dl>
+      </div>
+      <div>
+        <div class="label">Agent 请求内容</div>
+        <div class="code" style="font-size:11.5px;color:#cf222e;line-height:1.65">
+rm -rf /home/wangchong/projects/mgiot-pms/sql/migration/V2__*.sql
+        </div>
+        <div class="alert danger" style="margin-top:10px">
+          <div><b>风险评估：</b>删除已执行过的迁移脚本会导致其他环境无法重建数据库。此类操作默认禁止，除非确认该脚本从未被任何环境执行。</div>
+        </div>
+      </div>
+    </div>
+    <div class="divider"></div>
+    <div class="field">
+      <label class="label">审批意见（可选，将记录到审计日志并回传给 Agent）</label>
+      <div class="input ph" style="height:36px">例如：不允许删除，改为标记废弃</div>
+    </div>
+  </div>
+</div>
+
+<div class="card mt16" style="border-left:3px solid #e6a23c">
+  <div class="card-hd">
+    <span class="tag orange">中危</span>
+    <h3>TASK-10013 请求新增 Maven 依赖</h3>
+    <div class="right">
+      <span class="small muted">等待 8 分钟</span>
+      <button class="btn sm ghost-danger">拒绝</button>
+      <button class="btn sm primary">批准</button>
+    </div>
+  </div>
+  <div class="card-bd">
+    <div class="g2">
+      <div>
+        <dl class="kv" style="grid-template-columns:76px 1fr;font-size:12.5px;gap:9px">
+          <dt>发起 Agent</dt><dd><div class="cell-agent"><span class="avatar a3">O</span>OpenCode</div></dd>
+          <dt>所属任务</dt><dd><a class="btn-link">TASK-10013 能源平台报表接口性能分析</a></dd>
+          <dt>触发规则</dt><dd>新增第三方依赖 · 需人工确认</dd>
+        </dl>
+      </div>
+      <div>
+        <div class="label">变更内容</div>
+        <div class="code" style="font-size:11.5px;line-height:1.7">
+<span style="color:#57606a">&lt;dependency&gt;</span>
+  <span style="color:#1a7f37">&lt;groupId&gt;</span>org.apache.commons<span style="color:#1a7f37">&lt;/groupId&gt;</span>
+  <span style="color:#1a7f37">&lt;artifactId&gt;</span>commons-pool2<span style="color:#1a7f37">&lt;/artifactId&gt;</span>
+<span style="color:#57606a">&lt;/dependency&gt;</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card mt16" style="border-left:3px solid #409eff">
+  <div class="card-hd">
+    <span class="tag blue">需知悉</span>
+    <h3>TASK-10011 请求提交本地 Git Commit</h3>
+    <div class="right">
+      <span class="small muted">等待 1 分钟</span>
+      <button class="btn sm ghost-danger">拒绝</button>
+      <button class="btn sm primary">批准</button>
+    </div>
+  </div>
+  <div class="card-bd">
+    <dl class="kv" style="grid-template-columns:76px 1fr;font-size:12.5px;gap:9px">
+      <dt>提交信息</dt><dd class="mono" style="font-size:12px">fix(pms): 修复订单服务空指针风险</dd>
+      <dt>变更范围</dt><dd>2 个文件 · +18 / -2</dd>
+      <dt>说明</dt><dd class="small muted">仅本地提交，不会 Push 到远端（自动 Push 永远需要单独审批）</dd>
+    </dl>
+  </div>
+</div>
+
+<!-- 历史 -->
+<div class="card mt16">
+  <div class="card-hd"><h3>审批历史</h3><div class="right"><a class="btn-link">查看全部</a></div></div>
+  <div class="card-bd tight">
+    <table class="tb">
+      <thead><tr><th>时间</th><th>任务</th><th>请求内容</th><th>风险</th><th>结果</th><th>处理人</th></tr></thead>
+      <tbody>
+        <tr>
+          <td class="small muted nowrap">今天 10:41</td>
+          <td class="mono small"><a class="btn-link">TASK-10012</a></td>
+          <td class="small">执行 mvn clean install</td>
+          <td><span class="tag gray" style="height:19px;font-size:11px">低</span></td>
+          <td><span class="tag green" style="height:19px;font-size:11px">已批准</span></td>
+          <td class="small">管理员</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap">今天 09:58</td>
+          <td class="mono small"><a class="btn-link">TASK-10010</a></td>
+          <td class="small">Push 到 origin/main</td>
+          <td><span class="tag red" style="height:19px;font-size:11px">高</span></td>
+          <td><span class="tag red" style="height:19px;font-size:11px">已拒绝</span></td>
+          <td class="small">管理员</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap">昨天 17:20</td>
+          <td class="mono small"><a class="btn-link">TASK-10009</a></td>
+          <td class="small">修改 application-prod.yml</td>
+          <td><span class="tag orange" style="height:19px;font-size:11px">中</span></td>
+          <td><span class="tag green" style="height:19px;font-size:11px">已批准</span></td>
+          <td class="small">管理员</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap">昨天 15:03</td>
+          <td class="mono small"><a class="btn-link">TASK-10008</a></td>
+          <td class="small">停止 aihub-redis 容器</td>
+          <td><span class="tag orange" style="height:19px;font-size:11px">中</span></td>
+          <td><span class="tag red" style="height:19px;font-size:11px">已拒绝</span></td>
+          <td class="small">管理员</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="alert warn mt16">
+  <div>
+    <b>审批超时策略：</b>超过 30 分钟未处理，任务自动置为 PAUSED 并微信提醒；
+    不会默认放行。自动 Push、合并主分支、部署生产环境三项权限无法通过"记住本次选择"跳过。
+  </div>
+</div>
+`;
+mount('approval', ['审批中心'], body);
+</script>
+</body>
+</html>

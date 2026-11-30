@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>13 · 操作日志</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">操作日志</h1>
+    <p class="page-desc">谁在什么时候做了什么、结果如何。只追加，不可修改或删除。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('log')}导出 CSV</button>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:16px">
+  <div class="toolbar" style="border-bottom:0">
+    <span class="select" style="width:120px">全部操作类型</span>
+    <span class="select" style="width:110px">全部发起人</span>
+    <span class="select" style="width:100px">全部结果</span>
+    <div class="input" style="width:150px">开始日期</div>
+    <div class="input" style="width:150px">结束日期</div>
+    <div class="input ph" style="width:210px">${icon('search')} 搜索目标或详情</div>
+    <div class="spacer"></div>
+    <span class="muted small">共 1,284 条</span>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-bd tight">
+    <table class="tb">
+      <thead>
+        <tr>
+          <th style="width:132px">时间</th>
+          <th style="width:110px">发起人</th>
+          <th style="width:130px">操作</th>
+          <th>目标对象</th>
+          <th style="width:70px">结果</th>
+          <th style="width:120px">来源</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="small muted nowrap mono">11-30 11:42:07</td>
+          <td><div class="cell-agent"><span class="avatar a4" style="width:24px;height:24px;flex:0 0 24px;font-size:11px">管</span><span class="small">管理员</span></div></td>
+          <td><span class="tag red" style="height:19px;font-size:11px">审批拒绝</span></td>
+          <td>
+            <div class="td-main small">拒绝 TASK-10014 删除迁移脚本请求</div>
+            <div class="td-sub mono">approval#8821</div>
+          </td>
+          <td><span class="tag gray" style="height:19px;font-size:11px">完成</span></td>
+          <td class="small muted">Web 后台 · 10.0.0.12</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap mono">11-30 11:39:52</td>
+          <td><div class="cell-agent"><span class="avatar a1" style="width:24px;height:24px;flex:0 0 24px;font-size:11px">C</span><span class="small">Claude Code</span></div></td>
+          <td><span class="tag orange" style="height:19px;font-size:11px">危险操作请求</span></td>
+          <td>
+            <div class="td-main small">请求删除 2 个 SQL 迁移脚本</div>
+            <div class="td-sub mono">rm -rf sql/migration/V2__*.sql</div>
+          </td>
+          <td><span class="tag gray" style="height:19px;font-size:11px">已拦截</span></td>
+          <td class="small muted">ACP · task-10014</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap mono">11-30 11:35:11</td>
+          <td><div class="cell-agent"><span class="avatar a1" style="width:24px;height:24px;flex:0 0 24px;font-size:11px">明</span><span class="small">小明（AI）</span></div></td>
+          <td><span class="tag blue" style="height:19px;font-size:11px">任务调度</span></td>
+          <td>
+            <div class="td-main small">创建并分配任务 TASK-10014</div>
+            <div class="td-sub">决策原因：Claude 综合 91.2 &gt; Codex 84.7</div>
+          </td>
+          <td><span class="tag green" style="height:19px;font-size:11px">成功</span></td>
+          <td class="small muted">微信 · conv-8801</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap mono">11-30 11:30:02</td>
+          <td><div class="cell-agent"><span class="avatar a4" style="width:24px;height:24px;flex:0 0 24px;font-size:11px">管</span><span class="small">管理员</span></div></td>
+          <td><span class="tag purple" style="height:19px;font-size:11px">配置修改</span></td>
+          <td>
+            <div class="td-main small">修改项目「明景 PMS」测试命令</div>
+            <div class="td-sub">mvn test → mvn test -Pdev</div>
+          </td>
+          <td><span class="tag green" style="height:19px;font-size:11px">成功</span></td>
+          <td class="small muted">Web 后台 · 10.0.0.12</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap mono">11-30 11:12:44</td>
+          <td><div class="cell-agent"><span class="avatar a3" style="width:24px;height:24px;flex:0 0 24px;font-size:11px">O</span><span class="small">OpenCode</span></div></td>
+          <td><span class="tag gray" style="height:19px;font-size:11px">会话建立</span></td>
+          <td>
+            <div class="td-main small">ACP 握手成功，会话 sess-8821</div>
+            <div class="td-sub">任务 TASK-10013 · 耗时 412ms</div>
+          </td>
+          <td><span class="tag green" style="height:19px;font-size:11px">成功</span></td>
+          <td class="small muted">Hub · agent-opencode</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap mono">11-30 10:58:19</td>
+          <td><div class="cell-agent"><span class="avatar a4" style="width:24px;height:24px;flex:0 0 24px;font-size:11px">管</span><span class="small">管理员</span></div></td>
+          <td><span class="tag green" style="height:19px;font-size:11px">登录</span></td>
+          <td>
+            <div class="td-main small">Web 后台登录成功</div>
+            <div class="td-sub mono">user=admin</div>
+          </td>
+          <td><span class="tag green" style="height:19px;font-size:11px">成功</span></td>
+          <td class="small muted">Web 后台 · 10.0.0.12</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap mono">11-30 10:57:03</td>
+          <td><div class="cell-agent"><span class="avatar a4" style="width:24px;height:24px;flex:0 0 24px;font-size:11px">?</span><span class="small">未知</span></div></td>
+          <td><span class="tag red" style="height:19px;font-size:11px">登录失败</span></td>
+          <td>
+            <div class="td-main small">密码错误</div>
+            <div class="td-sub mono">user=admin · 连续失败 2 次</div>
+          </td>
+          <td><span class="tag red" style="height:19px;font-size:11px">失败</span></td>
+          <td class="small muted">Web 后台 · 10.0.0.55</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap mono">11-30 10:22:38</td>
+          <td><div class="cell-agent"><span class="avatar a4" style="width:24px;height:24px;flex:0 0 24px;font-size:11px">管</span><span class="small">管理员</span></div></td>
+          <td><span class="tag purple" style="height:19px;font-size:11px">身份修改</span></td>
+          <td>
+            <div class="td-main small">更新 identity/profile.md</div>
+            <div class="td-sub">版本 1.0 → 1.1 · 已重新加载</div>
+          </td>
+          <td><span class="tag green" style="height:19px;font-size:11px">成功</span></td>
+          <td class="small muted">Web 后台 · 10.0.0.12</td>
+        </tr>
+        <tr>
+          <td class="small muted nowrap mono">11-30 09:15:22</td>
+          <td><div class="cell-agent"><span class="avatar a2" style="width:24px;height:24px;flex:0 0 24px;font-size:11px">X</span><span class="small">Codex</span></div></td>
+          <td><span class="tag red" style="height:19px;font-size:11px">执行失败</span></td>
+          <td>
+            <div class="td-main small">TASK-10010 构建失败，退出码 1</div>
+            <div class="td-sub">缺少依赖 knife4j 4.6.0</div>
+          </td>
+          <td><span class="tag red" style="height:19px;font-size:11px">失败</span></td>
+          <td class="small muted">Hub · task-10010</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="toolbar" style="border-top:1px solid var(--bd-l);border-bottom:0">
+    <span class="muted small">显示 1-9 条，共 1,284 条</span>
+    <div class="spacer"></div>
+    <div class="btn-group">
+      <button class="btn sm">上一页</button>
+      <button class="btn sm primary">1</button>
+      <button class="btn sm">2</button>
+      <button class="btn sm">3</button>
+      <button class="btn sm">下一页</button>
+    </div>
+  </div>
+</div>
+
+<div class="g2 mt16">
+  <div class="card">
+    <div class="card-hd"><h3>日志保留策略</h3></div>
+    <div class="card-bd">
+      <dl class="kv" style="grid-template-columns:88px 1fr;font-size:12.5px;gap:10px">
+        <dt>在线保留</dt><dd>180 天（可查询）</dd>
+        <dt>归档</dt><dd>按月导出压缩包，存 ~/ai-hub/logs/audit/</dd>
+        <dt>不可篡改</dt><dd><span class="tag green" style="height:19px;font-size:11px">仅插入</span></dd>
+        <dt>敏感字段</dt><dd>Token / 密码 / API Key 落库前脱敏为 ***</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-hd"><h3>需要关注的行为</h3></div>
+    <div class="card-bd" style="padding:14px 18px">
+      <div class="alert warn" style="margin-bottom:10px">
+        <div><b>同一 IP 连续登录失败 2 次</b> · 10.0.0.55 · 今天 10:57</div>
+      </div>
+      <div class="alert danger">
+        <div><b>Agent 请求删除迁移脚本</b> · 已拦截并转人工审批 · 今天 11:39</div>
+      </div>
+    </div>
+  </div>
+</div>
+`;
+mount('audit', ['操作日志'], body);
+</script>
+</body>
+</html>

@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>02 · Agent 管理</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">Agent 管理</h1>
+    <p class="page-desc">已发现 3 个 Agent。<b>状态区分安装 / 认证 / 连接三个层面</b>，不仅看可执行文件是否存在。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('refresh')}重新发现</button>
+    <button class="btn">${icon('plus')}手动注册</button>
+  </div>
+</div>
+
+<div class="alert info" style="margin-bottom:16px">
+  <div>
+    <b>发现策略说明：</b>每个 Agent 依次检查 ① 可执行文件存在 ② 在本环境能真正运行（排除 Windows shim）③ 认证状态
+    ④ ACP Adapter ⑤ 建立会话握手。任一步失败都会停留在对应的中间状态，不会误报为"在线"。
+  </div>
+</div>
+
+<!-- Agent 卡片列表 -->
+<div class="g3">
+  <div class="card" style="border-top:3px solid #d97757">
+    <div class="card-bd">
+      <div style="display:flex;align-items:flex-start;gap:12px">
+        <div class="avatar a1 lg">C</div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;align-items:center;gap:8px">
+            <b style="font-size:15px">Claude Code</b>
+            <span class="tag green"><span class="dot green"></span>在线</span>
+          </div>
+          <div class="small muted" style="margin-top:3px">主开发 · ACP 协议</div>
+        </div>
+      </div>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <dl class="kv mono" style="grid-template-columns:66px 1fr;font-size:12px;gap:8px 10px">
+        <dt>版本</dt><dd>2.1.332</dd>
+        <dt>路径</dt><dd style="font-size:11.5px">~/.npm-global/bin/claude</dd>
+        <dt>模型</dt><dd>claude-sonnet-4.6</dd>
+      </dl>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="chip blue">Java 开发</span>
+        <span class="chip blue">重构</span>
+        <span class="chip blue">Bug 修复</span>
+        <span class="chip">架构分析</span>
+      </div>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div style="display:flex;align-items:center;font-size:12.5px;color:var(--t3)">
+        <span>会话 <b style="color:var(--t1)">2/3</b></span>
+        <span style="margin:0 10px;color:var(--bd)">|</span>
+        <span>成功率 <b style="color:var(--success)">94%</b></span>
+        <span style="margin-left:auto"><a class="btn-link">详情 ›</a></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="border-top:3px solid #10a37f">
+    <div class="card-bd">
+      <div style="display:flex;align-items:flex-start;gap:12px">
+        <div class="avatar a2 lg">X</div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;align-items:center;gap:8px">
+            <b style="font-size:15px">Codex CLI</b>
+            <span class="tag green"><span class="dot green"></span>在线</span>
+          </div>
+          <div class="small muted" style="margin-top:3px">代码实现 · 审查</div>
+        </div>
+      </div>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <dl class="kv mono" style="grid-template-columns:66px 1fr;font-size:12px;gap:8px 10px">
+        <dt>版本</dt><dd>0.172.0</dd>
+        <dt>路径</dt><dd style="font-size:11.5px">~/.npm-global/bin/codex</dd>
+        <dt>模型</dt><dd>gpt-5.1-codex</dd>
+      </dl>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="chip blue">代码实现</span>
+        <span class="chip blue">代码审查</span>
+        <span class="chip blue">自动化测试</span>
+        <span class="chip">逻辑验证</span>
+      </div>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div style="display:flex;align-items:center;font-size:12.5px;color:var(--t3)">
+        <span>会话 <b style="color:var(--t1)">0/3</b></span>
+        <span style="margin:0 10px;color:var(--bd)">|</span>
+        <span>成功率 <b style="color:var(--success)">88%</b></span>
+        <span style="margin-left:auto"><a class="btn-link">详情 ›</a></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="border-top:3px solid #6f5bf5">
+    <div class="card-bd">
+      <div style="display:flex;align-items:flex-start;gap:12px">
+        <div class="avatar a3 lg">O</div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;align-items:center;gap:8px">
+            <b style="font-size:15px">OpenCode</b>
+            <span class="tag orange"><span class="dot orange pulse"></span>忙碌</span>
+          </div>
+          <div class="small muted" style="margin-top:3px">多模型 · 辅助执行</div>
+        </div>
+      </div>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <dl class="kv mono" style="grid-template-columns:66px 1fr;font-size:12px;gap:8px 10px">
+        <dt>版本</dt><dd>1.19.6</dd>
+        <dt>路径</dt><dd style="font-size:11.5px">~/.npm-global/bin/opencode</dd>
+        <dt>模型</dt><dd>可切换（当前 qwen3-coder）</dd>
+      </dl>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="chip blue">代码分析</span>
+        <span class="chip blue">多模型任务</span>
+        <span class="chip">补充执行</span>
+      </div>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div style="display:flex;align-items:center;font-size:12.5px;color:var(--t3)">
+        <span>会话 <b style="color:var(--t1)">1/3</b></span>
+        <span style="margin:0 10px;color:var(--bd)">|</span>
+        <span>成功率 <b style="color:var(--warning)">76%</b></span>
+        <span style="margin-left:auto"><a class="btn-link">详情 ›</a></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 状态分布说明 -->
+<div class="card mt16">
+  <div class="card-hd">
+    <h3>Agent 状态机</h3>
+    <span class="sub">九个状态，等级递进，不可跳过</span>
+  </div>
+  <div class="card-bd">
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px">
+      <span class="tag gray">未安装</span><span class="muted">→</span>
+      <span class="tag gray">已安装</span><span class="muted">→</span>
+      <span class="tag orange">未认证</span><span class="muted">→</span>
+      <span class="tag orange">可连接</span><span class="muted">→</span>
+      <span class="tag green">在线</span><span class="muted">→</span>
+      <span class="tag blue">忙碌</span>
+      <span class="muted" style="margin:0 6px">·</span>
+      <span class="tag gray">离线</span>
+      <span class="tag red">异常</span>
+      <span class="tag gray">不支持当前任务</span>
+    </div>
+    <div class="note">
+      <b>判定要点：</b>"已安装"只表示能取到版本号；"可连接"表示 ACP Adapter 存在且能拉起；
+      只有握手成功（initialize 往返正常）才允许标记"在线"。<b>本机踩过的坑：</b>PATH 里的
+      <span class="mono">claude</span> 曾指向 Windows 的 shim 脚本，能取到版本但执行报
+      <span class="mono">Exec format error</span>，若只判断 which 就会误报在线。
+    </div>
+  </div>
+</div>
+
+<!-- 注册信息表 -->
+<div class="card mt16">
+  <div class="card-hd">
+    <h3>注册信息</h3>
+    <span class="sub">agent_registry 表实际字段</span>
+    <div class="right"><button class="btn sm">${icon('filter')}筛选</button></div>
+  </div>
+  <div class="card-bd tight">
+    <table class="tb">
+      <thead>
+        <tr>
+          <th>Agent</th><th>类型</th><th>通信协议</th><th>工作目录</th>
+          <th>并发</th><th>最近心跳</th><th>最近错误</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><div class="cell-agent"><div class="avatar a1">C</div><div><div class="td-main">Claude Code</div><div class="td-sub mono">agent-claude-01</div></div></div></td>
+          <td><span class="tag purple">CODE_AGENT</span></td>
+          <td>ACP / stdio</td>
+          <td class="mono small">~/ai-hub/worktrees/task-10014</td>
+          <td>2 / 3</td>
+          <td class="nowrap">12 秒前</td>
+          <td class="muted">—</td>
+          <td><a class="btn-link">健康检查</a></td>
+        </tr>
+        <tr>
+          <td><div class="cell-agent"><div class="avatar a2">X</div><div><div class="td-main">Codex CLI</div><div class="td-sub mono">agent-codex-01</div></div></div></td>
+          <td><span class="tag purple">CODE_AGENT</span></td>
+          <td>ACP / stdio</td>
+          <td class="mono small">~/ai-hub/worktrees</td>
+          <td>0 / 3</td>
+          <td class="nowrap">8 秒前</td>
+          <td class="muted">—</td>
+          <td><a class="btn-link">健康检查</a></td>
+        </tr>
+        <tr>
+          <td><div class="cell-agent"><div class="avatar a3">O</div><div><div class="td-main">OpenCode</div><div class="td-sub mono">agent-opencode-01</div></div></div></td>
+          <td><span class="tag purple">CODE_AGENT</span></td>
+          <td>ACP / stdio</td>
+          <td class="mono small">~/ai-hub/worktrees/task-10013</td>
+          <td>1 / 3</td>
+          <td class="nowrap">25 秒前</td>
+          <td><span class="tag orange" style="font-size:11px">11:07 超时（已重试）</span></td>
+          <td><a class="btn-link">健康检查</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+`;
+mount('agents', ['Agent 管理'], body);
+</script>
+</body>
+</html>

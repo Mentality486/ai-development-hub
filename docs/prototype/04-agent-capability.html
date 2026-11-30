@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>04 · Agent 能力配置</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const caps = [
+  { n: 'Java 开发', c: 95, x: 30, o: 20 },
+  { n: 'Spring Boot', c: 92, x: 25, o: 15 },
+  { n: '代码重构', c: 90, x: 40, o: 25 },
+  { n: 'Bug 修复', c: 88, x: 85, o: 60 },
+  { n: '代码审查', c: 75, x: 90, o: 50 },
+  { n: '单元测试', c: 60, x: 88, o: 55 },
+  { n: '架构分析', c: 85, x: 45, o: 35 },
+  { n: '多模型任务', c: 30, x: 20, o: 92 },
+];
+
+const row = c => `
+  <tr>
+    <td class="td-main">${c.n}</td>
+    <td>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div class="bar" style="width:64px"><i style="width:${c.c}%"></i></div>
+        <b style="font-size:12.5px;color:var(--t2)">${c.c}</b>
+      </div>
+    </td>
+    <td>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div class="bar green" style="width:64px"><i style="width:${c.x}%"></i></div>
+        <b style="font-size:12.5px;color:var(--t2)">${c.x}</b>
+      </div>
+    </td>
+    <td>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div class="bar orange" style="width:64px"><i style="width:${c.o}%"></i></div>
+        <b style="font-size:12.5px;color:var(--t2)">${c.o}</b>
+      </div>
+    </td>
+    <td>
+      <div style="display:flex;gap:16px">
+        <span class="mono small" style="color:var(--t3)">${Math.round((c.c*0.5 + c.x*0.3 + c.o*0.2))}</span>
+      </div>
+    </td>
+  </tr>`;
+
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">Agent 能力配置</h1>
+    <p class="page-desc">能力权重是调度决策的输入之一，不是 Agent 永远的固有属性 —— 可随时调整。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('refresh')}恢复初始值</button>
+    <button class="btn primary">保存配置</button>
+  </div>
+</div>
+
+<div class="alert warn" style="margin-bottom:16px">
+  <div>
+    <b>注意：</b>下表权重是<b>人工配置的初始画像</b>，会被调度引擎作为"能力匹配度"分项参与打分。
+    真实成功率由历史任务统计得出，两者在调度时分别加权，避免配置与实际能力脱节。
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-hd">
+    <h3>能力矩阵</h3>
+    <span class="sub">0–100 分，权重越高越优先被匹配</span>
+    <div class="right">
+      <span class="select ph" style="width:120px;height:30px;font-size:12.5px">按能力类型</span>
+    </div>
+  </div>
+  <div class="card-bd tight">
+    <table class="tb">
+      <thead>
+        <tr>
+          <th style="width:15%">能力</th>
+          <th style="width:22%"><div class="cell-agent" style="gap:6px"><div class="avatar a1" style="width:20px;height:20px;font-size:10px;flex:0 0 20px">C</div>Claude Code</div></th>
+          <th style="width:22%"><div class="cell-agent" style="gap:6px"><div class="avatar a2" style="width:20px;height:20px;font-size:10px;flex:0 0 20px">X</div>Codex CLI</div></th>
+          <th style="width:22%"><div class="cell-agent" style="gap:6px"><div class="avatar a3" style="width:20px;height:20px;font-size:10px;flex:0 0 20px">O</div>OpenCode</div></th>
+          <th>推荐 Agent</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${caps.map(row).join('')}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 底部两栏 -->
+<div class="g2 mt16">
+  <div class="card">
+    <div class="card-hd"><h3>单 Agent 权重微调</h3><span class="sub">Claude Code</span></div>
+    <div class="card-bd">
+      <div class="slider-row">
+        <div class="nm">Java 开发</div>
+        <div class="slider"><div class="fill" style="width:95%"></div><div class="knob" style="left:95%"></div></div>
+        <div class="vl">95</div>
+      </div>
+      <div class="slider-row">
+        <div class="nm">代码重构</div>
+        <div class="slider"><div class="fill" style="width:90%"></div><div class="knob" style="left:90%"></div></div>
+        <div class="vl">90</div>
+      </div>
+      <div class="slider-row">
+        <div class="nm">Bug 修复</div>
+        <div class="slider"><div class="fill" style="width:88%"></div><div class="knob" style="left:88%"></div></div>
+        <div class="vl">88</div>
+      </div>
+      <div class="slider-row">
+        <div class="nm">代码审查</div>
+        <div class="slider"><div class="fill" style="width:75%"></div><div class="knob" style="left:75%"></div></div>
+        <div class="vl">75</div>
+      </div>
+      <div class="slider-row">
+        <div class="nm">单元测试</div>
+        <div class="slider"><div class="fill" style="width:60%"></div><div class="knob" style="left:60%"></div></div>
+        <div class="vl">60</div>
+      </div>
+      <div class="slider-row">
+        <div class="nm">多模型任务</div>
+        <div class="slider"><div class="fill" style="width:30%"></div><div class="knob" style="left:30%"></div></div>
+        <div class="vl">30</div>
+      </div>
+
+      <div class="divider"></div>
+      <div class="field">
+        <label class="label">擅长任务类型（调度时优先匹配）</label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <span class="chip blue">复杂重构 ✓</span>
+          <span class="chip blue">架构分析 ✓</span>
+          <span class="chip blue">Bug 修复 ✓</span>
+          <span class="chip">性能优化</span>
+          <span class="chip">新增功能</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-hd"><h3>调度权重偏好</h3><span class="sub">全局，影响所有 Agent 打分</span></div>
+    <div class="card-bd">
+      <div class="note" style="margin-top:0;margin-bottom:16px">
+        下面五项权重相加应等于 100。调度引擎用它们合成最终得分，得分最高者被选中。
+      </div>
+
+      <div class="slider-row">
+        <div class="nm" style="width:110px;flex:0 0 110px">能力匹配度</div>
+        <div class="slider"><div class="fill" style="width:40%"></div><div class="knob" style="left:40%"></div></div>
+        <div class="vl">40</div>
+      </div>
+      <div class="slider-row">
+        <div class="nm" style="width:110px;flex:0 0 110px">历史成功率</div>
+        <div class="slider"><div class="fill" style="width:25%"></div><div class="knob" style="left:25%"></div></div>
+        <div class="vl">25</div>
+      </div>
+      <div class="slider-row">
+        <div class="nm" style="width:110px;flex:0 0 110px">当前负载</div>
+        <div class="slider"><div class="fill" style="width:15%"></div><div class="knob" style="left:15%"></div></div>
+        <div class="vl">15</div>
+      </div>
+      <div class="slider-row">
+        <div class="nm" style="width:110px;flex:0 0 110px">用户偏好</div>
+        <div class="slider"><div class="fill" style="width:12%"></div><div class="knob" style="left:12%"></div></div>
+        <div class="vl">12</div>
+      </div>
+      <div class="slider-row">
+        <div class="nm" style="width:110px;flex:0 0 110px">执行成本</div>
+        <div class="slider"><div class="fill" style="width:8%"></div><div class="knob" style="left:8%"></div></div>
+        <div class="vl">8</div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div style="display:flex;justify-content:space-between;font-size:13px">
+        <span class="muted">合计</span>
+        <b style="color:var(--success)">100 ✓</b>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="switch-row" style="border:0;padding-top:0">
+        <div class="tx">
+          <b>允许跨能力调度</b>
+          <span>当没有强匹配 Agent 时，允许交给次优 Agent 并在汇报中说明</span>
+        </div>
+        <div class="right"><div class="switch"></div></div>
+      </div>
+      <div class="switch-row" style="border:0">
+        <div class="tx">
+          <b>忙碌时自动排队</b>
+          <span>所有匹配 Agent 均忙碌时入队等待，而非直接失败</span>
+        </div>
+        <div class="right"><div class="switch"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+`;
+mount('agent-cap', ['Agent 管理', '能力配置'], body);
+</script>
+</body>
+</html>

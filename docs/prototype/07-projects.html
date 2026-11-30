@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>07 · 项目管理</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">项目管理</h1>
+    <p class="page-desc">已注册 2 个项目。路径必须是 WSL Linux 原生路径，Windows 映射路径会被拒绝。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('refresh')}校验路径</button>
+    <button class="btn primary">${icon('plus')}注册项目</button>
+  </div>
+</div>
+
+<div class="g2">
+  <div class="card">
+    <div class="card-hd">
+      <div class="avatar a4" style="border-radius:9px">P</div>
+      <div>
+        <h3>明景 PMS</h3>
+        <div class="sub mono">mgiot-pms · Java / Vue</div>
+      </div>
+      <div class="right"><span class="tag green"><span class="dot green"></span>就绪</span></div>
+    </div>
+    <div class="card-bd">
+      <dl class="kv mono" style="grid-template-columns:72px 1fr;font-size:11.5px;gap:10px">
+        <dt style="font-family:inherit;font-size:12.5px">本地路径</dt>
+        <dd>/home/wangchong/projects/mgiot-pms</dd>
+        <dt style="font-family:inherit;font-size:12.5px">Git 地址</dt>
+        <dd style="font-size:11px">gitlab.example.com/mk/end/mgiot-pms.git</dd>
+        <dt style="font-family:inherit;font-size:12.5px">默认分支</dt><dd>v2.x</dd>
+      </dl>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;font-size:12.5px">
+        <div><div class="muted small">JDK</div><b>17</b></div>
+        <div><div class="muted small">Node</div><b>22</b></div>
+        <div><div class="muted small">构建</div><b>Maven</b></div>
+      </div>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">
+        <span class="chip blue">Spring Boot</span>
+        <span class="chip blue">MyBatis-Plus</span>
+        <span class="chip blue">Vue 3</span>
+        <span class="chip">Ant Design Vue</span>
+      </div>
+
+      <div style="display:flex;align-items:center;font-size:12.5px;color:var(--t3)">
+        <span>任务 <b style="color:var(--t1)">9</b> 个</span>
+        <span style="margin:0 10px;color:var(--bd)">|</span>
+        <span>成功率 <b style="color:var(--success)">89%</b></span>
+        <span style="margin-left:auto"><a class="btn-link" href="08-project-config.html">配置 ›</a></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-hd">
+      <div class="avatar a3" style="border-radius:9px">E</div>
+      <div>
+        <h3>能源管理平台</h3>
+        <div class="sub mono">energy-platform · Java</div>
+      </div>
+      <div class="right"><span class="tag orange"><span class="dot orange"></span>有告警</span></div>
+    </div>
+    <div class="card-bd">
+      <dl class="kv mono" style="grid-template-columns:72px 1fr;font-size:11.5px;gap:10px">
+        <dt style="font-family:inherit;font-size:12.5px">本地路径</dt>
+        <dd>/home/wangchong/projects/energy-platform</dd>
+        <dt style="font-family:inherit;font-size:12.5px">Git 地址</dt>
+        <dd style="font-size:11px">gitlab.example.com/mk/end/energy-platform.git</dd>
+        <dt style="font-family:inherit;font-size:12.5px">默认分支</dt><dd>master</dd>
+      </dl>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;font-size:12.5px">
+        <div><div class="muted small">JDK</div><b>17</b></div>
+        <div><div class="muted small">Node</div><b>—</b></div>
+        <div><div class="muted small">构建</div><b>Maven</b></div>
+      </div>
+
+      <div class="divider" style="margin:14px 0"></div>
+
+      <div class="alert warn" style="font-size:12px;padding:9px 11px">
+        <div>最近一次构建失败：缺少依赖 <span class="mono">knife4j 4.6.0</span>（TASK-10010）</div>
+      </div>
+
+      <div style="display:flex;align-items:center;font-size:12.5px;color:var(--t3);margin-top:14px">
+        <span>任务 <b style="color:var(--t1)">5</b> 个</span>
+        <span style="margin:0 10px;color:var(--bd)">|</span>
+        <span>成功率 <b style="color:var(--warning)">60%</b></span>
+        <span style="margin-left:auto"><a class="btn-link">配置 ›</a></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 项目列表表 -->
+<div class="card mt16">
+  <div class="card-hd"><h3>项目清单</h3><span class="sub">hub_project</span></div>
+  <div class="card-bd tight">
+    <table class="tb">
+      <thead>
+        <tr><th>项目名称</th><th>编号</th><th>类型</th><th>本地路径</th><th>默认分支</th><th>JDK</th><th>任务数</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="td-main">明景 PMS</td>
+          <td class="mono small">mgiot-pms</td>
+          <td><span class="tag blue">JAVA_WEB</span></td>
+          <td class="mono small">/home/wangchong/projects/mgiot-pms</td>
+          <td class="mono small">v2.x</td>
+          <td>17</td>
+          <td>9</td>
+          <td><a class="btn-link">编辑</a></td>
+        </tr>
+        <tr>
+          <td class="td-main">能源管理平台</td>
+          <td class="mono small">energy-platform</td>
+          <td><span class="tag blue">JAVA_WEB</span></td>
+          <td class="mono small">/home/wangchong/projects/energy-platform</td>
+          <td class="mono small">master</td>
+          <td>17</td>
+          <td>5</td>
+          <td><a class="btn-link">编辑</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 路径规范 -->
+<div class="card mt16">
+  <div class="card-hd"><h3>路径规范校验</h3><span class="sub">注册时强制检查</span></div>
+  <div class="card-bd">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+      <div>
+        <div style="font-size:12.5px;color:var(--success);font-weight:500;margin-bottom:8px">✓ 允许</div>
+        <div class="code" style="font-size:12px;line-height:1.9">
+          /home/wangchong/projects/mgiot-pms<br>
+          /home/wangchong/ai-hub/worktrees/task-10014
+        </div>
+      </div>
+      <div>
+        <div style="font-size:12.5px;color:var(--danger);font-weight:500;margin-bottom:8px">✗ 拒绝</div>
+        <div class="code" style="font-size:12px;line-height:1.9;color:#c45656">
+          Z:\\projects\\mgiot-pms<br>
+          \\\\wsl.localhost\\Ubuntu-24.04\\home\\...<br>
+          /mnt/c/Users/.../projects
+        </div>
+      </div>
+    </div>
+    <div class="note">
+      <b>为什么这么严格：</b>9p 文件系统（/mnt/c、/mnt/d）在权限语义与 IO 性能上都不适合作为构建工作区，
+      而 Windows 映射路径无法承载 Git Worktree 与并发构建。所有执行必须在 ext4 原生路径下完成。
+    </div>
+  </div>
+</div>
+`;
+mount('projects', ['项目管理'], body);
+</script>
+</body>
+</html>

@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>01 · 系统首页 Dashboard</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">系统首页</h1>
+    <p class="page-desc">小明 · AI 研发总监的工作台。今日调度概况与实时状态。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('refresh')}刷新</button>
+    <button class="btn primary">${icon('plus')}新建任务</button>
+  </div>
+</div>
+
+<!-- 四态 Agent 统计 -->
+<div class="g4">
+  <div class="stat">
+    <div class="stat-ico blue">${icon('bot')}</div>
+    <div>
+      <div class="stat-val">3<small>个</small></div>
+      <div class="stat-lb">Agent 总数</div>
+    </div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico green">${icon('pulse')}</div>
+    <div>
+      <div class="stat-val">2<small>个</small></div>
+      <div class="stat-lb">在线（空闲）</div>
+    </div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico orange">${icon('play')}</div>
+    <div>
+      <div class="stat-val">1<small>个</small></div>
+      <div class="stat-lb">忙碌</div>
+    </div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico gray">${icon('x')}</div>
+    <div>
+      <div class="stat-val">0<small>个</small></div>
+      <div class="stat-lb">离线 / 异常</div>
+    </div>
+  </div>
+</div>
+
+<!-- 任务统计 -->
+<div class="g4 mt16">
+  <div class="stat">
+    <div class="stat-ico blue">${icon('task')}</div>
+    <div>
+      <div class="stat-val">14</div>
+      <div class="stat-lb">今日任务</div>
+    </div>
+    <div class="stat-trend up">↑ 3</div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico orange">${icon('play')}</div>
+    <div>
+      <div class="stat-val">2</div>
+      <div class="stat-lb">执行中</div>
+    </div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico green">${icon('check')}</div>
+    <div>
+      <div class="stat-val">11</div>
+      <div class="stat-lb">成功</div>
+    </div>
+    <div class="stat-trend up">78.6%</div>
+  </div>
+  <div class="stat">
+    <div class="stat-ico red">${icon('x')}</div>
+    <div>
+      <div class="stat-val">1</div>
+      <div class="stat-lb">失败</div>
+    </div>
+    <div class="stat-trend down">7.1%</div>
+  </div>
+</div>
+
+<!-- 趋势 + Agent 负载 -->
+<div class="mt16" style="display:grid;grid-template-columns:1.6fr 1fr;gap:16px">
+  <div class="card">
+    <div class="card-hd">
+      <h3>近 7 日任务趋势</h3>
+      <span class="sub">成功 / 失败 / 执行中</span>
+      <div class="right legend">
+        <span><i style="background:#67c23a"></i>成功</span>
+        <span><i style="background:#f56c6c"></i>失败</span>
+        <span><i style="background:#409eff"></i>进行中</span>
+      </div>
+    </div>
+    <div class="card-bd">
+      <svg viewBox="0 0 640 180" style="width:100%;height:180px">
+        <defs>
+          <linearGradient id="gOk" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#67c23a" stop-opacity=".28"/>
+            <stop offset="100%" stop-color="#67c23a" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <!-- 网格 -->
+        <g stroke="#f0f2f5" stroke-width="1">
+          <line x1="40" y1="20" x2="620" y2="20"/>
+          <line x1="40" y1="60" x2="620" y2="60"/>
+          <line x1="40" y1="100" x2="620" y2="100"/>
+          <line x1="40" y1="140" x2="620" y2="140"/>
+        </g>
+        <g fill="#c0c4cc" font-size="10" text-anchor="end">
+          <text x="32" y="24">20</text><text x="32" y="64">15</text>
+          <text x="32" y="104">10</text><text x="32" y="144">5</text>
+        </g>
+        <!-- 面积 -->
+        <path d="M60,120 L150,96 L240,110 L330,72 L420,84 L510,48 L600,60 L600,150 L60,150 Z" fill="url(#gOk)"/>
+        <path d="M60,120 L150,96 L240,110 L330,72 L420,84 L510,48 L600,60" fill="none" stroke="#67c23a" stroke-width="2.2"/>
+        <!-- 失败线 -->
+        <path d="M60,142 L150,140 L240,144 L330,138 L420,142 L510,136 L600,141" fill="none" stroke="#f56c6c" stroke-width="1.8" stroke-dasharray="4 3"/>
+        <!-- 点 -->
+        <g fill="#fff" stroke="#67c23a" stroke-width="2">
+          <circle cx="60" cy="120" r="3"/><circle cx="150" cy="96" r="3"/>
+          <circle cx="240" cy="110" r="3"/><circle cx="330" cy="72" r="3"/>
+          <circle cx="420" cy="84" r="3"/><circle cx="510" cy="48" r="3"/>
+          <circle cx="600" cy="60" r="3"/>
+        </g>
+        <g fill="#909399" font-size="10.5" text-anchor="middle">
+          <text x="60" y="170">11-24</text><text x="150" y="170">11-25</text>
+          <text x="240" y="170">11-26</text><text x="330" y="170">11-27</text>
+          <text x="420" y="170">11-28</text><text x="510" y="170">11-29</text>
+          <text x="600" y="170">11-30</text>
+        </g>
+      </svg>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-hd"><h3>Agent 负载</h3><span class="sub">当前会话数 / 上限</span></div>
+    <div class="card-bd">
+      <div class="load-item">
+        <div class="cell-agent" style="width:96px">
+          <div class="avatar a1">C</div><span style="font-size:13px">Claude</span>
+        </div>
+        <div class="bar"><i style="width:66%"></i></div>
+        <div class="vl">2 / 3</div>
+      </div>
+      <div class="load-item">
+        <div class="cell-agent" style="width:96px">
+          <div class="avatar a2">X</div><span style="font-size:13px">Codex</span>
+        </div>
+        <div class="bar green"><i style="width:0%"></i></div>
+        <div class="vl">0 / 3</div>
+      </div>
+      <div class="load-item">
+        <div class="cell-agent" style="width:96px">
+          <div class="avatar a3">O</div><span style="font-size:13px">OpenCode</span>
+        </div>
+        <div class="bar orange"><i style="width:33%"></i></div>
+        <div class="vl">1 / 3</div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--t3);margin-bottom:10px">
+        <span>当日调度决策分布</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:16px">
+        <svg viewBox="0 0 42 42" style="width:96px;height:96px;flex:0 0 96px">
+          <circle cx="21" cy="21" r="15.9" fill="none" stroke="#f0f2f5" stroke-width="6"/>
+          <circle cx="21" cy="21" r="15.9" fill="none" stroke="#409eff" stroke-width="6"
+            stroke-dasharray="45 55" stroke-dashoffset="25" stroke-linecap="round"/>
+          <circle cx="21" cy="21" r="15.9" fill="none" stroke="#67c23a" stroke-width="6"
+            stroke-dasharray="35 65" stroke-dashoffset="80" stroke-linecap="round"/>
+          <circle cx="21" cy="21" r="15.9" fill="none" stroke="#e6a23c" stroke-width="6"
+            stroke-dasharray="20 80" stroke-dashoffset="45" stroke-linecap="round"/>
+          <text x="21" y="20" text-anchor="middle" font-size="7" fill="#303133" font-weight="600">14</text>
+          <text x="21" y="27" text-anchor="middle" font-size="3.6" fill="#909399">今日</text>
+        </svg>
+        <div style="font-size:12.5px;line-height:2">
+          <div><span class="dot blue"></span> 单 Agent 执行 <b style="float:right">6</b></div>
+          <div><span class="dot green"></span> 主 + 复核 <b style="float:right">5</b></div>
+          <div><span class="dot orange"></span> 多 Agent 拆解 <b style="float:right">3</b></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 最近任务 + 异常 -->
+<div class="mt16" style="display:grid;grid-template-columns:1.6fr 1fr;gap:16px">
+  <div class="card">
+    <div class="card-hd">
+      <h3>最近任务</h3>
+      <div class="right"><a class="btn-link" href="05-tasks.html">查看全部 ›</a></div>
+    </div>
+    <div class="card-bd tight">
+      <table class="tb">
+        <thead><tr><th>任务编号</th><th>任务名称</th><th>执行 Agent</th><th>状态</th><th>耗时</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="id">TASK-10014</td>
+            <td><div class="td-main">修复 PMS 订单模块空指针</div><div class="td-sub">明景 PMS · 中等复杂度</div></td>
+            <td><div class="cell-agent"><div class="avatar a1">C</div>Claude</div></td>
+            <td><span class="tag blue"><span class="dot blue pulse"></span>RUNNING</span></td>
+            <td class="nowrap">6分12秒</td>
+          </tr>
+          <tr>
+            <td class="id">TASK-10013</td>
+            <td><div class="td-main">能源平台报表接口性能分析</div><div class="td-sub">能源管理平台 · 复杂</div></td>
+            <td><div class="cell-agent"><div class="avatar a3">O</div>OpenCode</div></td>
+            <td><span class="tag blue"><span class="dot blue pulse"></span>RUNNING</span></td>
+            <td class="nowrap">18分04秒</td>
+          </tr>
+          <tr>
+            <td class="id">TASK-10012</td>
+            <td><div class="td-main">PMS 单元测试补全</div><div class="td-sub">明景 PMS · 简单</div></td>
+            <td><div class="cell-agent"><div class="avatar a2">X</div>Codex</div></td>
+            <td><span class="tag green">SUCCESS</span></td>
+            <td class="nowrap">4分38秒</td>
+          </tr>
+          <tr>
+            <td class="id">TASK-10011</td>
+            <td><div class="td-main">重构设备台账 Service 层</div><div class="td-sub">明景 PMS · 复杂</div></td>
+            <td><div class="cell-agent"><div class="avatar a1">C</div>Claude</div></td>
+            <td><span class="tag green">SUCCESS</span></td>
+            <td class="nowrap">22分15秒</td>
+          </tr>
+          <tr>
+            <td class="id">TASK-10010</td>
+            <td><div class="td-main">升级 Spring Boot 至 3.5.16</div><div class="td-sub">能源管理平台 · 中等</div></td>
+            <td><div class="cell-agent"><div class="avatar a2">X</div>Codex</div></td>
+            <td><span class="tag red">FAILED</span></td>
+            <td class="nowrap">9分41秒</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <div class="card-hd"><h3>最近异常</h3><div class="right"><a class="btn-link" href="13-audit.html">日志 ›</a></div></div>
+      <div class="card-bd" style="padding:14px 18px">
+        <div class="alert danger" style="margin-bottom:10px">
+          <div>
+            <b>Codex 构建失败</b>
+            <div class="small" style="margin-top:3px;opacity:.85">TASK-10010 · mvn compile 退出码 1，缺少依赖 knife4j 4.6.0</div>
+            <div class="small" style="margin-top:4px;opacity:.6">今天 14:22</div>
+          </div>
+        </div>
+        <div class="alert warn">
+          <div>
+            <b>OpenCode 响应超时</b>
+            <div class="small" style="margin-top:3px;opacity:.85">会话 sess-8821 超过 180s 无输出，已自动重试 1 次</div>
+            <div class="small" style="margin-top:4px;opacity:.6">今天 11:07</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-hd"><h3>微信连接</h3></div>
+      <div class="card-bd" style="padding:16px 18px">
+        <div style="display:flex;align-items:center;gap:12px">
+          <div class="stat-ico green" style="width:40px;height:40px;flex:0 0 40px">${icon('wechat')}</div>
+          <div style="flex:1">
+            <div style="font-size:13.5px;font-weight:500;color:var(--t1)">在线 · 已连接</div>
+            <div class="small muted">wxid_ai_xiaoming · 已稳定 3天7小时</div>
+          </div>
+        </div>
+        <div class="divider" style="margin:14px 0"></div>
+        <dl class="kv" style="grid-template-columns:72px 1fr;font-size:12.5px">
+          <dt>网关</dt><dd>WeClaw v0.10.1</dd>
+          <dt>最近收信</dt><dd>今天 15:41</dd>
+          <dt>今日消息</dt><dd>38 条 / 12 会话</dd>
+        </dl>
+      </div>
+    </div>
+  </div>
+</div>
+`;
+mount('dashboard', ['系统首页'], body);
+</script>
+</body>
+</html>

@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AI 研发中枢 · 原型总览</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  background: #f5f7fa;
+  color: #303133;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.hero {
+  background: linear-gradient(135deg, #1f2a37 0%, #26394d 55%, #2f4a63 100%);
+  color: #fff;
+  padding: 42px 48px 38px;
+}
+.hero-top { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+.mark {
+  width: 46px; height: 46px; border-radius: 13px;
+  background: linear-gradient(135deg, #409eff, #6f5bf5);
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 21px;
+}
+.hero h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: .5px; }
+.hero .sub { color: #93a7bb; font-size: 13px; margin-top: 2px; }
+.hero p { margin: 0; max-width: 720px; color: #c2d0dd; font-size: 14px; line-height: 1.75; }
+.meta { display: flex; gap: 30px; margin-top: 26px; flex-wrap: wrap; }
+.meta div span { display: block; font-size: 11.5px; color: #7f93a7; letter-spacing: .4px; margin-bottom: 2px; }
+.meta div b { font-size: 15px; font-weight: 500; color: #e8eef4; }
+
+.wrap { max-width: 1360px; margin: 0 auto; padding: 32px 48px 60px; }
+
+.intro {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;
+  margin-bottom: 34px;
+}
+.intro-item {
+  background: #fff; border: 1px solid #ebeef5; border-radius: 10px;
+  padding: 16px 18px;
+}
+.intro-item .n { font-size: 11.5px; color: #909399; letter-spacing: .4px; margin-bottom: 6px; }
+.intro-item .t { font-size: 13.5px; color: #303133; line-height: 1.6; }
+.intro-item .t b { color: #409eff; }
+
+h2.sec {
+  font-size: 15px; font-weight: 600; margin: 0 0 4px;
+  display: flex; align-items: center; gap: 9px;
+}
+h2.sec::before { content: ''; width: 3px; height: 15px; background: #409eff; border-radius: 2px; }
+.sec-desc { font-size: 12.5px; color: #909399; margin: 0 0 16px 12px; }
+
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-bottom: 38px; }
+
+.shot {
+  background: #fff; border: 1px solid #ebeef5; border-radius: 10px;
+  overflow: hidden; text-decoration: none; color: inherit;
+  transition: box-shadow .18s, transform .18s;
+  display: block;
+}
+.shot:hover { box-shadow: 0 10px 28px rgba(31, 42, 55, .13); transform: translateY(-2px); }
+.shot .img {
+  height: 196px; overflow: hidden; background: #f5f7fa;
+  border-bottom: 1px solid #ebeef5; position: relative;
+}
+.shot .img img { width: 100%; display: block; }
+.shot .hd { padding: 13px 16px 15px; }
+.shot .ttl { display: flex; align-items: center; gap: 8px; }
+.shot .no {
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 11.5px; color: #409eff; background: #ecf5ff;
+  border: 1px solid #d9ecff; border-radius: 4px; padding: 1px 6px;
+}
+.shot .nm { font-size: 14px; font-weight: 600; }
+.shot .ds { font-size: 12.5px; color: #909399; margin-top: 5px; line-height: 1.55; }
+
+.foot {
+  border-top: 1px solid #ebeef5; padding-top: 24px;
+  font-size: 12.5px; color: #909399; line-height: 1.8;
+}
+.foot b { color: #606266; }
+code {
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  background: #f4f4f5; padding: 1px 5px; border-radius: 3px;
+  font-size: 12px; color: #c45656;
+}
+</style>
+</head>
+<body>
+
+<div class="hero">
+  <div class="hero-top">
+    <div class="mark">明</div>
+    <div>
+      <h1>AI 研发中枢 · 产品原型</h1>
+      <div class="sub">AI Development Hub · Development Prototype</div>
+    </div>
+  </div>
+  <p>
+    你是老板，只跟一个 AI 员工打交道 —— 小明，AI 研发总监。你把需求说给它，
+    它负责拆解、找合适的 Agent 干活、盯着执行、检查结果，然后把结论回给你。
+    这套后台是它自己的工作台，也是你的监控窗口。
+  </p>
+  <div class="meta">
+    <div><span>页面总数</span><b>15 个后台页 + 微信端</b></div>
+    <div><span>覆盖阶段</span><b>第二 ~ 八阶段</b></div>
+    <div><span>技术栈</span><b>Vue 3 · Element Plus</b></div>
+    <div><span>数据状态</span><b>示意数据（非真实接口）</b></div>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <div class="intro">
+    <div class="intro-item">
+      <div class="n">交互入口</div>
+      <div class="t">微信私聊是主入口，<b>只管总指挥</b>；后台用于配置、监控与审计。</div>
+    </div>
+    <div class="intro-item">
+      <div class="n">执行环境</div>
+      <div class="t">所有代码任务在 <b>WSL Native</b> 的独立 Git Worktree 里跑，不碰你的工作区。</div>
+    </div>
+    <div class="intro-item">
+      <div class="n">验收门槛</div>
+      <div class="t">Agent 说完成不算完成，<b>要构建通过 + 测试通过</b>才算 SUCCESS。</div>
+    </div>
+    <div class="intro-item">
+      <div class="n">安全边界</div>
+      <div class="t">微信白名单、危险命令人工审批、<b>永不自动 Push / 部署</b>。</div>
+    </div>
+  </div>
+
+  <h2 class="sec">概览</h2>
+  <p class="sec-desc">一眼看清 Agent 状态、任务进度与异常。</p>
+  <div class="grid">
+    <a class="shot" href="01-dashboard.html">
+      <div class="img"><img src="shots/01-dashboard.png" alt="系统首页"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">01</span><span class="nm">系统首页</span></div>
+        <div class="ds">Agent 在线数、今日任务、成功率、7 日趋势、调度决策分布、最近异常。</div>
+      </div>
+    </a>
+  </div>
+
+  <h2 class="sec">Agent 管理</h2>
+  <p class="sec-desc">发现、注册、看能力、看运行状态。状态区分"装没装"和"能不能用"。</p>
+  <div class="grid">
+    <a class="shot" href="02-agents.html">
+      <div class="img"><img src="shots/02-agents.png" alt="Agent 管理"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">02</span><span class="nm">Agent 管理</span></div>
+        <div class="ds">三个 Agent 的版本、路径、能力标签、会话占用，九状态状态机说明。</div>
+      </div>
+    </a>
+    <a class="shot" href="03-agent-status.html">
+      <div class="img"><img src="shots/03-agent-status.png" alt="运行状态"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">03</span><span class="nm">运行状态</span></div>
+        <div class="ds">实时心跳、并发占用、五项环境检查、状态变更历史、健康检查面板。</div>
+      </div>
+    </a>
+    <a class="shot" href="04-agent-capability.html">
+      <div class="img"><img src="shots/04-agent-capability.png" alt="能力配置"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">04</span><span class="nm">能力配置</span></div>
+        <div class="ds">能力 × Agent 权重矩阵、调度权重微调。真实成功率另算，不靠人工填。</div>
+      </div>
+    </a>
+  </div>
+
+  <h2 class="sec">任务</h2>
+  <p class="sec-desc">每个需求都有编号、有状态、有日志、有验收结果。</p>
+  <div class="grid">
+    <a class="shot" href="05-tasks.html">
+      <div class="img"><img src="shots/05-tasks.png" alt="任务管理"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">05</span><span class="nm">任务管理</span></div>
+        <div class="ds">按状态筛选、步骤进度条、复杂度标签、暂停取消重试操作。</div>
+      </div>
+    </a>
+    <a class="shot" href="06-task-detail.html">
+      <div class="img"><img src="shots/06-task-detail.png" alt="任务详情"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">06</span><span class="nm">任务执行详情</span></div>
+        <div class="ds">原始需求、调度决策原因、实时执行日志、代码变更、四项验收门禁。</div>
+      </div>
+    </a>
+  </div>
+
+  <h2 class="sec">项目</h2>
+  <p class="sec-desc">项目只认 WSL Linux 路径，Windows 映射路径一律拒绝。</p>
+  <div class="grid">
+    <a class="shot" href="07-projects.html">
+      <div class="img"><img src="shots/07-projects.png" alt="项目管理"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">07</span><span class="nm">项目管理</span></div>
+        <div class="ds">项目卡片、技术栈、活跃 Worktree 数、路径规范校验与拒绝理由。</div>
+      </div>
+    </a>
+    <a class="shot" href="08-project-config.html">
+      <div class="img"><img src="shots/08-project-config.png" alt="项目配置"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">08</span><span class="nm">项目配置</span></div>
+        <div class="ds">JDK/Maven/Node 版本、构建测试命令、专属规则、执行策略开关。</div>
+      </div>
+    </a>
+  </div>
+
+  <h2 class="sec">中枢</h2>
+  <p class="sec-desc">小明的身份、它记住的东西、它怎么决定派谁干活。</p>
+  <div class="grid">
+    <a class="shot" href="09-identity.html">
+      <div class="img"><img src="shots/09-identity.png" alt="AI 身份"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">09</span><span class="nm">AI 身份管理</span></div>
+        <div class="ds">六个 identity Markdown 文件的加载状态与在线编辑，区分账号与身份。</div>
+      </div>
+    </a>
+    <a class="shot" href="10-memory.html">
+      <div class="img"><img src="shots/10-memory.png" alt="记忆管理"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">10</span><span class="nm">记忆管理</span></div>
+        <div class="ds">五类记忆可查可改可删，敏感串写入前扫描拦截。</div>
+      </div>
+    </a>
+    <a class="shot" href="11-dispatch.html">
+      <div class="img"><img src="shots/11-dispatch.png" alt="调度规则"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">11</span><span class="nm">调度规则</span></div>
+        <div class="ds">复杂度分档、排序权重、失败切换策略，每步都留决策记录。</div>
+      </div>
+    </a>
+  </div>
+
+  <h2 class="sec">治理</h2>
+  <p class="sec-desc">谁批准了什么、谁做了什么，都能倒查。</p>
+  <div class="grid">
+    <a class="shot" href="12-approval.html">
+      <div class="img"><img src="shots/12-approval.png" alt="审批中心"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">12</span><span class="nm">审批中心</span></div>
+        <div class="ds">高危/中危/需知悉分级，含风险评估与超时不放行策略。</div>
+      </div>
+    </a>
+    <a class="shot" href="13-audit.html">
+      <div class="img"><img src="shots/13-audit.png" alt="操作日志"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">13</span><span class="nm">操作日志</span></div>
+        <div class="ds">全量操作留痕、只追加不可改、敏感字段落库前脱敏。</div>
+      </div>
+    </a>
+  </div>
+
+  <h2 class="sec">系统</h2>
+  <p class="sec-desc">微信怎么连、环境怎么配。</p>
+  <div class="grid">
+    <a class="shot" href="14-wechat.html">
+      <div class="img"><img src="shots/14-wechat.png" alt="微信连接"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">14</span><span class="nm">微信连接</span></div>
+        <div class="ds">网关状态、白名单、消息流水、真实对话效果、掉线重新扫码。</div>
+      </div>
+    </a>
+    <a class="shot" href="15-settings.html">
+      <div class="img"><img src="shots/15-settings.png" alt="系统配置"></div>
+      <div class="hd">
+        <div class="ttl"><span class="no">15</span><span class="nm">系统配置</span></div>
+        <div class="ds">WSL 执行环境、数据存储、环境自检、端口占用、危险操作区。</div>
+      </div>
+    </a>
+  </div>
+
+  <div class="foot">
+    <b>说明：</b>本原型为静态 HTML，页面内所有数字与任务均为示意数据，用于确认信息结构与交互流程，
+    不代表后端已实现。真实数据在第二至第八阶段接入。<br>
+    <b>目录：</b><code>docs/prototype/</code> · 截图在 <code>docs/prototype/shots/</code> ·
+    重新生成截图执行 <code>shoot.ps1</code>（需 Windows 无头 Edge）。<br>
+    <b>已实现与未实现的边界：</b>阶段一（登录、健康检查、基础后台框架）已真实可用；
+    本原型中的 Agent 注册、任务调度、Worktree 执行、微信接入均尚未开发。
+  </div>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>06 · 任务执行详情</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+      <h1 class="page-title" style="margin:0">修复 PMS 订单模块空指针</h1>
+      <span class="tag blue"><span class="dot blue pulse"></span>RUNNING</span>
+      <span class="tag orange">中等复杂度</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:14px;font-size:12.5px;color:var(--t3)">
+      <span class="mono" style="color:var(--brand)">TASK-10014</span>
+      <span>明景 PMS</span>
+      <span>创建于 今天 15:28</span>
+      <span>已运行 6 分 12 秒</span>
+    </div>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('pause')}暂停</button>
+    <button class="btn ghost-danger">${icon('x')}取消</button>
+  </div>
+</div>
+
+<!-- 进度步骤条 -->
+<div class="card" style="margin-bottom:16px">
+  <div class="card-bd" style="padding:20px 24px">
+    <div style="display:flex;align-items:center">
+      <div style="display:flex;align-items:center;gap:8px">
+        <div style="width:24px;height:24px;border-radius:50%;background:var(--success);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px">✓</div>
+        <div><div style="font-size:13px;font-weight:500">需求分析</div><div class="small muted">0:42</div></div>
+      </div>
+      <div style="flex:1;height:2px;background:var(--success);margin:0 14px"></div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div style="width:24px;height:24px;border-radius:50%;background:var(--success);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px">✓</div>
+        <div><div style="font-size:13px;font-weight:500">Agent 匹配</div><div class="small muted">0:08</div></div>
+      </div>
+      <div style="flex:1;height:2px;background:var(--success);margin:0 14px"></div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div style="width:24px;height:24px;border-radius:50%;background:var(--brand);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;box-shadow:0 0 0 4px rgba(64,158,255,.15)">●</div>
+        <div><div style="font-size:13px;font-weight:500;color:var(--brand)">执行中</div><div class="small muted">步骤 2 / 3</div></div>
+      </div>
+      <div style="flex:1;height:2px;background:var(--bd-l);margin:0 14px"></div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div style="width:24px;height:24px;border-radius:50%;background:#fff;border:2px solid var(--bd);color:var(--t4);display:flex;align-items:center;justify-content:center;font-size:12px">4</div>
+        <div><div style="font-size:13px;color:var(--t3)">验收</div><div class="small muted">构建 / 测试</div></div>
+      </div>
+      <div style="flex:1;height:2px;background:var(--bd-l);margin:0 14px"></div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div style="width:24px;height:24px;border-radius:50%;background:#fff;border:2px solid var(--bd);color:var(--t4);display:flex;align-items:center;justify-content:center;font-size:12px">5</div>
+        <div><div style="font-size:13px;color:var(--t3)">完成</div><div class="small muted">汇报</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div style="display:grid;grid-template-columns:1fr 340px;gap:16px;align-items:start">
+  <!-- 左主列 -->
+  <div>
+    <!-- 原始需求 -->
+    <div class="card">
+      <div class="card-hd"><h3>用户原始需求</h3><span class="sub">微信私聊 · 今天 15:28:11</span></div>
+      <div class="card-bd">
+        <div style="background:#f7f8fa;border-left:3px solid var(--brand);border-radius:0 6px 6px 0;padding:12px 14px;font-size:13.5px;line-height:1.7;color:var(--t1)">
+          订单详情页打开偶发 500，日志显示 NullPointerException，帮我看看什么问题。
+        </div>
+        <div style="display:flex;gap:20px;margin-top:14px;font-size:12.5px;color:var(--t3)">
+          <span>来源：微信 · 管理员</span>
+          <span>会话：conv-8823</span>
+          <span>识别意图：Bug 修复</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- AI 分析 + 拆解 -->
+    <div class="card mt16">
+      <div class="card-hd">
+        <h3>分析过程与任务拆解</h3>
+        <span class="sub">小明的调度决策</span>
+        <div class="right"><span class="tag purple">决策已记录</span></div>
+      </div>
+      <div class="card-bd">
+        <div class="timeline">
+          <div class="tl-item done">
+            <div class="tl-hd"><span class="tag green" style="height:20px">识别</span>定位到项目与代码范围<span class="tm">15:28:11</span></div>
+            <div class="tl-bd">根据"订单详情页"关键词 + 历史记忆，锁定项目 <b>明景 PMS</b>，模块 <span class="mono">pms-server/order</span>。</div>
+          </div>
+          <div class="tl-item done">
+            <div class="tl-hd"><span class="tag green" style="height:20px">分析</span>判定为中等复杂度任务<span class="tm">15:28:19</span></div>
+            <div class="tl-bd">需要先定位空指针来源，再修复并验证。单点改动但涉及运行时行为，判定为 <b>中等</b>，采用"主 Agent 执行 + 第二 Agent 复核"。</div>
+          </div>
+          <div class="tl-item done">
+            <div class="tl-hd"><span class="tag green" style="height:20px">匹配</span>选择 Claude Code 为主执行<span class="tm">15:30:52</span></div>
+            <div class="tl-bd">
+              <b>调度决策原因：</b>能力匹配度 Claude 88 vs Codex 85 vs OpenCode 60（Bug 修复维度）；
+              当前负载 Claude 1/3、Codex 0/3；历史成功率 Claude 94% &gt; Codex 88%。
+              综合得分 <b>Claude 91.2</b> &gt; Codex 84.7 &gt; OpenCode 52.1。
+            </div>
+          </div>
+          <div class="tl-item done">
+            <div class="tl-hd"><span class="tag green" style="height:20px">准备</span>创建独立 Git Worktree<span class="tm">15:31:04</span></div>
+            <div class="tl-bd">基于 <span class="mono">v2.x</span> 分支创建 <span class="mono">~/ai-hub/worktrees/task-10014</span>，与原工作区完全隔离。</div>
+          </div>
+          <div class="tl-item run">
+            <div class="tl-hd"><span class="tag blue" style="height:20px">执行</span>Claude Code 正在修复（步骤 2/3）<span class="tm">进行中</span></div>
+            <div class="tl-bd">已定位到 <span class="mono">OrderDetailServiceImpl#buildDetail</span> 第 187 行：<span class="mono">order.getCustomer().getName()</span> 未判空。</div>
+          </div>
+          <div class="tl-item wait">
+            <div class="tl-hd"><span class="tag gray" style="height:20px">待执行</span>Codex 复核<span class="tm">—</span></div>
+            <div class="tl-bd">修复完成后交由 Codex 做代码审查，重点检查是否有同类空指针风险。</div>
+          </div>
+          <div class="tl-item wait">
+            <div class="tl-hd"><span class="tag gray" style="height:20px">待执行</span>编译与测试验收<span class="tm">—</span></div>
+            <div class="tl-bd"><span class="mono">mvn -DskipTests compile</span> → <span class="mono">mvn test</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 执行日志 -->
+    <div class="card mt16">
+      <div class="card-hd">
+        <h3>执行日志</h3>
+        <span class="sub">实时流式输出</span>
+        <div class="right">
+          <span class="chip"><span class="dot green pulse"></span>实时</span>
+          <button class="btn sm">${icon('terminal')}全屏</button>
+        </div>
+      </div>
+      <div class="card-bd">
+        <div class="log">
+<span class="t">[15:31:04]</span> <span class="i">INFO</span>  创建 worktree: ~/ai-hub/worktrees/task-10014 (branch: hub/task-10014 from v2.x)
+<span class="t">[15:31:09]</span> <span class="i">INFO</span>  ACP session/new → agent-claude-01, cwd=/home/wangchong/ai-hub/worktrees/task-10014
+<span class="t">[15:31:10]</span> <span class="ok">OK</span>    session established: sess-10014-1 (model: claude-sonnet-4.6)
+<span class="t">[15:31:10]</span> <span class="i">INFO</span>  session/prompt → 任务已下发（含项目规则 AGENTS.md 摘要）
+<span class="t">[15:32:41]</span> <span class="d">DEBUG</span> session/update: 正在读取 pms-server/src/main/java/.../OrderDetailServiceImpl.java
+<span class="t">[15:33:18]</span> <span class="d">DEBUG</span> session/update: 正在检索 NullPointerException 相关日志上下文
+<span class="t">[15:34:02]</span> <span class="w">WARN</span>  发现潜在空指针: OrderDetailServiceImpl:187 customer 可能为 null
+<span class="t">[15:35:20]</span> <span class="i">INFO</span>  session/request_permission: fs/write_text_file → OrderDetailServiceImpl.java
+<span class="t">[15:35:21]</span> <span class="ok">OK</span>    权限已授予（策略：工作区内写操作自动放行）
+<span class="t">[15:36:44]</span> <span class="d">DEBUG</span> session/update: 已应用修复，新增 3 行判空逻辑
+<span class="t">[15:37:12]</span> <span class="i">INFO</span>  步骤 1/3 完成：问题定位与修复
+<span class="t">[15:37:30]</span> <span class="d">DEBUG</span> session/update: 正在自查是否存在同类调用点
+<span class="t">[15:38:55]</span> <span class="w">WARN</span>  发现另外 2 处同类风险: OrderListServiceImpl:92, OrderExportServiceImpl:145
+<span class="t">[15:39:40]</span> <span class="i">INFO</span>  步骤 2/3 进行中：修复同类风险点
+<span class="t">[15:40:02]</span> <span class="d">DEBUG</span> session/update: 正在修改 OrderListServiceImpl.java
+        </div>
+        <div style="display:flex;align-items:center;gap:14px;margin-top:12px;font-size:12px;color:var(--t3)">
+          <span><span class="dot green pulse"></span> 连接正常</span>
+          <span>输出 142 行</span>
+          <span>无错误</span>
+          <span style="margin-left:auto"><a class="btn-link">下载完整日志</a></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Git 变更 -->
+    <div class="card mt16">
+      <div class="card-hd">
+        <h3>代码变更</h3>
+        <span class="sub">3 个文件 · +18 / -2</span>
+        <div class="right"><span class="chip">${icon('git')} hub/task-10014</span></div>
+      </div>
+      <div class="card-bd">
+        <div style="display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap">
+          <span class="chip blue mono" style="font-size:11.5px">M OrderDetailServiceImpl.java <b>+6</b></span>
+          <span class="chip blue mono" style="font-size:11.5px">M OrderListServiceImpl.java <b>+7</b></span>
+          <span class="chip blue mono" style="font-size:11.5px">M OrderExportServiceImpl.java <b>+5 -2</b></span>
+        </div>
+        <div class="diff" style="background:#fff;border:1px solid var(--bd-l);border-radius:6px;padding:8px 0">
+          <div class="hunk">@@ -183,7 +183,13 @@ public OrderDetailVO buildDetail(Long orderId) {</div>
+          <div>     Order order = orderMapper.selectById(orderId);</div>
+          <div>     if (order == null) {</div>
+          <div>         throw new BizException("订单不存在");</div>
+          <div>     }</div>
+          <div class="add">+    // 修复：客户可能已被软删除，此处需判空</div>
+          <div class="add">+    Customer customer = order.getCustomer();</div>
+          <div class="add">+    String customerName = customer != null</div>
+          <div class="add">+            ? customer.getName() : "未知客户";</div>
+          <div class="add">+</div>
+          <div class="del">-    vo.setCustomerName(order.getCustomer().getName());</div>
+          <div class="add">+    vo.setCustomerName(customerName);</div>
+          <div>     return vo;</div>
+          <div> }</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 验收结果 -->
+    <div class="card mt16">
+      <div class="card-hd">
+        <h3>验收结果</h3>
+        <div class="right"><span class="tag gray">待执行</span></div>
+      </div>
+      <div class="card-bd">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px">
+          <div style="padding:14px;background:#fafbfc;border-radius:6px;text-align:center">
+            <div style="font-size:12px;color:var(--t3);margin-bottom:6px">Git Diff 检查</div>
+            <div style="color:var(--t4);font-size:18px">—</div>
+          </div>
+          <div style="padding:14px;background:#fafbfc;border-radius:6px;text-align:center">
+            <div style="font-size:12px;color:var(--t3);margin-bottom:6px">Maven 编译</div>
+            <div style="color:var(--t4);font-size:18px">—</div>
+          </div>
+          <div style="padding:14px;background:#fafbfc;border-radius:6px;text-align:center">
+            <div style="font-size:12px;color:var(--t3);margin-bottom:6px">单元测试</div>
+            <div style="color:var(--t4);font-size:18px">—</div>
+          </div>
+          <div style="padding:14px;background:#fafbfc;border-radius:6px;text-align:center">
+            <div style="font-size:12px;color:var(--t3);margin-bottom:6px">第二 Agent 复核</div>
+            <div style="color:var(--t4);font-size:18px">—</div>
+          </div>
+        </div>
+        <div class="note">
+          <b>验收门禁：</b>四项全部通过才允许标记 SUCCESS。任一项失败则任务停在 VERIFYING 并进入失败分析，
+          绝不因为"Agent 说改好了"就判定成功。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右侧信息栏 -->
+  <div>
+    <div class="card">
+      <div class="card-hd"><h3>任务信息</h3></div>
+      <div class="card-bd">
+        <dl class="kv" style="grid-template-columns:70px 1fr;font-size:12.5px;gap:11px">
+          <dt>任务编号</dt><dd class="mono" style="color:var(--brand)">TASK-10014</dd>
+          <dt>所属项目</dt><dd>明景 PMS</dd>
+          <dt>任务类型</dt><dd>Bug 修复</dd>
+          <dt>复杂度</dt><dd><span class="tag orange">中等</span></dd>
+          <dt>主执行</dt><dd><div class="cell-agent" style="gap:6px"><div class="avatar a1" style="width:20px;height:20px;font-size:10px;flex:0 0 20px">C</div>Claude</div></dd>
+          <dt>协作</dt><dd class="muted">Codex（复核，未开始）</dd>
+          <dt>发起人</dt><dd>管理员</dd>
+          <dt>来源</dt><dd>微信私聊</dd>
+        </dl>
+
+        <div class="divider"></div>
+
+        <dl class="kv mono" style="grid-template-columns:70px 1fr;font-size:11.5px;gap:10px">
+          <dt style="font-family:inherit;font-size:12.5px">工作区</dt>
+          <dd style="line-height:1.5">~/ai-hub/worktrees/task-10014</dd>
+          <dt style="font-family:inherit;font-size:12.5px">分支</dt><dd>hub/task-10014</dd>
+          <dt style="font-family:inherit;font-size:12.5px">基线</dt><dd>v2.x @ ce0a84e</dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-hd"><h3>任务步骤</h3><span class="sub">3 步</span></div>
+      <div class="card-bd" style="padding:14px 18px">
+        <div style="display:flex;gap:10px;padding:9px 0;border-bottom:1px dashed var(--bd-l)">
+          <div style="color:var(--success);font-size:15px">✓</div>
+          <div style="flex:1">
+            <div style="font-size:13px">定位并修复主问题</div>
+            <div class="small muted">Claude · 6分28秒</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;padding:9px 0;border-bottom:1px dashed var(--bd-l)">
+          <div style="color:var(--brand);font-size:15px">●</div>
+          <div style="flex:1">
+            <div style="font-size:13px;font-weight:500">修复同类风险点</div>
+            <div class="small muted">Claude · 进行中</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;padding:9px 0">
+          <div style="color:var(--t4);font-size:15px">○</div>
+          <div style="flex:1">
+            <div style="font-size:13px;color:var(--t3)">Codex 独立复核</div>
+            <div class="small muted">依赖步骤 2</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-hd"><h3>简要汇报</h3><span class="sub">将推送至微信</span></div>
+      <div class="card-bd" style="padding:14px 18px">
+        <div style="background:#f0f9eb;border-radius:6px;padding:11px 13px;font-size:13px;line-height:1.65;color:#3b6e22">
+          正在修复订单详情空指针。已定位到 <b>OrderDetailServiceImpl:187</b>，
+          并发现 2 处同类风险，预计还需 2 分钟。完成后会跑编译和测试。
+        </div>
+        <button class="btn block mt16">${icon('wechat')}推送进度到微信</button>
+      </div>
+    </div>
+  </div>
+</div>
+`;
+mount('task-detail', ['任务管理', 'TASK-10014'], body);
+</script>
+</body>
+</html>

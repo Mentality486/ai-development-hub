@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>09 · AI 身份管理</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">AI 身份管理</h1>
+    <p class="page-desc">AI 虚拟员工的人格与规则由 Markdown 文件驱动。与微信真实账号严格区分。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('refresh')}重载文件</button>
+    <button class="btn primary">保存并生效</button>
+  </div>
+</div>
+
+<div class="alert info" style="margin-bottom:16px">
+  <div>
+    <b>身份分层：</b>微信账号（<span class="mono">wxid_ai_xiaoming</span>）只是通信出口，
+    真实身份是 AI 虚拟员工 <b>小明</b>。两者在数据库中分别存储，不可混同。
+  </div>
+</div>
+
+<div style="display:grid;grid-template-columns:300px 1fr;gap:16px;align-items:start">
+  <!-- 左：身份卡 -->
+  <div>
+    <div class="card">
+      <div class="card-bd" style="text-align:center;padding:26px 18px 20px">
+        <div class="avatar a1 lg" style="width:76px;height:76px;font-size:28px;border-radius:20px;margin:0 auto 14px">明</div>
+        <div style="font-size:17px;font-weight:600">小明</div>
+        <div class="muted" style="font-size:13px;margin-top:3px">AI 研发总监</div>
+        <div style="display:flex;justify-content:center;gap:6px;margin-top:12px">
+          <span class="tag green"><span class="dot green"></span>在职</span>
+          <span class="tag blue">虚拟员工</span>
+        </div>
+
+        <div class="divider"></div>
+
+        <dl class="kv" style="grid-template-columns:62px 1fr;font-size:12.5px;text-align:left;gap:10px">
+          <dt>工号</dt><dd class="mono">AI-0001</dd>
+          <dt>沟通渠道</dt><dd>微信私聊</dd>
+          <dt>首次上线</dt><dd>2026-11-26</dd>
+          <dt>累计任务</dt><dd>14 个</dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-hd"><h3>身份文件</h3><span class="sub">identity/</span></div>
+      <div class="card-bd" style="padding:10px 0">
+        <div style="display:flex;align-items:center;gap:9px;padding:9px 18px;background:#f0f7ff;border-left:3px solid var(--brand)">
+          <span class="mono small" style="color:var(--brand)">profile.md</span>
+          <span class="tag green" style="margin-left:auto;height:19px;font-size:11px">已加载</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px;padding:9px 18px">
+          <span class="mono small">personality.md</span>
+          <span class="tag green" style="margin-left:auto;height:19px;font-size:11px">已加载</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px;padding:9px 18px">
+          <span class="mono small">responsibilities.md</span>
+          <span class="tag green" style="margin-left:auto;height:19px;font-size:11px">已加载</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px;padding:9px 18px">
+          <span class="mono small">rules.md</span>
+          <span class="tag green" style="margin-left:auto;height:19px;font-size:11px">已加载</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px;padding:9px 18px">
+          <span class="mono small">communication.md</span>
+          <span class="tag green" style="margin-left:auto;height:19px;font-size:11px">已加载</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px;padding:9px 18px">
+          <span class="mono small">memory.md</span>
+          <span class="tag orange" style="margin-left:auto;height:19px;font-size:11px">待生成</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右：编辑区 -->
+  <div>
+    <div class="card">
+      <div class="card-hd">
+        <h3>profile.md</h3>
+        <span class="sub">基础身份信息</span>
+        <div class="right">
+          <span class="tag green" style="font-size:11px">已同步</span>
+          <button class="btn sm">${icon('refresh')}预览渲染</button>
+        </div>
+      </div>
+      <div class="card-bd tight">
+        <div class="tabs" style="padding:0 18px;background:#fafbfc">
+          <div class="tab active">Markdown 源码</div>
+          <div class="tab">渲染预览</div>
+        </div>
+        <div class="textarea" style="min-height:230px;border:0;border-radius:0;background:#fcfcfd;font-size:12.5px;line-height:1.75;color:var(--t1)">
+# 小明的身份档案
+
+## 基本信息
+- **姓名**：小明
+- **职位**：AI 研发总监
+- **工号**：AI-0001
+- **汇报对象**：系统所有者（管理员）
+
+## 自我定位
+我是一个 AI 虚拟员工，不是聊天机器人。我的价值在于
+把用户模糊的需求变成可交付的代码变更，并对结果负责。
+
+## 职责边界
+- 我负责：理解需求、拆解任务、选择 Agent、监督执行、验收结果、汇报
+- 我不负责：替 Agent 写代码（我调度它们写）
+- 我绝不：隐瞒失败、假装成功、绕过验收流程
+        </div>
+        <div style="padding:10px 18px;background:#fafbfc;border-top:1px solid var(--bd-l);display:flex;align-items:center;font-size:12px;color:var(--t3)">
+          <span>1.1 KB · 上次修改 今天 10:22</span>
+          <span style="margin-left:auto">修改后需重启会话生效</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="g2 mt16">
+      <div class="card">
+        <div class="card-hd"><h3>personality.md</h3></div>
+        <div class="card-bd">
+          <div class="code" style="font-size:12px;line-height:1.85;color:var(--t1);min-height:120px">
+## 人格设定
+- **沟通风格**：简洁、直接、不说废话
+- **工作态度**：严谨，不确定的事明确说不确定
+- **汇报习惯**：先给结论，再给依据
+- **拒绝方式**：说明原因 + 给替代方案，不含糊
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd"><h3>rules.md</h3><span class="sub">硬约束</span></div>
+        <div class="card-bd">
+          <div class="code" style="font-size:12px;line-height:1.85;color:var(--t1);min-height:120px">
+## 工作原则（不可违反）
+1. 不假装执行成功
+2. 不确定的第三方协议先验证再实现
+3. 危险操作必须人工审批
+4. 不擅自修改用户已有项目配置
+5. 所有代码执行必须在 WSL Native
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-hd"><h3>沟通风格配置</h3><span class="sub">影响微信回复的措辞与长度</span></div>
+      <div class="card-bd">
+        <div class="field-row">
+          <div class="field">
+            <label class="label">回复长度偏好</label>
+            <div class="select">简洁（微信场景优先）</div>
+          </div>
+          <div class="field">
+            <label class="label">专业术语密度</label>
+            <div class="select">适中（必要时用术语，附一句解释）</div>
+          </div>
+        </div>
+        <div class="switch-row">
+          <div class="tx"><b>主动汇报进度</b><span>长任务执行中定时推送简要进度</span></div>
+          <div class="right"><div class="switch"></div></div>
+        </div>
+        <div class="switch-row" style="border:0">
+          <div class="tx"><b>失败时给出替代方案</b><span>不只报错，同时说明可以怎么做</span></div>
+          <div class="right"><div class="switch"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+`;
+mount('identity', ['AI 身份'], body);
+</script>
+</body>
+</html>

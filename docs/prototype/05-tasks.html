@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>05 · 任务管理</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">任务管理</h1>
+    <p class="page-desc">所有用户需求都会生成任务记录。共 14 个今日任务，2 个执行中。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('filter')}高级筛选</button>
+    <button class="btn primary">${icon('plus')}新建任务</button>
+  </div>
+</div>
+
+<!-- 状态筛选 tab -->
+<div class="card">
+  <div class="tabs">
+    <div class="tab active">全部 <span class="tag gray" style="height:18px;font-size:11px;margin-left:4px">14</span></div>
+    <div class="tab">待审批 <span class="tag orange" style="height:18px;font-size:11px;margin-left:4px">3</span></div>
+    <div class="tab">排队中 <span class="tag gray" style="height:18px;font-size:11px;margin-left:4px">1</span></div>
+    <div class="tab">执行中 <span class="tag blue" style="height:18px;font-size:11px;margin-left:4px">2</span></div>
+    <div class="tab">验收中 <span class="tag purple" style="height:18px;font-size:11px;margin-left:4px">0</span></div>
+    <div class="tab">已完成 <span class="tag green" style="height:18px;font-size:11px;margin-left:4px">11</span></div>
+    <div class="tab">失败 <span class="tag red" style="height:18px;font-size:11px;margin-left:4px">1</span></div>
+  </div>
+
+  <div class="toolbar">
+    <div class="input ph" style="width:220px;height:32px">${icon('search')} 搜索任务编号或名称</div>
+    <span class="select ph" style="width:150px">全部项目</span>
+    <span class="select ph" style="width:130px">全部 Agent</span>
+    <span class="select ph" style="width:120px">全部复杂度</span>
+    <div class="spacer"></div>
+    <span class="muted small">已选 0 项</span>
+  </div>
+
+  <div class="card-bd tight">
+    <table class="tb">
+      <thead>
+        <tr>
+          <th style="width:34px"><input type="checkbox"></th>
+          <th>任务编号</th>
+          <th style="width:28%">需求 / 任务名</th>
+          <th>项目</th>
+          <th>复杂度</th>
+          <th>执行 Agent</th>
+          <th>状态</th>
+          <th>进度</th>
+          <th>创建时间</th>
+          <th style="width:120px">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td class="id">TASK-10014</td>
+          <td>
+            <div class="td-main">修复 PMS 订单模块空指针</div>
+            <div class="td-sub">"订单详情页打开偶发 500，日志显示 NullPointerException"</div>
+          </td>
+          <td>明景 PMS</td>
+          <td><span class="tag orange">中等</span></td>
+          <td><div class="cell-agent"><div class="avatar a1">C</div>Claude</div></td>
+          <td><span class="tag blue"><span class="dot blue pulse"></span>RUNNING</span></td>
+          <td>
+            <div style="display:flex;align-items:center;gap:7px">
+              <div class="bar" style="width:56px"><i style="width:60%"></i></div>
+              <span class="small muted">2/3</span>
+            </div>
+          </td>
+          <td class="nowrap small muted">今天 15:28</td>
+          <td><a class="btn-link">详情</a> <a class="btn-link danger">取消</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td class="id">TASK-10013</td>
+          <td>
+            <div class="td-main">能源平台报表接口性能分析</div>
+            <div class="td-sub">"报表查询超过 8 秒，需要定位慢查询"</div>
+          </td>
+          <td>能源管理平台</td>
+          <td><span class="tag red">复杂</span></td>
+          <td><div class="cell-agent"><div class="avatar a3">O</div>OpenCode</div></td>
+          <td><span class="tag blue"><span class="dot blue pulse"></span>RUNNING</span></td>
+          <td>
+            <div style="display:flex;align-items:center;gap:7px">
+              <div class="bar" style="width:56px"><i style="width:25%"></i></div>
+              <span class="small muted">1/4</span>
+            </div>
+          </td>
+          <td class="nowrap small muted">今天 15:18</td>
+          <td><a class="btn-link">详情</a> <a class="btn-link danger">取消</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td class="id">TASK-10012</td>
+          <td>
+            <div class="td-main">PMS 单元测试补全</div>
+            <div class="td-sub">"给设备台账 Service 补单测，覆盖率提到 60%"</div>
+          </td>
+          <td>明景 PMS</td>
+          <td><span class="tag green">简单</span></td>
+          <td><div class="cell-agent"><div class="avatar a2">X</div>Codex</div></td>
+          <td><span class="tag green">SUCCESS</span></td>
+          <td>
+            <div style="display:flex;align-items:center;gap:7px">
+              <div class="bar green" style="width:56px"><i style="width:100%"></i></div>
+              <span class="small muted">3/3</span>
+            </div>
+          </td>
+          <td class="nowrap small muted">今天 14:51</td>
+          <td><a class="btn-link">详情</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td class="id">TASK-10011</td>
+          <td>
+            <div class="td-main">重构设备台账 Service 层</div>
+            <div class="td-sub">"Service 层 1200 行，拆成三个类"</div>
+          </td>
+          <td>明景 PMS</td>
+          <td><span class="tag red">复杂</span></td>
+          <td><div class="cell-agent"><div class="avatar a1">C</div>Claude</div></td>
+          <td><span class="tag green">SUCCESS</span></td>
+          <td>
+            <div style="display:flex;align-items:center;gap:7px">
+              <div class="bar green" style="width:56px"><i style="width:100%"></i></div>
+              <span class="small muted">5/5</span>
+            </div>
+          </td>
+          <td class="nowrap small muted">今天 13:02</td>
+          <td><a class="btn-link">详情</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td class="id">TASK-10010</td>
+          <td>
+            <div class="td-main">升级 Spring Boot 至 3.5.16</div>
+            <div class="td-sub">"把能源平台升到 3.5.16"</div>
+          </td>
+          <td>能源管理平台</td>
+          <td><span class="tag orange">中等</span></td>
+          <td><div class="cell-agent"><div class="avatar a2">X</div>Codex</div></td>
+          <td><span class="tag red">FAILED</span></td>
+          <td>
+            <div style="display:flex;align-items:center;gap:7px">
+              <div class="bar red" style="width:56px"><i style="width:45%"></i></div>
+              <span class="small muted">2/4</span>
+            </div>
+          </td>
+          <td class="nowrap small muted">今天 12:33</td>
+          <td><a class="btn-link">详情</a> <a class="btn-link">重试</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td class="id">TASK-10009</td>
+          <td>
+            <div class="td-main">新增设备巡检记录导出</div>
+            <div class="td-sub">"支持导出 Excel，按巡检时间倒序"</div>
+          </td>
+          <td>明景 PMS</td>
+          <td><span class="tag orange">中等</span></td>
+          <td><span class="muted small">待分配</span></td>
+          <td><span class="tag orange">WAITING_APPROVAL</span></td>
+          <td class="muted small">—</td>
+          <td class="nowrap small muted">今天 11:20</td>
+          <td><a class="btn-link">审批</a></td>
+        </tr>
+        <tr>
+          <td><input type="checkbox"></td>
+          <td class="id">TASK-10008</td>
+          <td>
+            <div class="td-main">PMS 登录页样式调整</div>
+            <div class="td-sub">"按钮圆角改成 6px"</div>
+          </td>
+          <td>明景 PMS</td>
+          <td><span class="tag green">简单</span></td>
+          <td><span class="muted small">排队中</span></td>
+          <td><span class="tag gray">QUEUED</span></td>
+          <td class="muted small">—</td>
+          <td class="nowrap small muted">今天 10:44</td>
+          <td><a class="btn-link">详情</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div style="display:flex;align-items:center;padding:14px 18px;border-top:1px solid var(--bd-l)">
+    <span class="muted small">共 14 条</span>
+    <div style="margin-left:auto;display:flex;align-items:center;gap:6px;font-size:13px">
+      <span class="btn sm" style="width:28px;padding:0">‹</span>
+      <span class="btn sm primary" style="width:28px;padding:0">1</span>
+      <span class="btn sm" style="width:28px;padding:0">2</span>
+      <span class="btn sm" style="width:28px;padding:0">›</span>
+      <span class="select ph" style="width:96px;height:28px;font-size:12.5px;margin-left:6px">10 条/页</span>
+    </div>
+  </div>
+</div>
+
+<!-- 状态机说明 -->
+<div class="card mt16">
+  <div class="card-hd">
+    <h3>任务状态机</h3>
+    <span class="sub">十个状态，只有通过验收才能进入 SUCCESS</span>
+  </div>
+  <div class="card-bd">
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;font-size:12.5px">
+      <div style="padding:10px 12px;background:#fafbfc;border-radius:6px;border-left:3px solid var(--t4)">
+        <b class="mono" style="font-size:12px">CREATED</b>
+        <div class="muted" style="margin-top:3px">已创建，待分析</div>
+      </div>
+      <div style="padding:10px 12px;background:#fafbfc;border-radius:6px;border-left:3px solid var(--brand)">
+        <b class="mono" style="font-size:12px">ANALYZING</b>
+        <div class="muted" style="margin-top:3px">小明正在拆解、匹配 Agent</div>
+      </div>
+      <div style="padding:10px 12px;background:#fafbfc;border-radius:6px;border-left:3px solid var(--warning)">
+        <b class="mono" style="font-size:12px">WAITING_APPROVAL</b>
+        <div class="muted" style="margin-top:3px">需人工确认危险操作</div>
+      </div>
+      <div style="padding:10px 12px;background:#fafbfc;border-radius:6px;border-left:3px solid var(--t4)">
+        <b class="mono" style="font-size:12px">QUEUED</b>
+        <div class="muted" style="margin-top:3px">Agent 忙碌，等待空闲</div>
+      </div>
+      <div style="padding:10px 12px;background:#eff8ff;border-radius:6px;border-left:3px solid var(--brand)">
+        <b class="mono" style="font-size:12px">RUNNING</b>
+        <div class="muted" style="margin-top:3px">Agent 执行中</div>
+      </div>
+      <div style="padding:10px 12px;background:#fafbfc;border-radius:6px;border-left:3px solid #6f5bf5">
+        <b class="mono" style="font-size:12px">VERIFYING</b>
+        <div class="muted" style="margin-top:3px">构建 / 测试 / 复核</div>
+      </div>
+      <div style="padding:10px 12px;background:#f0f9eb;border-radius:6px;border-left:3px solid var(--success)">
+        <b class="mono" style="font-size:12px">SUCCESS</b>
+        <div class="muted" style="margin-top:3px">验收全部通过</div>
+      </div>
+      <div style="padding:10px 12px;background:#fef0f0;border-radius:6px;border-left:3px solid var(--danger)">
+        <b class="mono" style="font-size:12px">FAILED</b>
+        <div class="muted" style="margin-top:3px">执行或验收失败</div>
+      </div>
+    </div>
+    <div class="note">
+      <b>关键约束：</b>Agent 说"完成了"不等于任务成功。必须走完 Git Diff 检查、编译、测试三步验收，
+      任一步不通过就停在 <span class="mono">VERIFYING</span> 或转为 <span class="mono">FAILED</span>。
+      <span class="mono">CANCELLED</span> / <span class="mono">PAUSED</span> 可从多个状态进入。
+    </div>
+  </div>
+</div>
+`;
+mount('tasks', ['任务管理'], body);
+</script>
+</body>
+</html>

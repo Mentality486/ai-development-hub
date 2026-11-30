@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>10 · 记忆管理</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">记忆管理</h1>
+    <p class="page-desc">分层记忆：用户 / 项目 / Agent / 任务 / 系统。每条都可人工查看、修改、删除。</p>
+  </div>
+  <div class="btn-group" style="margin-left:auto">
+    <button class="btn">${icon('search')}语义检索</button>
+    <button class="btn primary">${icon('plus')}新增记忆</button>
+  </div>
+</div>
+
+<div class="alert warn" style="margin-bottom:16px">
+  <div>
+    <b>安全约束：</b>密钥、密码、Token 一律禁止写入记忆。系统在写入前会做敏感串扫描，
+    命中则拒绝并记录审计日志。
+  </div>
+</div>
+
+<!-- 五类记忆统计 -->
+<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px">
+  <div class="card" style="border-top:3px solid #409eff">
+    <div class="card-bd" style="padding:14px 16px">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <span class="stat-ico blue" style="width:28px;height:28px;flex:0 0 28px;border-radius:8px">${icon('user')}</span>
+        <b style="font-size:13px">用户记忆</b>
+      </div>
+      <div style="font-size:22px;font-weight:600;line-height:1">8</div>
+      <div class="small muted" style="margin-top:3px">偏好与习惯</div>
+    </div>
+  </div>
+  <div class="card" style="border-top:3px solid #67c23a">
+    <div class="card-bd" style="padding:14px 16px">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <span class="stat-ico green" style="width:28px;height:28px;flex:0 0 28px;border-radius:8px">${icon('folder')}</span>
+        <b style="font-size:13px">项目记忆</b>
+      </div>
+      <div style="font-size:22px;font-weight:600;line-height:1">23</div>
+      <div class="small muted" style="margin-top:3px">结构、规则</div>
+    </div>
+  </div>
+  <div class="card" style="border-top:3px solid #6f5bf5">
+    <div class="card-bd" style="padding:14px 16px">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <span class="stat-ico" style="width:28px;height:28px;flex:0 0 28px;border-radius:8px;background:#f5f0ff;color:#6f5bf5">${icon('bot')}</span>
+        <b style="font-size:13px">Agent 记忆</b>
+      </div>
+      <div style="font-size:22px;font-weight:600;line-height:1">11</div>
+      <div class="small muted" style="margin-top:3px">工作经验</div>
+    </div>
+  </div>
+  <div class="card" style="border-top:3px solid #e6a23c">
+    <div class="card-bd" style="padding:14px 16px">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <span class="stat-ico orange" style="width:28px;height:28px;flex:0 0 28px;border-radius:8px">${icon('task')}</span>
+        <b style="font-size:13px">任务记忆</b>
+      </div>
+      <div style="font-size:22px;font-weight:600;line-height:1">14</div>
+      <div class="small muted" style="margin-top:3px">历史任务</div>
+    </div>
+  </div>
+  <div class="card" style="border-top:3px solid #909399">
+    <div class="card-bd" style="padding:14px 16px">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <span class="stat-ico gray" style="width:28px;height:28px;flex:0 0 28px;border-radius:8px">${icon('sys')}</span>
+        <b style="font-size:13px">系统记忆</b>
+      </div>
+      <div style="font-size:22px;font-weight:600;line-height:1">6</div>
+      <div class="small muted" style="margin-top:3px">调度经验</div>
+    </div>
+  </div>
+</div>
+
+<div style="display:grid;grid-template-columns:1fr 300px;gap:16px;align-items:start">
+  <div class="card">
+    <div class="toolbar">
+      <span class="select" style="width:130px">项目记忆</span>
+      <div class="input ph" style="width:200px">${icon('search')} 搜索记忆内容</div>
+      <div class="spacer"></div>
+      <span class="muted small">共 23 条</span>
+    </div>
+    <div class="card-bd tight">
+      <table class="tb">
+        <thead><tr><th style="width:32%">记忆内容</th><th>类型</th><th>来源</th><th>重要性</th><th>更新时间</th><th style="width:90px">操作</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>
+              <div class="td-main">PMS 后端代码在 pms-server/，前端在 pms-web/，根目录无 pom.xml</div>
+              <div class="td-sub">多目录结构，构建需进入子目录</div>
+            </td>
+            <td><span class="tag green">项目记忆</span></td>
+            <td class="small muted">阶段五首次注册</td>
+            <td><span class="tag red" style="height:19px;font-size:11px">高</span></td>
+            <td class="small muted nowrap">11-26 10:20</td>
+            <td><a class="btn-link">编辑</a></td>
+          </tr>
+          <tr>
+            <td>
+              <div class="td-main">PMS 使用 Ant Design Vue 4.x，不可引入 Element Plus</div>
+              <div class="td-sub">与 Hub 自身技术栈不同，勿混淆</div>
+            </td>
+            <td><span class="tag green">项目记忆</span></td>
+            <td class="small muted">AGENTS.md</td>
+            <td><span class="tag red" style="height:19px;font-size:11px">高</span></td>
+            <td class="small muted nowrap">11-26 10:20</td>
+            <td><a class="btn-link">编辑</a></td>
+          </tr>
+          <tr>
+            <td>
+              <div class="td-main">数据库变更需在 sql/migration/ 新建 V*.sql</div>
+              <div class="td-sub">沿用项目既有 Flyway 迁移约定</div>
+            </td>
+            <td><span class="tag green">项目记忆</span></td>
+            <td class="small muted">TASK-10012 复盘</td>
+            <td><span class="tag orange" style="height:19px;font-size:11px">中</span></td>
+            <td class="small muted nowrap">11-26 14:55</td>
+            <td><a class="btn-link">编辑</a></td>
+          </tr>
+          <tr>
+            <td>
+              <div class="td-main">测试基线：23 个测试类 / 181 个用例</div>
+              <div class="td-sub">低于该数量说明有测试被删除，需告警</div>
+            </td>
+            <td><span class="tag green">项目记忆</span></td>
+            <td class="small muted">TASK-10012 实测</td>
+            <td><span class="tag orange" style="height:19px;font-size:11px">中</span></td>
+            <td class="small muted nowrap">11-26 14:55</td>
+            <td><a class="btn-link">编辑</a></td>
+          </tr>
+          <tr>
+            <td>
+              <div class="td-main">用户偏好：改动前先说明思路，不要直接动手</div>
+              <div class="td-sub">来自微信对话，用户明确表达</div>
+            </td>
+            <td><span class="tag blue">用户记忆</span></td>
+            <td class="small muted">微信 · conv-8801</td>
+            <td><span class="tag red" style="height:19px;font-size:11px">高</span></td>
+            <td class="small muted nowrap">11-25 16:30</td>
+            <td><a class="btn-link">编辑</a></td>
+          </tr>
+          <tr>
+            <td>
+              <div class="td-main">Claude 在大型 Java 重构任务上表现优于 Codex</div>
+              <div class="td-sub">基于 5 次同类任务的成功率对比</div>
+            </td>
+            <td><span class="tag purple">Agent 记忆</span></td>
+            <td class="small muted">系统自动归纳</td>
+            <td><span class="tag orange" style="height:19px;font-size:11px">中</span></td>
+            <td class="small muted nowrap">11-26 13:30</td>
+            <td><a class="btn-link">编辑</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <div class="card-hd"><h3>记忆检索测试</h3><span class="sub">第一阶段关键词匹配</span></div>
+      <div class="card-bd">
+        <div class="input ph" style="margin-bottom:10px">${icon('search')} 输入查询语句</div>
+        <button class="btn primary block">检索</button>
+        <div class="note" style="margin-top:12px">
+          第一阶段使用 MySQL 全文索引 + 关键词匹配。语义向量检索（pgvector）在第八阶段评估引入，
+          当前不承诺语义理解能力。
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-hd"><h3>存储说明</h3></div>
+      <div class="card-bd">
+        <dl class="kv" style="grid-template-columns:70px 1fr;font-size:12.5px;gap:10px">
+          <dt>数据库</dt><dd>hub_memory</dd>
+          <dt>长文存储</dt><dd>identity/*.md</dd>
+          <dt>索引</dt><dd>类别 + 项目 + 重要性</dd>
+          <dt>人工可改</dt><dd><span class="tag green" style="height:19px;font-size:11px">是</span></dd>
+        </dl>
+        <div class="divider"></div>
+        <button class="btn block">${icon('log')}导出全部记忆</button>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-hd"><h3>近期自动写入</h3></div>
+      <div class="card-bd" style="padding:14px 18px">
+        <div style="font-size:12.5px;line-height:1.7;padding:7px 0;border-bottom:1px dashed var(--bd-l)">
+          <div>发现订单模块 3 处空指针风险</div>
+          <div class="small muted" style="margin-top:2px">TASK-10014 · 12 分钟前</div>
+        </div>
+        <div style="font-size:12.5px;line-height:1.7;padding:7px 0">
+          <div>PMS 测试基线已记录</div>
+          <div class="small muted" style="margin-top:2px">TASK-10012 · 今天 14:55</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+`;
+mount('memory', ['记忆管理'], body);
+</script>
+</body>
+</html>

@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>15 · 系统配置</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<script src="shell.js"></script>
+<script>
+const body = `
+<div style="display:flex;align-items:flex-start;margin-bottom:16px">
+  <div>
+    <h1 class="page-title">系统配置</h1>
+    <p class="page-desc">运行环境、模型接入、安全基线。改动会记录操作日志。</p>
+  </div>
+</div>
+
+<div class="tabs" style="background:#fff;border-radius:8px 8px 0 0;border:1px solid var(--bd-l);border-bottom:1px solid var(--bd-l);padding:0 18px;margin-bottom:0">
+  <div class="tab active">运行环境</div>
+  <div class="tab">模型接入</div>
+  <div class="tab">安全策略</div>
+  <div class="tab">通知与日志</div>
+  <div class="tab">备份恢复</div>
+</div>
+
+<div class="card" style="border-radius:0 0 8px 8px;border-top:0">
+  <div class="card-bd">
+    <div class="g2">
+      <!-- 左列 -->
+      <div>
+        <h3 style="margin:0 0 14px;font-size:14px">WSL 执行环境</h3>
+
+        <div class="field">
+          <label class="label">执行根目录<span class="req">*</span></label>
+          <div class="input mono">/home/wangchong/ai-hub</div>
+          <div class="hint">必须是 WSL Linux 路径。Windows 路径（Z:\\ 或 \\\\wsl.localhost）会被拒绝保存。</div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label class="label">Worktree 目录</label>
+            <div class="input mono">~/ai-hub/worktrees</div>
+          </div>
+          <div class="field">
+            <label class="label">日志目录</label>
+            <div class="input mono">~/ai-hub/logs</div>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label class="label">Hub JDK</label>
+            <div class="select">21 · /usr/lib/jvm/java-21-openjdk-amd64</div>
+            <div class="hint">Hub 自身运行用，独立于各项目的 JDK 配置。</div>
+          </div>
+          <div class="field">
+            <label class="label">Maven</label>
+            <div class="input mono">/opt/apache-maven-3.9.9/bin/mvn</div>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label class="label">Node</label>
+            <div class="input mono">v22.22.0 · /usr/bin/node</div>
+          </div>
+          <div class="field">
+            <label class="label">Git</label>
+            <div class="input mono">2.43.0</div>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <h3 style="margin:0 0 14px;font-size:14px">数据存储</h3>
+        <div class="field-row">
+          <div class="field">
+            <label class="label">MySQL</label>
+            <div class="input mono">127.0.0.1:13306 / ai_hub</div>
+            <div class="hint">Docker Desktop 容器 aihub-mysql · 8.0.46</div>
+          </div>
+          <div class="field">
+            <label class="label">Redis</label>
+            <div class="input mono">127.0.0.1:16379</div>
+            <div class="hint">容器 aihub-redis · 7-alpine · AOF 开启</div>
+          </div>
+        </div>
+        <div class="alert info">
+          <div><b>凭据不在此处显示。</b>数据库密码保存在 WSL 的 deploy/.env（文件权限 600，不进 Git），
+          修改需登录服务器编辑该文件。本页面只读展示连接地址。</div>
+        </div>
+      </div>
+
+      <!-- 右列 -->
+      <div>
+        <h3 style="margin:0 0 14px;font-size:14px">环境自检</h3>
+        <div class="card" style="box-shadow:none;background:#fafbfc">
+          <div class="card-bd" style="padding:14px 16px">
+            <div style="display:flex;align-items:center;gap:9px;padding:7px 0;border-bottom:1px dashed var(--bd-l)">
+              <span class="dot green"></span><span style="font-size:12.5px">WSL systemd</span>
+              <span class="small muted" style="margin-left:auto">running · 255</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:9px;padding:7px 0;border-bottom:1px dashed var(--bd-l)">
+              <span class="dot green"></span><span style="font-size:12.5px">MySQL 容器</span>
+              <span class="small muted" style="margin-left:auto">healthy · 8.0.46</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:9px;padding:7px 0;border-bottom:1px dashed var(--bd-l)">
+              <span class="dot green"></span><span style="font-size:12.5px">Redis 容器</span>
+              <span class="small muted" style="margin-left:auto">healthy · PONG 42ms</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:9px;padding:7px 0;border-bottom:1px dashed var(--bd-l)">
+              <span class="dot green"></span><span style="font-size:12.5px">磁盘可用</span>
+              <span class="small muted" style="margin-left:auto">927 GB</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:9px;padding:7px 0">
+              <span class="dot orange"></span><span style="font-size:12.5px">Claude 授权</span>
+              <span class="small muted" style="margin-left:auto">需人工完成</span>
+            </div>
+          </div>
+        </div>
+        <button class="btn block mt16">${icon('refresh')}重新检测</button>
+
+        <h3 style="margin:20px 0 14px;font-size:14px">服务端口</h3>
+        <table class="tb" style="border:1px solid var(--bd-l);border-radius:6px">
+          <tbody>
+            <tr><td class="small">后端 API</td><td class="mono small">18080</td><td><span class="tag green" style="height:19px;font-size:11px">监听中</span></td></tr>
+            <tr><td class="small">管理后台</td><td class="mono small">15173</td><td><span class="tag green" style="height:19px;font-size:11px">监听中</span></td></tr>
+            <tr><td class="small">微信网关</td><td class="mono small">18011</td><td><span class="tag gray" style="height:19px;font-size:11px">未部署</span></td></tr>
+            <tr><td class="small">MySQL</td><td class="mono small">13306</td><td><span class="tag green" style="height:19px;font-size:11px">监听中</span></td></tr>
+            <tr><td class="small">Redis</td><td class="mono small">16379</td><td><span class="tag green" style="height:19px;font-size:11px">监听中</span></td></tr>
+          </tbody>
+        </table>
+        <div class="hint">端口映射到 Windows 宿主，浏览器访问 127.0.0.1 即可。</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="g2 mt16">
+  <div class="card">
+    <div class="card-hd"><h3>系统信息</h3></div>
+    <div class="card-bd">
+      <dl class="kv" style="grid-template-columns:96px 1fr;font-size:12.5px;gap:10px">
+        <dt>版本</dt><dd>v0.1.0 <span class="tag blue" style="height:19px;font-size:11px">阶段一完成</span></dd>
+        <dt>启动时间</dt><dd>2026-11-30 09:12:31</dd>
+        <dt>运行时长</dt><dd>2 小时 30 分钟</dd>
+        <dt>JVM 内存</dt><dd>已用 412 MB / 上限 1024 MB</dd>
+        <dt>数据库迁移</dt><dd>Flyway v1 · 已同步</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-hd"><h3>危险操作区</h3></div>
+    <div class="card-bd">
+      <div class="switch-row" style="padding-top:0">
+        <div class="tx"><b>清理所有已完成任务的 Worktree</b><span>释放磁盘，不影响已生成的报告</span></div>
+        <div class="right"><button class="btn sm">清理</button></div>
+      </div>
+      <div class="switch-row" style="border:0">
+        <div class="tx"><b>重置调度统计</b><span>清空历史成功率样本，权重会回落到初始值</span></div>
+        <div class="right"><button class="btn sm ghost-danger">重置</button></div>
+      </div>
+      <div class="alert danger" style="margin-top:10px">
+        <div>所有危险操作都会二次确认并写审计日志，不可撤销。</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="note">
+  <b>关于模型接入：</b>总指挥使用的模型可在「模型接入」标签页切换（Claude / OpenAI / OpenAI 兼容端点 / 本地 Ollama）。
+  切换后新任务使用新模型，已执行任务的记录不受影响。当前配置为 Claude。
+</div>
+`;
+mount('settings', ['系统配置'], body);
+</script>
+</body>
+</html>
