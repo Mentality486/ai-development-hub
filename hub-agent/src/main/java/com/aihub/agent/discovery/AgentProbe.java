@@ -37,6 +37,16 @@ public class AgentProbe {
     private static final Logger log = LoggerFactory.getLogger(AgentProbe.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * 模型中转。探测必须和中转用同一套环境变量，否则会出现
+     * "探测说未认证、实际执行却能跑" 的不一致（这个问题在接入中转前真实发生过）。
+     */
+    private final com.aihub.agent.runtime.AgentModelRelay modelRelay;
+
+    public AgentProbe(com.aihub.agent.runtime.AgentModelRelay modelRelay) {
+        this.modelRelay = modelRelay;
+    }
+
     /** 探测结果。status 已按九状态归一。 */
     public record ProbeResult(
             String status,
@@ -102,9 +112,18 @@ public class AgentProbe {
         }
 
         // ---------- L2.5 认证探测（只走官方安全入口，不读凭据文件） ----------
-        AuthInfo auth = probeAuth(agent);
-        checks.add("L2.5 认证状态: " + auth.status + (auth.method == null ? "" : " (" + auth.method + ")")
-                + (auth.detail == null ? "" : " — " + auth.detail));
+        // 中转模式开启时，官方认证状态不再是判据 —— 我们根本不走官方端点。
+        // 但仍然查一次并记录，便于排查"中转没生效时到底缺什么"。
+        com.aihub.agent.runtime.AgentModelRelay.Applied relay = modelRelay.prepare(agent.getAgentKey());
+        AuthInfo auth;
+        if (relay.relayed()) {
+            auth = new AuthInfo("RELAYED", "deepseek", "已切到 DeepSeek 中转，无需官方登录，模型 " + relay.model());
+            checks.add("L2.5 模型来源: DeepSeek 中转（" + relay.model() + "），不依赖官方账号认证");
+        } else {
+            auth = probeAuth(agent);
+            checks.add("L2.5 认证状态: " + auth.status + (auth.method == null ? "" : " (" + auth.method + ")")
+                    + (auth.detail == null ? "" : " — " + auth.detail));
+        }
 
         // ---------- L3 协议级：ACP 握手 ----------
         String acpVersion = null;
@@ -116,7 +135,7 @@ public class AgentProbe {
             return new ProbeResult(AgentStatus.INSTALLED, version, auth.status, auth.method, null, null,
                     "缺少 ACP 适配器，无法建立协议会话", checks);
         }
-        try (AcpClient client = new AcpClient(cmd, null, 30000)) {
+        try (AcpClient client = new AcpClient(cmd, relay.env(), 30000)) {
             client.start();
             // 探测阶段的权限请求一律拒绝：健康检查不该触发任何真实写入或命令执行。
             client.onRequest((req, id) -> {

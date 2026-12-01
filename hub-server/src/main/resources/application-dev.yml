@@ -25,3 +25,13 @@ hub:
     jwt:
       secret: ${JWT_SECRET:ai-hub-dev-secret-change-me-in-production-please-32bytes}
       expiration-ms: 28800000
+  # Agent 模型中转：让 Claude Code / Codex / OpenCode 不登录官方账号，统一跑 DeepSeek。
+  # 值来自 deploy/.env（不进 Git）。缺 DEEPSEEK_API_KEY 时自动回落原生认证模式。
+  model-relay:
+    enabled: ${DEEPSEEK_RELAY_ENABLED:true}
+    api-key: ${DEEPSEEK_API_KEY:}
+    anthropic-base-url: ${DEEPSEEK_ANTHROPIC_BASE_URL:https://api.deepseek.com/anthropic}
+    openai-base-url: ${DEEPSEEK_OPENAI_BASE_URL:https://api.deepseek.com/v1}
+    # 必须是真实 API 模型名：deepseek-flash 或 deepseek-v4-pro。
+    # 写成产品名 deepseek-v4.1-flash 会被 API 拒绝。
+    model: ${DEEPSEEK_MODEL:deepseek-flash}

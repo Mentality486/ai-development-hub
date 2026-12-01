@@ -31,14 +31,18 @@ public class AgentProcessPool {
 
     private final AgentRegistryMapper registryMapper;
 
+    /** 模型中转：给子进程注入 DeepSeek 环境变量，让 Agent 不必登录官方账号。 */
+    private final AgentModelRelay modelRelay;
+
     /** agentKey -> 常驻进程 */
     private final Map<String, Pooled> pool = new ConcurrentHashMap<>();
 
     /** acpSessionId -> 该会话的事件消费者 */
     private final Map<String, BiConsumer<String, JsonNode>> sessionListeners = new ConcurrentHashMap<>();
 
-    public AgentProcessPool(AgentRegistryMapper registryMapper) {
+    public AgentProcessPool(AgentRegistryMapper registryMapper, AgentModelRelay modelRelay) {
         this.registryMapper = registryMapper;
+        this.modelRelay = modelRelay;
     }
 
     /** 拿到（必要时拉起）某个 Agent 的常驻 ACP 进程。 */
@@ -53,12 +57,16 @@ public class AgentProcessPool {
             if (command == null || command.isBlank()) {
                 throw new BusinessException(ErrorCode.AGENT_OFFLINE, "该 Agent 未配置可执行命令");
             }
-            AcpClient client = new AcpClient(command, Map.of(), 120_000);
+            // 中转配置：三个 Agent 各自需要不同的环境变量/配置文件，由 AgentModelRelay 按 key 分派。
+            // 未配置 key 时返回空 Map，Agent 按原生认证方式运行。
+            AgentModelRelay.Applied relay = modelRelay.prepare(key);
+            AcpClient client = new AcpClient(command, relay.env(), 120_000);
             try {
                 client.start();
                 JsonNode init = client.initialize();
-                log.info("Agent 进程已就绪: {} protocolVersion={}", agentKey,
-                        init.path("protocolVersion").asInt());
+                log.info("Agent 进程已就绪: {} protocolVersion={} 模型={}", agentKey,
+                        init.path("protocolVersion").asInt(),
+                        relay.relayed() ? relay.model():"原生认证");
             } catch (IOException e) {
                 client.close();
                 throw new BusinessException(ErrorCode.AGENT_OFFLINE, "拉起 Agent 失败: " + e.getMessage());

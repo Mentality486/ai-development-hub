@@ -55,6 +55,9 @@ public class AgentExecutionService {
     private final AgentRunLogMapper logMapper;
     private final RunEventBroadcaster broadcaster;
 
+    /** ACP 权限请求的审批策略：路径越界即拒，危险命令即拒，工作区内编辑放行。 */
+    private final PermissionPolicy permissionPolicy;
+
     /** 单次执行超时。超过即发 session/cancel，仍不返回则判 TIMEOUT。 */
     @Value("${hub.agent.run-timeout-ms:1800000}")
     private long runTimeoutMs;
@@ -83,13 +86,15 @@ public class AgentExecutionService {
                                  AgentSessionMapper sessionMapper,
                                  AgentRunMapper runMapper,
                                  AgentRunLogMapper logMapper,
-                                 RunEventBroadcaster broadcaster) {
+                                 RunEventBroadcaster broadcaster,
+                                 PermissionPolicy permissionPolicy) {
         this.pool = pool;
         this.registryMapper = registryMapper;
         this.sessionMapper = sessionMapper;
         this.runMapper = runMapper;
         this.logMapper = logMapper;
         this.broadcaster = broadcaster;
+        this.permissionPolicy = permissionPolicy;
     }
 
     /**
@@ -149,7 +154,8 @@ public class AgentExecutionService {
         }
 
         Pooled pooled = pool.acquire(agentKey);
-        installRequestHandler(pooled, normalisedRoot(normalized));
+        // 建会话阶段还没有 run，ctx 传 null：策略判定照常，只是不写执行日志。
+        installRequestHandler(pooled, normalisedRoot(normalized), null);
 
         ObjectNode params = MAPPER.createObjectNode();
         params.put("cwd", normalized);
@@ -284,6 +290,9 @@ public class AgentExecutionService {
         try {
             Pooled pooled = pool.acquire(session.getAgentKey());
             ctx.client = pooled.client();
+            // 重新安装一次：建会话时 ctx 为 null（那时还没有 run，权限日志无处可写），
+            // 到执行阶段换成带 ctx 的版本，审批记录才能落到这次 run 的日志里。
+            installRequestHandler(pooled, normalisedRoot(normalizeCwd(session.getCwd())), ctx);
             ctx.log(AgentRunLog.KIND_LIFECYCLE,
                     "开始执行 " + run.getRunNo() + "，Agent=" + session.getAgentKey()
                             + "，会话=" + session.getAcpSessionId() + "，工作目录=" + session.getCwd());
@@ -443,8 +452,10 @@ public class AgentExecutionService {
      * <p>实测 OpenCode 不发权限请求、用自己的工具读写文件，所以这里的 fs 拦截对它不生效。
      * 仍然实现，是因为其它 Agent（Claude/Codex 的 ACP 适配器）可能真的把文件操作委托给客户端，
      * 那种情况下这里是唯一的事前防线。
+     *
+     * @param ctx 执行上下文，仅用于写权限日志；建会话阶段还没有 run，允许为 null
      */
-    private void installRequestHandler(Pooled pooled, String root) {
+    private void installRequestHandler(Pooled pooled, String root, RunContext ctx) {
         pooled.client().onRequest((req, id) -> {
             String method = req.path("method").asText("");
             JsonNode params = req.path("params");
@@ -471,13 +482,39 @@ public class AgentExecutionService {
                         Files.writeString(Path.of(path), params.path("content").asText(""), StandardCharsets.UTF_8);
                         pooled.client().reply(id, MAPPER.createObjectNode());
                     }
+                    case "session/request_permission" -> {
+                        // 实测：Codex 改文件前必定先问；一律回 cancelled 会让它"想改但没人批"，
+                        // 任务表面成功、实际零改动。这里交给策略类按路径与动作类型判定。
+                        PermissionPolicy.Decision d = permissionPolicy.decide(params, root);
+                        permissionPolicy.auditLog(root, "request_permission", d);
+                        ObjectNode result = MAPPER.createObjectNode();
+                        JsonNode options = params.path("options");
+                        String optionId = permissionPolicy.pickOptionId(options, d.allowed());
+                        if (d.allowed() && optionId != null) {
+                            result.putObject("outcome")
+                                    .put("outcome", "selected")
+                                    .put("optionId", optionId);
+                            if (ctx != null) {
+                                ctx.log(AgentRunLog.KIND_PERMISSION,
+                                        "已批准：" + d.reason() + "（optionId=" + optionId + "）");
+                            }
+                        } else {
+                            result.putObject("outcome").put("outcome", "cancelled");
+                            if (ctx != null) {
+                                ctx.log(AgentRunLog.KIND_PERMISSION,
+                                        "已拒绝：" + d.reason() + (d.risky() ? " ⚠ 高危" : ""));
+                            }
+                        }
+                        pooled.client().reply(id, result);
+                    }
                     default -> {
-                        // 权限请求一律不自动放行：需求明确要求危险操作人工审批。
-                        // 这里选择"取消"而不是"拒绝后继续"，因为 Agent 收到取消会停下来，
-                        // 不会自作主张换个方式继续做同一件事。
+                        // 其余反向请求（工具调用代理等）不回放行，明确拒绝并留痕。
                         ObjectNode result = MAPPER.createObjectNode();
                         result.putObject("outcome").put("outcome", "cancelled");
                         pooled.client().reply(id, result);
+                        if (ctx != null) {
+                            ctx.log(AgentRunLog.KIND_PERMISSION, "未实现的客户端请求已被拒绝: " + method);
+                        }
                     }
                 }
             } catch (IOException e) {
