@@ -173,8 +173,47 @@ class WorkspaceGuardTest {
 
         WorkspaceGuard.ChangeReport report = WorkspaceGuard.diff(baseline);
 
-        assertTrue(report.files.contains("App.class"), "二进制文件应被检出，实际=" + report.files);
-        // 关键断言：检测没有整体失效
-        assertFalse(report.files.isEmpty(), "有改动时结果不能为空");
+        // 关键断言：检测没有整体失效（.class 现在归入 artifacts，见下一个测试）
+        assertFalse(report.artifacts.isEmpty(), "二进制产物应被检出，实际 files=" + report.files
+                + " artifacts=" + report.artifacts);
+    }
+
+    @Test
+    @DisplayName("构建产物不算源码改动 —— 否则'改动 2 个文件'里混着编译垃圾")
+    void buildArtifactsAreNotCountedAsSourceChanges() throws IOException, InterruptedException {
+        // 实测事故：TASK-10001 让 Agent 加一个方法，它顺手 javac 了一下，
+        // 工作区多出 MathUtil.class，于是任务详情显示"改动 2 个文件"——
+        // 其中一个是编译产物。改动文件数是人判断"动了多少东西"的主要依据，不能掺水。
+        git("init", "-q");
+        git("config", "user.email", "t@example.com");
+        git("config", "user.name", "T");
+        git("add", ".");
+        git("commit", "-qm", "init");
+
+        WorkspaceGuard.Baseline baseline = WorkspaceGuard.capture(repo.toString());
+
+        Files.writeString(repo.resolve("App.java"), "class App { void m() {} }\n");
+        Files.write(repo.resolve("App.class"), new byte[]{(byte) 0xCA, (byte) 0xFE, 0x0A});
+
+        WorkspaceGuard.ChangeReport report = WorkspaceGuard.diff(baseline);
+
+        assertTrue(report.files.contains("App.java"), "源码改动必须计入，实际=" + report.files);
+        assertFalse(report.files.contains("App.class"), "编译产物不该算源码改动，实际=" + report.files);
+        assertTrue(report.artifacts.contains("App.class"), "编译产物应单独记录，实际=" + report.artifacts);
+        assertEquals(1, report.files.size(), "源码改动应只数 1 个，实际=" + report.files);
+    }
+
+    @Test
+    @DisplayName("构建产物后缀识别：目标目录与非源码后缀")
+    void detectsBuildArtifacts() {
+        assertTrue(WorkspaceGuard.isBuildArtifact("App.class"));
+        assertTrue(WorkspaceGuard.isBuildArtifact("lib/x.jar"));
+        assertTrue(WorkspaceGuard.isBuildArtifact("module/target/classes/App.class"));
+        assertTrue(WorkspaceGuard.isBuildArtifact("web/node_modules/foo/index.js"));
+        assertTrue(WorkspaceGuard.isBuildArtifact("dist/bundle.js"));
+        assertFalse(WorkspaceGuard.isBuildArtifact("src/main/java/App.java"));
+        assertFalse(WorkspaceGuard.isBuildArtifact("README.md"));
+        assertFalse(WorkspaceGuard.isBuildArtifact("pom.xml"));
+        assertFalse(WorkspaceGuard.isBuildArtifact(null));
     }
 }

@@ -57,6 +57,44 @@ public class WorkspaceGuard {
     /** 快照扫描上限，防止在大目录上把 Hub 拖死。 */
     private static final int MAX_FILES = 20000;
 
+    /**
+     * 构建产物后缀：不计入"源码改动"。
+     *
+     * <p><b>为什么需要这条</b>（实测踩到）：任务 TASK-10001 让 Agent 加一个方法，
+     * 它改完顺手 {@code javac} 验证了一下，于是工作区里多出 {@code MathUtil.class}。
+     * 这个 {@code .class} 从未被 git 跟踪，于是出现在 {@code git status} 的未跟踪列表里，
+     * 被算成"改动文件"——用户在任务详情里看到"改动 2 个文件"，其中一个是编译垃圾。
+     *
+     * <p>这不是小事：改动文件数是人判断"这个 Agent 到底动了多少东西"的主要依据，
+     * 掺进构建产物就会失真。所以源码改动与产物分开统计，产物只作为提示。
+     *
+     * <p>注意只按后缀判断，不按路径——因为很多项目不用 target/、dist/ 这些标准目录。
+     */
+    private static final Set<String> BUILD_ARTIFACT_SUFFIXES = Set.of(
+            ".class", ".jar", ".war", ".ear",
+            ".o", ".obj", ".so", ".dylib", ".dll", ".exe", ".a", ".lib",
+            ".pyc", ".pyo", ".whl",
+            ".log", ".tmp", ".swp", ".orig", ".rej"
+    );
+
+    /** 是否是构建产物（不应当被算成源码改动）。 */
+    public static boolean isBuildArtifact(String path) {
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        String lower = path.toLowerCase();
+        // target/ node_modules/ dist/ build/ 下的东西一律算产物。
+        // 注意必须同时匹配"开头就是这个目录"与"中间某层是它"，否则 `dist/bundle.js`
+        // 这种相对路径（开头没有斜杠）会漏判——写这个匹配时就是因为只写了中间形态而漏了。
+        for (String dir : new String[]{"target", "node_modules", "dist", "build", ".gradle"}) {
+            if (lower.equals(dir) || lower.startsWith(dir + "/") || lower.contains("/" + dir + "/")) {
+                return true;
+            }
+        }
+        int dot = lower.lastIndexOf('.');
+        return dot >= 0 && BUILD_ARTIFACT_SUFFIXES.contains(lower.substring(dot));
+    }
+
     private WorkspaceGuard() {
     }
 
@@ -82,7 +120,7 @@ public class WorkspaceGuard {
                     changed.add(path);
                 }
             });
-            report.files = new ArrayList<>(changed);
+            splitArtifacts(changed, report);
             report.numstat = gitNumstat(cwd);
         } else {
             Map<String, String> after = treeSnapshot(Path.of(cwd));
@@ -97,7 +135,7 @@ public class WorkspaceGuard {
                     changed.add(path + " (deleted)");
                 }
             });
-            report.files = new ArrayList<>(changed);
+            splitArtifacts(changed, report);
             report.numstat = Map.of();
         }
 
@@ -118,6 +156,32 @@ public class WorkspaceGuard {
             log.warn("检测到工作区越界改动（cwd={}）：{}", cwd, report.outOfBound);
         }
         return report;
+    }
+
+    /**
+     * 把改动分成"源码"和"构建产物"两堆。
+     *
+     * <p>产物不进 {@code files}，但也不丢弃——放进 {@code artifacts} 让人能看见
+     * "Agent 编译过东西"。这两个信息都有用，只是不该混在一个计数里。
+     */
+    private static void splitArtifacts(Set<String> changed, ChangeReport report) {
+        List<String> sources = new ArrayList<>();
+        List<String> artifacts = new ArrayList<>();
+        for (String path : changed) {
+            // "(deleted)" 这类后缀标记先剥掉再判后缀
+            String bare = path.endsWith(" (deleted)")
+                    ? path.substring(0, path.length() - " (deleted)".length()) : path;
+            if (isBuildArtifact(bare)) {
+                artifacts.add(path);
+            } else {
+                sources.add(path);
+            }
+        }
+        report.files = sources;
+        report.artifacts = artifacts;
+        if (!artifacts.isEmpty()) {
+            log.info("本次执行产生了 {} 个构建产物，未计入源码改动：{}", artifacts.size(), artifacts);
+        }
     }
 
     // ---------------------------------------------------------------- git
@@ -360,7 +424,10 @@ public class WorkspaceGuard {
 
     /** 执行后改动事实。 */
     public static class ChangeReport {
+        /** 源码改动（已剔除构建产物）。 */
         public List<String> files = new ArrayList<>();
+        /** 构建产物改动，仅作提示，不计入改动文件数。 */
+        public List<String> artifacts = new ArrayList<>();
         public Map<String, int[]> numstat = Map.of();
         public List<String> outOfBound = new ArrayList<>();
 

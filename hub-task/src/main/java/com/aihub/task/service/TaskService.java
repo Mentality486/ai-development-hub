@@ -1,0 +1,426 @@
+package com.aihub.task.service;
+
+import com.aihub.agent.entity.AgentCapability;
+import com.aihub.agent.entity.AgentRegistry;
+import com.aihub.agent.mapper.AgentCapabilityMapper;
+import com.aihub.agent.mapper.AgentRegistryMapper;
+import com.aihub.agent.runtime.AgentExecutionService;
+import com.aihub.common.BusinessException;
+import com.aihub.common.ErrorCode;
+import com.aihub.task.dispatch.DispatchScorer;
+import com.aihub.task.dispatch.TaskPlanner;
+import com.aihub.task.entity.HubTask;
+import com.aihub.task.entity.TaskAgent;
+import com.aihub.task.entity.TaskLog;
+import com.aihub.task.entity.TaskStatus;
+import com.aihub.task.entity.TaskStep;
+import com.aihub.task.entity.TaskType;
+import com.aihub.task.mapper.HubTaskMapper;
+import com.aihub.task.mapper.TaskAgentMapper;
+import com.aihub.task.mapper.TaskLogMapper;
+import com.aihub.task.mapper.TaskStepMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * 任务中心：创建、分析、拆解、派发决策、状态迁移、查询。
+ *
+ * <p>分工：本类只做"想清楚该谁干、该拆几步"和状态机维护；
+ * 真正拉起 Agent 执行的是 {@link TaskDispatcher}。分开的理由是执行会阻塞几十分钟，
+ * 而分析必须立即返回给调用方（微信/后台都不能等）。
+ */
+@Service
+public class TaskService {
+
+    private static final Logger log = LoggerFactory.getLogger(TaskService.class);
+
+    private final HubTaskMapper taskMapper;
+    private final TaskStepMapper stepMapper;
+    private final TaskAgentMapper taskAgentMapper;
+    private final TaskLogMapper logMapper;
+    private final AgentRegistryMapper agentMapper;
+    private final AgentCapabilityMapper capabilityMapper;
+    /**
+     * 只用来做路径校验（{@code normalizeCwdPublic}）。
+     *
+     * <p>为什么复用执行服务里的那套规则而不是另写一份：路径合法性只有一处定义
+     * 才不会出现"创建时放行、执行时拒绝"的割裂。这里刻意不直接调它执行任务，
+     * 执行仍走 {@link TaskDispatcher}，职责不混。
+     */
+    private final AgentExecutionService executionService;
+
+    public TaskService(HubTaskMapper taskMapper,
+                       TaskStepMapper stepMapper,
+                       TaskAgentMapper taskAgentMapper,
+                       TaskLogMapper logMapper,
+                       AgentRegistryMapper agentMapper,
+                       AgentCapabilityMapper capabilityMapper,
+                       AgentExecutionService executionService) {
+        this.taskMapper = taskMapper;
+        this.stepMapper = stepMapper;
+        this.taskAgentMapper = taskAgentMapper;
+        this.logMapper = logMapper;
+        this.agentMapper = agentMapper;
+        this.capabilityMapper = capabilityMapper;
+        this.executionService = executionService;
+    }
+
+    /** 创建任务的入参。 */
+    public record CreateRequest(String title, String requirement, String taskType,
+                                String complexity, String preferredAgentKey,
+                                String cwd, Long projectId, Long userId, String requestId) {
+    }
+
+    /**
+     * 创建任务并完成分析派发。
+     *
+     * <p>幂等：requestId 重复时直接返回已有任务（微信会重投同一条消息）。
+     */
+    @Transactional
+    public HubTask create(CreateRequest req) {
+        if (req.requirement() == null || req.requirement().isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "需求不能为空");
+        }
+        // 目录在创建时就校验，不要等到排队执行了才失败。
+        // 实测教训：传 /tmp/not-allowed-dir 时任务被正常创建、正常入队、正常派发，
+        // 执行到一半才炸，最终 errorMessage 只写"未取得执行结果"——用户完全不知道
+        // 是自己传错了目录。能在入口拦住的问题不应该留到执行期。
+        if (req.cwd() != null && !req.cwd().isBlank()) {
+            executionService.normalizeCwdPublic(req.cwd());
+        }
+        if (req.requestId() != null && !req.requestId().isBlank()) {
+            HubTask exist = taskMapper.selectOne(
+                    new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<HubTask>()
+                            .eq("request_id", req.requestId()));
+            if (exist != null) {
+                log.info("幂等命中：requestId={} 已存在任务 {}", req.requestId(), exist.getTaskNo());
+                return exist;
+            }
+        }
+
+        HubTask t = new HubTask();
+        // 先写临时号占位，插入后按自增主键回填正式编号（内存计数器重启会重号）
+        t.setTaskNo("TMP-" + UUID.randomUUID().toString().substring(0, 24));
+        String title = req.title();
+        if (title == null || title.isBlank()) {
+            title = abbreviate(req.requirement(), 60);
+        }
+        t.setTitle(title);
+        t.setRawRequirement(req.requirement());
+        t.setTaskType(req.taskType() != null ? req.taskType() : TaskType.infer(req.requirement()));
+        t.setComplexity(req.complexity() != null ? req.complexity()
+                : TaskType.inferComplexity(req.requirement()));
+        t.setProjectId(req.projectId());
+        t.setUserId(req.userId());
+        t.setStatus(TaskStatus.CREATED);
+        t.setPriority(50);
+        t.setTimeoutSeconds(1800);
+        t.setRetryCount(0);
+        t.setMaxRetry(2);
+        t.setRequestId(req.requestId());
+        t.setVersion(0);
+        taskMapper.insert(t);
+        String taskNo = formatTaskNo(t.getId());
+        taskMapper.updateTaskNo(t.getId(), taskNo);
+        // 重新读一次，让 createdAt/updatedAt 反映数据库里的真实值。
+        // 为什么必须回读：created_at 有 DB 默认值，insert 时不带该字段（MyBatis-Plus
+        // 默认忽略 null 字段），所以内存对象里是 null。之前就是这个原因让接口返回
+        // "createdAt": null —— 页面上的"创建时间"永远是空的。
+        HubTask saved = taskMapper.selectById(t.getId());
+        if (saved != null) {
+            t = saved;
+        }
+        log(t.getId(), TaskLog.TYPE_STATE, "任务已创建：" + taskNo);
+        return analyze(t, req.preferredAgentKey(), req.cwd());
+    }
+
+    /**
+     * 分析：定类型、定复杂度、拆步骤、选 Agent、记录决策原因，然后进入队列。
+     *
+     * <p>没有任何可用 Agent 时直接判 FAILED 并写清原因——需求明确要求
+     * "不支持的任务必须告诉用户原因，不得假装执行成功"。
+     */
+    @Transactional
+    public HubTask analyze(HubTask t, String preferredAgentKey, String cwd) {
+        transition(t, TaskStatus.ANALYZING);
+
+        // 类型/复杂度以调用方指定为准，否则用关键词推断（可解释，不假装有智能）
+        if (t.getTaskType() == null || t.getTaskType().isBlank()) {
+            t.setTaskType(TaskType.infer(t.getRawRequirement()));
+        }
+        if (t.getComplexity() == null || t.getComplexity().isBlank()) {
+            t.setComplexity(TaskType.inferComplexity(t.getRawRequirement()));
+        }
+
+        List<TaskPlanner.PlannedStep> planned =
+                TaskPlanner.plan(t.getTaskType(), t.getComplexity(), t.getRawRequirement());
+        for (TaskPlanner.PlannedStep p : planned) {
+            TaskStep s = new TaskStep();
+            s.setTaskId(t.getId());
+            s.setSeq(p.seq());
+            s.setTitle(p.title());
+            s.setDescription(p.description());
+            s.setDependsOn(p.dependsOn());
+            s.setStatus(TaskStep.PENDING);
+            stepMapper.insert(s);
+        }
+
+        List<AgentRegistry> agents = agentMapper.selectEnabled();
+        Map<Long, List<AgentCapability>> caps = new HashMap<>();
+        for (AgentRegistry a : agents) {
+            caps.put(a.getId(), capabilityMapper.selectByAgentId(a.getId()));
+        }
+        List<DispatchScorer.Candidate> ranked =
+                DispatchScorer.score(agents, caps, t.getTaskType(), preferredAgentKey);
+
+        DispatchScorer.Candidate chosen = ranked.stream()
+                .filter(DispatchScorer.Candidate::eligible)
+                .findFirst().orElse(null);
+
+        String summary = String.format("类型=%s(%s)，复杂度=%s(%s)，拆解 %d 步",
+                TaskType.label(t.getTaskType()), t.getTaskType(),
+                TaskType.complexityLabel(t.getComplexity()), t.getComplexity(),
+                planned.size());
+        t.setAnalysisSummary(summary);
+        log(t.getId(), TaskLog.TYPE_STATE, "分析完成：" + summary);
+
+        if (chosen == null) {
+            String why = DispatchScorer.explain(ranked,
+                    new DispatchScorer.Candidate(null, "-", "无可用 Agent", 0, "", false, ""), preferredAgentKey);
+            String reason = "没有可调度的 Agent，任务未执行。\n" + why;
+            t.setDispatchReason(reason);
+            t.setErrorMessage("没有可调度的 Agent");
+            taskMapper.updateById(t);
+            log(t.getId(), TaskLog.TYPE_DECISION, reason);
+            transition(t, TaskStatus.FAILED);
+            return t;
+        }
+
+        String dispatchReason = DispatchScorer.explain(ranked, chosen, preferredAgentKey);
+        t.setDispatchReason(dispatchReason);
+        t.setPrimaryAgentId(chosen.agentId());
+        t.setWorktreePath(cwd);
+        t.setBranchName("hub/" + t.getTaskNo().toLowerCase().replace("task-", "task-"));
+        taskMapper.updateById(t);
+        log(t.getId(), TaskLog.TYPE_DECISION, dispatchReason);
+
+        TaskAgent ta = new TaskAgent();
+        ta.setTaskId(t.getId());
+        ta.setAgentId(chosen.agentId());
+        ta.setRole(TaskAgent.ROLE_PRIMARY);
+        ta.setScore((int) Math.round(chosen.score()));
+        ta.setScoreDetail(truncate(chosen.detail(), 990));
+        ta.setStatus(TaskAgent.STATUS_ASSIGNED);
+        taskAgentMapper.insert(ta);
+
+        // 中等以上任务安排复核者：取次优候选，且不能与主 Agent 同一个
+        if (!TaskType.SIMPLE.equals(t.getComplexity())) {
+            ranked.stream()
+                    .filter(DispatchScorer.Candidate::eligible)
+                    .filter(c -> !c.agentId().equals(chosen.agentId()))
+                    .findFirst()
+                    .ifPresent(reviewer -> {
+                        TaskAgent rv = new TaskAgent();
+                        rv.setTaskId(t.getId());
+                        rv.setAgentId(reviewer.agentId());
+                        rv.setRole(TaskAgent.ROLE_REVIEWER);
+                        rv.setScore((int) Math.round(reviewer.score()));
+                        rv.setScoreDetail(truncate(reviewer.detail(), 990));
+                        rv.setStatus(TaskAgent.STATUS_ASSIGNED);
+                        taskAgentMapper.insert(rv);
+                        t.setCollaboratorAgentIds(String.valueOf(reviewer.agentId()));
+                        taskMapper.updateById(t);
+                        log(t.getId(), TaskLog.TYPE_DECISION, "复核者：" + reviewer.displayName()
+                                + "（" + reviewer.agentKey() + "），得分 " + reviewer.score());
+                    });
+        }
+
+        transition(t, TaskStatus.QUEUED);
+        return t;
+    }
+
+    // ---------------- 查询 ----------------
+
+    public HubTask getByNo(String taskNo) {
+        HubTask t = taskMapper.selectByNo(taskNo);
+        if (t == null) {
+            throw new BusinessException(ErrorCode.TASK_NOT_FOUND);
+        }
+        return t;
+    }
+
+    public List<HubTask> list(String status, int limit) {
+        if (status == null || status.isBlank() || "ALL".equalsIgnoreCase(status)) {
+            return taskMapper.selectRecent(limit);
+        }
+        return taskMapper.selectByStatus(status, limit);
+    }
+
+    public List<TaskStep> steps(Long taskId) {
+        return stepMapper.selectByTask(taskId);
+    }
+
+    public List<TaskAgent> agents(Long taskId) {
+        return taskAgentMapper.selectByTask(taskId);
+    }
+
+    public List<TaskLog> logs(Long taskId, int limit) {
+        return logMapper.selectByTask(taskId, limit);
+    }
+
+    public Map<String, Object> summary() {
+        Map<String, Integer> byStatus = new LinkedHashMap<>();
+        for (String s : List.of(TaskStatus.CREATED, TaskStatus.ANALYZING, TaskStatus.WAITING_APPROVAL,
+                TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.VERIFYING, TaskStatus.SUCCESS,
+                TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.PAUSED)) {
+            byStatus.put(s, 0);
+        }
+        for (Map<String, Object> row : taskMapper.countByStatus()) {
+            Object st = row.get("status");
+            Object c = row.get("c");
+            if (st != null && c instanceof Number n) {
+                byStatus.put(String.valueOf(st), n.intValue());
+            }
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("byStatus", byStatus);
+        m.put("running", taskMapper.countRunning());
+        m.put("today", taskMapper.countToday());
+        m.put("total", byStatus.values().stream().mapToInt(Integer::intValue).sum());
+        return m;
+    }
+
+    // ---------------- 操作 ----------------
+
+    public HubTask cancel(String taskNo) {
+        HubTask t = getByNo(taskNo);
+        if (TaskStatus.terminal(t.getStatus())) {
+            throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
+                    "任务已是终态（" + TaskStatus.label(t.getStatus()) + "），无法取消");
+        }
+        transition(t, TaskStatus.CANCELLED);
+        log(t.getId(), TaskLog.TYPE_STATE, "任务已取消");
+        return t;
+    }
+
+    public HubTask pause(String taskNo) {
+        HubTask t = getByNo(taskNo);
+        if (!TaskStatus.RUNNING.equals(t.getStatus()) && !TaskStatus.QUEUED.equals(t.getStatus())) {
+            throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
+                    "只有排队中或执行中的任务可以暂停，当前为" + TaskStatus.label(t.getStatus()));
+        }
+        transition(t, TaskStatus.PAUSED);
+        log(t.getId(), TaskLog.TYPE_STATE, "任务已暂停（进度保留，恢复后从当前步骤继续）");
+        return t;
+    }
+
+    public HubTask resume(String taskNo) {
+        HubTask t = getByNo(taskNo);
+        if (!TaskStatus.PAUSED.equals(t.getStatus())) {
+            throw new BusinessException(ErrorCode.TASK_STATE_INVALID, "只有已暂停的任务可以恢复");
+        }
+        transition(t, TaskStatus.QUEUED);
+        log(t.getId(), TaskLog.TYPE_STATE, "任务已恢复，重新入队");
+        return t;
+    }
+
+    /** 重试：失败/取消的任务放回队列；已成功的不许重试（避免覆盖已验证的结果）。 */
+    public HubTask retry(String taskNo) {
+        HubTask t = getByNo(taskNo);
+        if (!TaskStatus.retryable(t.getStatus())) {
+            throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
+                    TaskStatus.SUCCESS.equals(t.getStatus()) ? "已成功的任务不允许重试"
+                            : TaskStatus.CANCELLED.equals(t.getStatus()) ? "已取消的任务不允许重试，请新建任务"
+                            : "只有失败的任务可以重试，当前是" + TaskStatus.label(t.getStatus()));
+        }
+        taskMapper.bumpRetry(t.getId());
+        // bumpRetry 是 SQL 自增（retry_count = retry_count + 1），只改了库没改内存对象。
+        // 不回填的话日志里永远写"第 1 次尝试"，重试三次和重试一次看起来一样。
+        t.setRetryCount(t.getRetryCount() == null ? 1 : t.getRetryCount() + 1);
+        // 失败的步骤重置为 PENDING，已成功的不动（只重做没成的那几步）
+        for (TaskStep s : stepMapper.selectByTask(t.getId())) {
+            if (!TaskStep.SUCCESS.equals(s.getStatus())) {
+                stepMapper.updateStatus(s.getId(), TaskStep.PENDING);
+            }
+        }
+        // 上一轮的错误信息必须清掉，否则重试成功后界面上一个"成功"的任务
+        // 还挂着"Hub 重启导致执行中断"的红字。updateById 传 null 无效（NOT_NULL 策略），
+        // 只能走显式 SQL。
+        taskMapper.clearError(t.getId());
+        t.setErrorMessage(null);
+        transition(t, TaskStatus.QUEUED);
+        log(t.getId(), TaskLog.TYPE_STATE, "任务已重新入队（第 " + t.getRetryCount() + " 次尝试）");
+        return t;
+    }
+
+    /** 状态迁移，非法迁移直接抛错而不是静默改库。 */
+    public void transition(HubTask t, String to) {
+        String from = TaskStatus.normalize(t.getStatus());
+        if (!TaskStatus.canTransition(from, to)) {
+            throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
+                    "非法状态迁移：" + TaskStatus.label(from) + " → " + TaskStatus.label(to));
+        }
+        int n = taskMapper.transition(t.getId(), from, to);
+        if (n == 0) {
+            throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
+                    "任务状态已被其它操作改变，请刷新后重试");
+        }
+        t.setStatus(to);
+    }
+
+    public void log(Long taskId, String type, String content) {
+        TaskLog l = new TaskLog();
+        l.setTaskId(taskId);
+        l.setLogType(type);
+        l.setLevel(TaskLog.LEVEL_INFO);
+        l.setContent(truncate(content, 8000));
+        logMapper.insert(l);
+    }
+
+    public void log(Long taskId, String type, String level, String content) {
+        TaskLog l = new TaskLog();
+        l.setTaskId(taskId);
+        l.setLogType(type);
+        l.setLevel(level);
+        l.setContent(truncate(content, 8000));
+        logMapper.insert(l);
+    }
+
+    /** 与 agent_run 同样的编号策略：主键推导，重启/并发都不重号。 */
+    private static String formatTaskNo(Long id) {
+        return "TASK-" + (10000 + id);
+    }
+
+    private static String abbreviate(String s, int max) {
+        if (s == null || s.length() <= max) {
+            return s;
+        }
+        return s.substring(0, max) + "…";
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null || s.length() <= max) {
+            return s;
+        }
+        return s.substring(0, max) + "…(已截断)";
+    }
+
+    /** 供 Dispatcher 复用的能力查询。 */
+    public Map<Long, List<AgentCapability>> capabilitiesOfAll() {
+        Map<Long, List<AgentCapability>> caps = new HashMap<>();
+        List<AgentRegistry> agents = new ArrayList<>(agentMapper.selectEnabled());
+        for (AgentRegistry a : agents) {
+            caps.put(a.getId(), capabilityMapper.selectByAgentId(a.getId()));
+        }
+        return caps;
+    }
+}

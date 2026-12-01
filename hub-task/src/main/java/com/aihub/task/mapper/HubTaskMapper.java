@@ -1,0 +1,99 @@
+package com.aihub.task.mapper;
+
+import com.aihub.task.entity.HubTask;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+
+import java.util.List;
+
+@Mapper
+public interface HubTaskMapper extends BaseMapper<HubTask> {
+
+    @Select("SELECT * FROM hub_task WHERE task_no = #{taskNo}")
+    HubTask selectByNo(@Param("taskNo") String taskNo);
+
+    /**
+     * 取一条可执行的排队任务。
+     *
+     * <p>按 priority 升序再按创建时间升序：优先级相同的按先来后到，
+     * 避免低优先级任务被无限插队饿死。
+     */
+    @Select("SELECT * FROM hub_task WHERE status = 'QUEUED' ORDER BY priority ASC, created_at ASC LIMIT 1")
+    HubTask selectNextQueued();
+
+    @Select("SELECT * FROM hub_task ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectRecent(@Param("limit") int limit);
+
+    @Select("SELECT * FROM hub_task WHERE status = #{status} ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectByStatus(@Param("status") String status, @Param("limit") int limit);
+
+    /**
+     * 插入后按自增主键回填对外编号。
+     *
+     * <p>与 agent_run 同因：内存计数器重启即归零，必然撞 uk_task_no。
+     * 这里先写临时号再回填，保证并发/重启下都不重号。
+     */
+    @Update("UPDATE hub_task SET task_no = #{taskNo} WHERE id = #{id}")
+    int updateTaskNo(@Param("id") Long id, @Param("taskNo") String taskNo);
+
+    /**
+     * 状态迁移（带预期旧状态的乐观并发控制）。
+     *
+     * <p>WHERE 里带 status = #{from} 是关键：两个线程同时想改同一任务时，
+     * 只有一个能成功，另一个更新 0 行，可以在业务层立刻发现并放弃，
+     * 不会出现"取消后又被执行器改成运行中"这种状态回跳。
+     */
+    @Update("UPDATE hub_task SET status = #{to}, updated_at = NOW(3), version = version + 1 "
+            + "WHERE id = #{id} AND status = #{from}")
+    int transition(@Param("id") Long id, @Param("from") String from, @Param("to") String to);
+
+    @Update("UPDATE hub_task SET retry_count = retry_count + 1, updated_at = NOW(3) WHERE id = #{id}")
+    int bumpRetry(@Param("id") Long id);
+
+    /**
+     * 清空错误信息。
+     *
+     * <p><b>为什么不能用 {@code updateById} 传 null</b>（踩过两次）：MyBatis-Plus 的
+     * {@code updateById} 默认跳过 null 字段（{@code FieldStrategy.NOT_NULL}），
+     * 所以 {@code t.setErrorMessage(null); updateById(t);} 实际上什么都没改。
+     * 后果是重试成功后 errorMessage 还留着上一轮的错误文字，界面上一个"成功"的任务
+     * 挂着"Hub 重启导致执行中断"的红字——比不显示更糟。
+     * 需要显式 SQL 才能把列写回 NULL。
+     */
+    @Update("UPDATE hub_task SET error_message = NULL, updated_at = NOW(3) WHERE id = #{id}")
+    int clearError(@Param("id") Long id);
+
+    /**
+     * 找出所有"推进中"的任务。
+     *
+     * <p>这些状态意味着有一个线程正在推进它。Hub 重启后那个线程没了，
+     * 但状态还留在库里，任务会永远卡在这里——启动时必须扫出来收尾。
+     */
+    @Select("SELECT * FROM hub_task WHERE status IN ('ANALYZING','RUNNING','VERIFYING')")
+    List<HubTask> selectInFlight();
+
+    /**
+     * 把卡住的任务标记为失败。
+     *
+     * <p>没有选择"自动重新排队"：重启打断的执行可能已经改了半个文件，
+     * 直接重跑会在脏工作区上继续，结果不可预期。交给用户看过报告后点"重试"更安全
+     * ——重试只重做未成功的步骤，不会重做已成功的部分。
+     */
+    @Update("UPDATE hub_task SET status = 'FAILED', error_message = #{reason}, "
+            + "finished_at = NOW(3), updated_at = NOW(3), version = version + 1 "
+            + "WHERE id = #{id} AND status IN ('ANALYZING','RUNNING','VERIFYING')")
+    int markInterrupted(@Param("id") Long id, @Param("reason") String reason);
+
+    /** 各状态计数，供 Dashboard 与任务列表页顶部汇总。 */
+    @Select("SELECT status, COUNT(*) AS c FROM hub_task GROUP BY status")
+    List<java.util.Map<String, Object>> countByStatus();
+
+    @Select("SELECT COUNT(*) FROM hub_task WHERE status = 'RUNNING'")
+    int countRunning();
+
+    @Select("SELECT COUNT(*) FROM hub_task WHERE DATE(created_at) = CURDATE()")
+    int countToday();
+}

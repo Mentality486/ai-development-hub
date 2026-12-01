@@ -35,3 +35,16 @@ hub:
     # 必须是真实 API 模型名：deepseek-flash 或 deepseek-v4-pro。
     # 写成产品名 deepseek-v4.1-flash 会被 API 拒绝。
     model: ${DEEPSEEK_MODEL:deepseek-flash}
+
+  # Agent 执行与任务中心的运行参数。
+  agent:
+    # 单次 Agent 执行的总超时（毫秒）。OpenCode 跑一个真实改动约 4-220 秒，
+    # 给到 30 分钟是为了容纳大项目上的多轮工具调用。
+    run-timeout-ms: ${HUB_AGENT_RUN_TIMEOUT_MS:1800000}
+  task:
+    # 任务调度总开关。关掉后任务只会停在排队中，便于排查执行侧问题。
+    enabled: ${HUB_TASK_ENABLED:true}
+    # 轮询间隔（毫秒）。单实例部署，5 秒足够；调小只会增加空转查询。
+    poll-interval-ms: ${HUB_TASK_POLL_INTERVAL_MS:5000}
+    # 单个步骤（一次 run）的等待上限（毫秒）
+    step-timeout-ms: ${HUB_TASK_STEP_TIMEOUT_MS:1800000}
