@@ -1,0 +1,622 @@
+package com.aihub.agent.runtime;
+
+import com.aihub.agent.acp.AcpClient;
+import com.aihub.agent.entity.*;
+import com.aihub.agent.mapper.*;
+import com.aihub.agent.runtime.AgentProcessPool.Pooled;
+import com.aihub.common.BusinessException;
+import com.aihub.common.ErrorCode;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * 单 Agent 执行服务：建会话 → 发 prompt → 流式收结果 → 测改动 → 落库。
+ *
+ * <p>本阶段只做"一个 Agent 跑一次"，不做能力匹配与多 Agent 协作（属第四阶段）。
+ *
+ * <p><b>三条来自实测的硬约束</b>：
+ * <ol>
+ *   <li>ACP 的 cwd 不是安全边界，改动事实一律由 {@link WorkspaceGuard} 实测</li>
+ *   <li>不能依赖 session/request_permission 拦截危险操作——实测 OpenCode 从不发这个请求</li>
+ *   <li>session/new 成功不代表能干活，只有 prompt 真的返回才算成功</li>
+ * </ol>
+ */
+@Service
+public class AgentExecutionService {
+
+    private static final Logger log = LoggerFactory.getLogger(AgentExecutionService.class);
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** 允许 Agent 工作的根目录。任何 cwd 都必须落在这个前缀下，防止误把 Hub 自己或系统目录交出去。 */
+    private static final String ALLOWED_ROOT = "/home/wangchong/ai-hub";
+
+    private final AgentProcessPool pool;
+    private final AgentRegistryMapper registryMapper;
+    private final AgentSessionMapper sessionMapper;
+    private final AgentRunMapper runMapper;
+    private final AgentRunLogMapper logMapper;
+    private final RunEventBroadcaster broadcaster;
+
+    /** 单次执行超时。超过即发 session/cancel，仍不返回则判 TIMEOUT。 */
+    @Value("${hub.agent.run-timeout-ms:1800000}")
+    private long runTimeoutMs;
+
+    /** 正在跑的 run：runId -> 取消标记（用于取消时先发 cancel 再等 Agent 收尾）。 */
+    private final Map<Long, RunContext> active = new ConcurrentHashMap<>();
+
+    private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "agent-run");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /**
+     * 对外编号：RUN-10000 + 主键。
+     *
+     * <p>用主键而非计数器，是因为计数器活在内存里，Hub 一重启就归零，
+     * 而库里的历史记录还在，必然撞唯一键。主键由数据库发放，跨重启单调。
+     */
+    private static String formatRunNo(Long id) {
+        return "RUN-" + (10000 + id);
+    }
+
+    public AgentExecutionService(AgentProcessPool pool,
+                                 AgentRegistryMapper registryMapper,
+                                 AgentSessionMapper sessionMapper,
+                                 AgentRunMapper runMapper,
+                                 AgentRunLogMapper logMapper,
+                                 RunEventBroadcaster broadcaster) {
+        this.pool = pool;
+        this.registryMapper = registryMapper;
+        this.sessionMapper = sessionMapper;
+        this.runMapper = runMapper;
+        this.logMapper = logMapper;
+        this.broadcaster = broadcaster;
+    }
+
+    /**
+     * Hub 重启后收拾上一轮留下的残局。
+     *
+     * <p>两件事都必须做，缺一件就会出「状态卡在 RUNNING」的假象：
+     * <ol>
+     *   <li>RUNNING/QUEUED 的 run 标 FAILED —— 子进程已死，没有任何东西能再推进它们；</li>
+     *   <li>还开着的 agent_session 全部 CLOSED —— ACP 会话活在子进程内存里，进程没了会话就没了。
+     *       实测不关的话，下次执行复用旧 acpSessionId 会被 Agent 回
+     *       {@code Invalid params: session not found: ses_xxx}，run 一路卡到超时才失败。</li>
+     * </ol>
+     */
+    @jakarta.annotation.PostConstruct
+    public void recoverOrphans() {
+        try {
+            int n = runMapper.markOrphansFailed();
+            if (n > 0) {
+                log.warn("启动时清理了 {} 条上次残留的未完成执行记录", n);
+            }
+        } catch (RuntimeException e) {
+            log.warn("清理残留执行记录失败: {}", e.getMessage());
+        }
+        try {
+            int n = sessionMapper.closeAllOpenOnStartup();
+            if (n > 0) {
+                log.warn("启动时作废了 {} 个已失效的 ACP 会话（子进程随上次退出而消失）", n);
+            }
+        } catch (RuntimeException e) {
+            log.warn("清理失效会话失败: {}", e.getMessage());
+        }
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        active.values().forEach(ctx -> ctx.cancelled.set(true));
+        pool.evictAll();
+        executor.shutdownNow();
+    }
+
+    // ------------------------------------------------------------ 会话
+
+    /** 新建会话。cwd 必须是 ALLOWED_ROOT 下的真实目录。 */
+    public AgentSession createSession(String agentKey, String cwd, String title) {
+        String normalized = normalizeCwd(cwd);
+        AgentRegistry agent = registryMapper.selectByKey(agentKey);
+        if (agent == null) {
+            throw new BusinessException(ErrorCode.AGENT_NOT_FOUND);
+        }
+        if (!AgentStatus.ONLINE.equals(agent.getStatus()) && !AgentStatus.BUSY.equals(agent.getStatus())) {
+            throw new BusinessException(ErrorCode.AGENT_OFFLINE,
+                    "Agent 当前状态为「" + AgentStatus.label(agent.getStatus()) + "」，不能接受任务");
+        }
+        if (sessionMapper.countOpenByAgent(agent.getId()) >= safeMax(agent.getMaxConcurrency())) {
+            throw new BusinessException(ErrorCode.AGENT_BUSY,
+                    "已达最大并发 " + safeMax(agent.getMaxConcurrency()) + "，请先关闭旧会话");
+        }
+
+        Pooled pooled = pool.acquire(agentKey);
+        installRequestHandler(pooled, normalisedRoot(normalized));
+
+        ObjectNode params = MAPPER.createObjectNode();
+        params.put("cwd", normalized);
+        params.set("mcpServers", MAPPER.createArrayNode());
+        JsonNode result;
+        try {
+            result = pooled.client().request("session/new", params, 60_000);
+        } catch (RuntimeException e) {
+            throw new BusinessException(ErrorCode.AGENT_ERROR, "建立会话失败: " + e.getMessage());
+        }
+        String acpSessionId = result.path("sessionId").asText(null);
+        if (acpSessionId == null) {
+            throw new BusinessException(ErrorCode.AGENT_ERROR, "Agent 未返回 sessionId");
+        }
+
+        AgentSession session = new AgentSession();
+        session.setSessionKey(UUID.randomUUID().toString().replace("-", ""));
+        session.setAgentId(agent.getId());
+        session.setAgentKey(agentKey);
+        session.setAcpSessionId(acpSessionId);
+        session.setProtocolVersion(1);
+        session.setModel(pickConfigValue(result.path("configOptions"), "model"));
+        session.setMode(pickConfigValue(result.path("configOptions"), "mode"));
+        session.setCwd(normalized);
+        session.setStatus(AgentSession.STATUS_ACTIVE);
+        session.setRunCount(0);
+        session.setTitle(title == null || title.isBlank() ? "手动会话" : title.trim());
+        session.setCreatedAt(LocalDateTime.now());
+        session.setLastActiveAt(LocalDateTime.now());
+        sessionMapper.insert(session);
+
+        log.info("会话已建立: sessionKey={} agent={} acp={} cwd={}",
+                session.getSessionKey(), agentKey, acpSessionId, normalized);
+        return session;
+    }
+
+    /** 关闭会话：解除事件订阅并通知 Agent 释放。 */
+    public void closeSession(String sessionKey) {
+        AgentSession session = sessionMapper.selectByKey(sessionKey);
+        if (session == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "会话不存在");
+        }
+        pool.unsubscribe(session.getAcpSessionId());
+        try {
+            ObjectNode params = MAPPER.createObjectNode();
+            params.put("sessionId", session.getAcpSessionId());
+            pool.acquire(session.getAgentKey()).client().request("session/close", params, 10_000);
+        } catch (RuntimeException e) {
+            // 部分 Agent 不支持 session/close，属正常，不当失败处理
+            log.debug("session/close 不受支持或被忽略: {}", e.getMessage());
+        }
+        sessionMapper.closeSession(session.getId(), AgentSession.STATUS_CLOSED);
+    }
+
+    // ------------------------------------------------------------ 执行
+
+    /**
+     * 发起一次执行。立刻返回 runNo，真正的执行在后台线程里跑。
+     *
+     * <p>返回而非阻塞的理由：一次 Agent 执行可能几分钟到几十分钟，
+     * 让 HTTP 请求挂着既违反"不得无限阻塞"，也没法让前端看进度。
+     */
+    public AgentRun startRun(String sessionKey, String prompt) {
+        AgentSession session = sessionMapper.selectByKey(sessionKey);
+        if (session == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "会话不存在");
+        }
+        if (!session.canAcceptRun()) {
+            throw new BusinessException(ErrorCode.AGENT_BUSY, "该会话正在执行中，请等待或先取消");
+        }
+        if (prompt == null || prompt.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "指令不能为空");
+        }
+
+        AgentRun run = new AgentRun();
+        // 先用临时号占位再过一次 UPDATE 换成正式号。
+        // 不能直接用内存计数器：重启即归零，实测会撞 uk_agent_run_no（Duplicate entry 'RUN-10001'）。
+        // 临时号必须塞进 VARCHAR(32)：完整 UUID 是 40 字符，实测报 Data too long for column 'run_no'。
+        run.setRunNo("TMP-" + UUID.randomUUID().toString().substring(0, 24));
+        run.setSessionId(session.getId());
+        run.setAgentId(session.getAgentId());
+        run.setAgentKey(session.getAgentKey());
+        run.setPrompt(prompt);
+        run.setStatus(AgentRun.STATUS_RUNNING);
+        run.setStartedAt(LocalDateTime.now());
+        run.setCreatedAt(LocalDateTime.now());
+        runMapper.insert(run);
+
+        // 编号由自增主键推导，数据库层面天然唯一：重启、并发、多实例都不会重号。
+        String runNo = formatRunNo(run.getId());
+        runMapper.updateRunNo(run.getId(), runNo);
+        run.setRunNo(runNo);
+
+        sessionMapper.bumpRunCount(session.getId());
+        sessionMapper.updateStatus(session.getId(), AgentSession.STATUS_BUSY, null);
+
+        RunContext ctx = new RunContext(run, session, normalisedRoot(session.getCwd()));
+        active.put(run.getId(), ctx);
+        executor.submit(() -> execute(ctx));
+        return run;
+    }
+
+    /** 取消执行：发 session/cancel，等 Agent 自己收尾（比强杀进程干净，能拿到部分结果）。 */
+    public void cancel(Long runId) {
+        RunContext ctx = active.get(runId);
+        if (ctx == null) {
+            AgentRun run = runMapper.selectById(runId);
+            if (run == null) {
+                throw new BusinessException(ErrorCode.NOT_FOUND, "执行记录不存在");
+            }
+            throw new BusinessException(ErrorCode.TASK_STATE_INVALID, "该执行已结束，无法取消");
+        }
+        ctx.cancelled.set(true);
+        ctx.log(AgentRunLog.KIND_LIFECYCLE, "用户请求取消执行，已向 Agent 发送 session/cancel");
+        try {
+            ObjectNode params = MAPPER.createObjectNode();
+            params.put("sessionId", ctx.session.getAcpSessionId());
+            ctx.client.notify("session/cancel", params);
+        } catch (RuntimeException e) {
+            ctx.log(AgentRunLog.KIND_ERROR, "发送取消失败: " + e.getMessage());
+        }
+    }
+
+    private void execute(RunContext ctx) {
+        AgentRun run = ctx.run;
+        AgentSession session = ctx.session;
+        long startedAt = System.currentTimeMillis();
+        WorkspaceGuard.Baseline baseline = null;
+        StringBuilder output = new StringBuilder();
+        AtomicInteger chunkCount = new AtomicInteger();
+
+        try {
+            Pooled pooled = pool.acquire(session.getAgentKey());
+            ctx.client = pooled.client();
+            ctx.log(AgentRunLog.KIND_LIFECYCLE,
+                    "开始执行 " + run.getRunNo() + "，Agent=" + session.getAgentKey()
+                            + "，会话=" + session.getAcpSessionId() + "，工作目录=" + session.getCwd());
+
+            // 订阅该会话的事件
+            pool.subscribe(session.getAcpSessionId(), (sid, update) -> {
+                try {
+                    handleUpdate(ctx, update, output, chunkCount);
+                } catch (RuntimeException e) {
+                    log.warn("处理 session/update 失败: {}", e.getMessage());
+                }
+            });
+
+            baseline = WorkspaceGuard.capture(session.getCwd());
+
+            if (ctx.cancelled.get()) {
+                throw new CancelledException();
+            }
+
+            ObjectNode params = MAPPER.createObjectNode();
+            params.put("sessionId", session.getAcpSessionId());
+            ArrayNode promptArr = params.putArray("prompt");
+            ObjectNode textPart = promptArr.addObject();
+            textPart.put("type", "text");
+            textPart.put("text", run.getPrompt());
+
+            JsonNode result = ctx.client.request("session/prompt", params, runTimeoutMs);
+            flushMessageBuffer(ctx, output, chunkCount);
+
+            String stopReason = result.path("stopReason").asText("end_turn");
+            run.setStopReason(stopReason);
+            applyUsage(run, result.path("usage"));
+
+            boolean cancelled = ctx.cancelled.get() || "cancelled".equalsIgnoreCase(stopReason);
+            run.setStatus(cancelled ? AgentRun.STATUS_CANCELLED : AgentRun.STATUS_SUCCESS);
+            if (!cancelled) {
+                ctx.log(AgentRunLog.KIND_LIFECYCLE, "执行结束，stopReason=" + stopReason);
+            }
+
+        } catch (CancelledException e) {
+            run.setStatus(AgentRun.STATUS_CANCELLED);
+            ctx.log(AgentRunLog.KIND_LIFECYCLE, "执行已被取消");
+        } catch (AcpClient.AcpException e) {
+            boolean timeout = e.getMessage() != null && e.getMessage().contains("超时");
+            run.setStatus(timeout ? AgentRun.STATUS_TIMEOUT : AgentRun.STATUS_FAILED);
+            run.setError(truncate(e.getMessage(), 4000));
+            ctx.log(AgentRunLog.KIND_ERROR, (timeout ? "执行超时：" : "执行失败：") + e.getMessage());
+        } catch (RuntimeException e) {
+            run.setStatus(AgentRun.STATUS_FAILED);
+            run.setError(truncate(String.valueOf(e.getMessage()), 4000));
+            ctx.log(AgentRunLog.KIND_ERROR, "执行异常: " + e.getMessage());
+            log.error("执行 {} 异常", run.getRunNo(), e);
+        } finally {
+            pool.unsubscribe(session.getAcpSessionId());
+            flushMessageBuffer(ctx, output, chunkCount);
+
+            // 无论成败都测改动：失败也可能改了文件，这些信息比"失败"三个字有用得多
+            if (baseline != null) {
+                try {
+                    WorkspaceGuard.ChangeReport report = WorkspaceGuard.diff(baseline);
+                    run.setFilesChanged(report.files.size());
+                    run.setAddedLines(report.totalAdded());
+                    run.setDeletedLines(report.totalDeleted());
+                    if (!report.outOfBound.isEmpty()) {
+                        run.setOutOfBoundFiles(String.join("\n", report.outOfBound));
+                        ctx.log(AgentRunLog.KIND_FS, "⚠ 检测到越界改动（工作目录之外）：\n"
+                                + String.join("\n", report.outOfBound));
+                    }
+                    ctx.log(AgentRunLog.KIND_FS, "改动文件 " + report.files.size()
+                            + " 个，+" + report.totalAdded() + " / -" + report.totalDeleted()
+                            + (report.files.isEmpty() ? "" : "\n" + String.join("\n", report.files)));
+                } catch (RuntimeException e) {
+                    log.warn("改动检测失败: {}", e.getMessage());
+                }
+            }
+
+            String finalText = output.toString().trim();
+            run.setOutput(truncate(finalText, 200_000));
+            run.setFinishedAt(LocalDateTime.now());
+            run.setDurationMs(System.currentTimeMillis() - startedAt);
+            run.setUpdatedAt(LocalDateTime.now());
+            if (run.getStatus() == null) {
+                run.setStatus(AgentRun.STATUS_FAILED);
+            }
+            try {
+                runMapper.finish(run);
+            } catch (RuntimeException e) {
+                log.error("写入执行结果失败 runNo={}", run.getRunNo(), e);
+            }
+            sessionMapper.updateStatus(session.getId(), AgentSession.STATUS_ACTIVE, run.getError());
+            active.remove(run.getId());
+
+            ctx.log(AgentRunLog.KIND_LIFECYCLE, "执行记录已归档，耗时 "
+                    + (run.getDurationMs() / 1000.0) + " 秒");
+            broadcaster.complete(run.getId());
+        }
+    }
+
+    /** 处理一条 session/update。这是流式输出的核心。 */
+    private void handleUpdate(RunContext ctx, JsonNode update, StringBuilder output, AtomicInteger chunks) {
+        String kind = update.path("sessionUpdate").asText("");
+        switch (kind) {
+            case "agent_message_chunk" -> {
+                String text = update.path("content").path("text").asText("");
+                if (!text.isEmpty()) {
+                    output.append(text);
+                    chunks.incrementAndGet();
+                    // 流式推给前端；落库走批量，避免每个 token 写一次数据库
+                    ctx.publish(RunEvent.of(0, "MESSAGE", text));
+                }
+            }
+            case "agent_thought_chunk" -> {
+                String text = update.path("content").path("text").asText("");
+                if (!text.isEmpty()) {
+                    ctx.publish(RunEvent.of(0, "THOUGHT", text));
+                }
+            }
+            case "tool_call", "tool_call_update" -> {
+                String title = update.path("title").asText("");
+                String status = update.path("status").asText("");
+                String toolKind = update.path("kind").asText("");
+                String path = "";
+                JsonNode locs = update.path("locations");
+                if (locs.isArray() && !locs.isEmpty()) {
+                    path = locs.get(0).path("path").asText("");
+                }
+                String summary = "[" + status + "] " + toolKind + " " + title
+                        + (path.isEmpty() ? "" : " → " + path);
+                // 只有 pending / completed 才落库，in_progress 太碎
+                if (!"in_progress".equals(status)) {
+                    ctx.log(AgentRunLog.KIND_TOOL, summary);
+                }
+                ctx.publish(RunEvent.of(0, "TOOL", summary));
+            }
+            case "usage_update" -> {
+                long used = update.path("used").asLong(0);
+                long size = update.path("size").asLong(0);
+                ctx.publish(RunEvent.of(0, "USAGE", "上下文 " + used + " / " + size + " tokens"));
+            }
+            case "available_commands_update" -> {
+                // Agent 启动时推的命令清单，对执行无意义，只记一条避免日志噪音
+                ctx.log(AgentRunLog.KIND_LIFECYCLE, "Agent 支持 "
+                        + update.path("availableCommands").size() + " 个快捷指令");
+            }
+            default -> {
+                // 未知 update 类型：记录但不报错，保证向后兼容新版本 Agent
+                log.debug("未处理的 session/update 类型: {}", kind);
+            }
+        }
+    }
+
+    // ------------------------------------------------------- 反向请求处理
+
+    /**
+     * 安装反向请求处理器。
+     *
+     * <p>实测 OpenCode 不发权限请求、用自己的工具读写文件，所以这里的 fs 拦截对它不生效。
+     * 仍然实现，是因为其它 Agent（Claude/Codex 的 ACP 适配器）可能真的把文件操作委托给客户端，
+     * 那种情况下这里是唯一的事前防线。
+     */
+    private void installRequestHandler(Pooled pooled, String root) {
+        pooled.client().onRequest((req, id) -> {
+            String method = req.path("method").asText("");
+            JsonNode params = req.path("params");
+            try {
+                switch (method) {
+                    case "fs/read_text_file" -> {
+                        String path = params.path("path").asText("");
+                        if (!within(root, path)) {
+                            pooled.client().replyError(id, -32000, "拒绝访问工作目录之外的路径: " + path);
+                            return;
+                        }
+                        String content = Files.readString(Path.of(path), StandardCharsets.UTF_8);
+                        ObjectNode result = MAPPER.createObjectNode();
+                        result.put("content", content);
+                        pooled.client().reply(id, result);
+                    }
+                    case "fs/write_text_file" -> {
+                        String path = params.path("path").asText("");
+                        if (!within(root, path)) {
+                            pooled.client().replyError(id, -32000, "拒绝写入工作目录之外的路径: " + path);
+                            return;
+                        }
+                        Files.createDirectories(Path.of(path).getParent());
+                        Files.writeString(Path.of(path), params.path("content").asText(""), StandardCharsets.UTF_8);
+                        pooled.client().reply(id, MAPPER.createObjectNode());
+                    }
+                    default -> {
+                        // 权限请求一律不自动放行：需求明确要求危险操作人工审批。
+                        // 这里选择"取消"而不是"拒绝后继续"，因为 Agent 收到取消会停下来，
+                        // 不会自作主张换个方式继续做同一件事。
+                        ObjectNode result = MAPPER.createObjectNode();
+                        result.putObject("outcome").put("outcome", "cancelled");
+                        pooled.client().reply(id, result);
+                    }
+                }
+            } catch (IOException e) {
+                pooled.client().replyError(id, -32603, "文件操作失败: " + e.getMessage());
+            }
+        });
+    }
+
+    // ------------------------------------------------------------- 工具
+
+    private void flushMessageBuffer(RunContext ctx, StringBuilder output, AtomicInteger chunks) {
+        // 消息内容已经整体在 output 里，这里只在结束时补一条汇总日志，
+        // 保证"刷新页面后能从数据库还原出 Agent 说了什么"
+        if (chunks.get() > 0) {
+            ctx.log(AgentRunLog.KIND_MESSAGE, truncate(output.toString(), 100_000));
+            chunks.set(0);
+        }
+    }
+
+    private void applyUsage(AgentRun run, JsonNode usage) {
+        if (usage == null || usage.isMissingNode()) {
+            return;
+        }
+        run.setInputTokens(usage.path("inputTokens").isNumber() ? usage.path("inputTokens").asInt() : null);
+        run.setOutputTokens(usage.path("outputTokens").isNumber() ? usage.path("outputTokens").asInt() : null);
+        run.setTotalTokens(usage.path("totalTokens").isNumber() ? usage.path("totalTokens").asInt() : null);
+    }
+
+    public static String normalizeCwd(String cwd) {        if (cwd == null || cwd.isBlank()) {
+            throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID, "工作目录不能为空");
+        }
+        String p = cwd.trim();
+        if (p.startsWith("Z:") || p.startsWith("\\\\") || p.startsWith("/mnt/")) {
+            throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID,
+                    "工作目录必须为 WSL Linux 路径，不接受 Windows 路径: " + p);
+        }
+        if (!p.startsWith("/")) {
+            throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID, "工作目录必须是绝对路径: " + p);
+        }
+        Path path = Path.of(p).normalize();
+        if (!path.startsWith(ALLOWED_ROOT)) {
+            throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID,
+                    "工作目录必须位于 " + ALLOWED_ROOT + " 下: " + path);
+        }
+        if (!Files.isDirectory(path)) {
+            throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID, "工作目录不存在: " + path);
+        }
+        return path.toString();
+    }
+
+    /** 供 Controller 复用的公开入口（复用会话时需要先规范化 cwd 才能比较）。 */
+    public String normalizeCwdPublic(String cwd) {
+        return normalizeCwd(cwd);
+    }
+
+    private static String normalisedRoot(String cwd) {
+        return Path.of(cwd).normalize().toString();
+    }
+
+    private static boolean within(String root, String path) {
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        try {
+            return Path.of(path).normalize().startsWith(root);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static String pickConfigValue(JsonNode configOptions, String category) {
+        if (configOptions == null || !configOptions.isArray()) {
+            return null;
+        }
+        for (JsonNode opt : configOptions) {
+            if (category.equals(opt.path("category").asText())) {
+                String v = opt.path("currentValue").asText(null);
+                if (v != null && !v.isBlank()) {
+                    return v;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null) {
+            return null;
+        }
+        return s.length() <= max ? s : s.substring(0, max) + "\n...(已截断，原长 " + s.length() + " 字符)";
+    }
+
+    private static int safeMax(Integer v) {
+        return v == null || v <= 0 ? 1 : v;
+    }
+
+    // ------------------------------------------------------------- 上下文
+
+    /** 一次执行的运行时上下文：事件序号、日志落库、SSE 推送。 */
+    private class RunContext {
+        final AgentRun run;
+        final AgentSession session;
+        final String root;
+        final AtomicInteger seq = new AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        volatile AcpClient client;
+
+        RunContext(AgentRun run, AgentSession session, String root) {
+            this.run = run;
+            this.session = session;
+            this.root = root;
+        }
+
+        void log(String kind, String content) {
+            RunEvent event = RunEvent.of(seq.incrementAndGet(), kind, content);
+            try {
+                AgentRunLog row = new AgentRunLog();
+                row.setRunId(run.getId());
+                row.setSeq(event.seq());
+                row.setKind(kind);
+                row.setContent(truncate(content, 100_000));
+                row.setCreatedAt(event.at());
+                logMapper.insert(row);
+            } catch (RuntimeException e) {
+                log.warn("写执行日志失败: {}", e.getMessage());
+            }
+            broadcaster.publish(event, run.getId());
+        }
+
+        /** 只推送不落库（用于 token 级流式内容）。 */
+        void publish(RunEvent partial) {
+            broadcaster.publish(new RunEvent(seq.incrementAndGet(), partial.kind(), partial.content(), partial.at()),
+                    run.getId());
+        }
+    }
+
+    private static class CancelledException extends RuntimeException {
+        CancelledException() {
+            super("cancelled");
+        }
+    }
+}

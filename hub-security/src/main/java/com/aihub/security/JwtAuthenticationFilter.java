@@ -37,13 +37,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        String auth = request.getHeader(HEADER);
-        if (auth == null || !auth.startsWith(PREFIX)) {
+        String token = resolveToken(request);
+        if (token == null) {
             filterChain.doFilter(request, response);
             return;
         }
         try {
-            Claims claims = jwtService.parseToken(auth.substring(PREFIX.length()));
+            Claims claims = jwtService.parseToken(token);
             String username = claims.get("username", String.class);
             String userId = claims.getSubject();
             var principal = new LoginUser(Long.valueOf(userId), username);
@@ -59,6 +59,28 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             response.setCharacterEncoding("UTF-8");
             objectMapper.writeValue(response.getWriter(), R.fail(ErrorCode.UNAUTHORIZED));
         }
+    }
+
+    /**
+     * 取令牌：优先请求头，其次 {@code ?token=}。
+     *
+     * <p>为什么要支持 query：浏览器 EventSource 不能自定义请求头，
+     * 而实时日志必须用它（单向推送 + 自动重连 + 天然 GET）。只在 SSE 路径上兜底，
+     * 避免把令牌扩散到所有接口的 URL 里（URL 会进访问日志与浏览器历史）。
+     */
+    private String resolveToken(HttpServletRequest request) {
+        String auth = request.getHeader(HEADER);
+        if (auth != null && auth.startsWith(PREFIX)) {
+            return auth.substring(PREFIX.length());
+        }
+        String path = request.getRequestURI();
+        if (path != null && path.endsWith("/stream")) {
+            String q = request.getParameter("token");
+            if (q != null && !q.isBlank()) {
+                return q;
+            }
+        }
+        return null;
     }
 
     /** 安全上下文中的登录用户。 */

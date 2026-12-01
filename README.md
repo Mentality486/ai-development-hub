@@ -134,7 +134,7 @@ ai-development-hub/
 ├── hub-common/                # 统一响应 R、错误码、全局异常、分页
 ├── hub-security/              # JWT 签发校验、Spring Security 配置
 ├── hub-system/                # 用户/角色/权限
-├── hub-agent/                 # Agent 注册、发现、健康检查（阶段二）
+├── hub-agent/                 # Agent 注册、发现、健康检查、ACP 执行（阶段二、三）
 ├── hub-task/                  # 任务管理与调度（阶段四）
 ├── hub-project/               # 项目注册与配置（阶段五）
 ├── hub-channel/               # 微信渠道抽象（阶段六）
@@ -165,6 +165,7 @@ ai-development-hub/
 | [环境实施记录](docs/环境实施记录.md) | 实际落地的环境与坑 |
 | [第一阶段验收报告](docs/第一阶段验收报告.md) | 阶段一实测结果 |
 | [第二阶段验收报告](docs/第二阶段验收报告.md) | 阶段二实测结果与"能干活"判据 |
+| [第三阶段验收报告](docs/第三阶段验收报告.md) | 阶段三 ACP 执行链路与"Agent 说的不能信" |
 | [原型产品图](docs/prototype/index.html) | 15 个后台页面 + 微信端可视化原型 |
 
 ---
@@ -211,6 +212,16 @@ ai-development-hub/
 | --- | --- | --- |
 | GET | `/api/health` | 健康检查（真实探测数据库） |
 | POST | `/api/auth/login` | 登录，返回 JWT |
+| GET | `/api/agents` | Agent 列表与状态汇总 |
+| POST | `/api/agents/discover` | 重新探测全部 Agent |
+| POST | `/api/agents/{id}/health-check` | 单个 Agent 健康检查 |
+| GET | `/api/agents/{id}/capabilities` | 能力画像 |
+| GET | `/api/agents/capabilities/matrix` | 能力矩阵 |
+| PUT | `/api/agents/{id}/capabilities/{capabilityId}` | 调整能力权重 |
+| POST | `/api/agent-runs/exec` | **发起一次真实执行**（异步，立即返回 runNo） |
+| GET | `/api/agent-runs/{runNo}` | 执行详情 |
+| GET | `/api/agent-runs/{runNo}/stream` | SSE 实时日志（含历史回放） |
+| POST | `/api/agent-runs/{runNo}/cancel` | 取消执行 |
 
 ---
 
@@ -245,8 +256,8 @@ ai-development-hub/
 | --- | --- | --- |
 | 一 | 基础工程（多模块、登录、DB、前端骨架）| ✅ 已完成 |
 | 二 | Agent 注册中心（自动发现、状态区分、能力配置）| ✅ 已完成 |
-| 三 | ACP 通信与单 Agent 执行 | ⬜ 下一步 |
-| 四 | 任务调度中心 | ⬜ |
+| 三 | ACP 通信与单 Agent 执行（执行台可真实调用 Agent）| ✅ 已完成 |
+| 四 | 任务调度中心 | ⬜ 下一步 |
 | 五 | 项目管理与 Native Runner | ⬜ |
 | 六 | WeClaw 微信接入 | ⬜ |
 | 七 | Web 后台完善（15 个页面）| ⬜ |

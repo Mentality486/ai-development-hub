@@ -29,4 +29,27 @@ public final class AgentStatus {
     public static boolean dispatchable(String status) {
         return ONLINE.equals(status);
     }
+
+    /**
+     * 状态的中文说明。
+     * 放在实体层而非 Controller，是为了让日志、SSE、报错信息里出现的措辞与界面完全一致，
+     * 不会出现"同一个状态在三个地方三种说法"。
+     */
+    public static String label(String status) {
+        if (status == null) {
+            return "未知";
+        }
+        return switch (status) {
+            case NOT_INSTALLED -> "未安装";
+            case INSTALLED -> "已安装";
+            case UNAUTHENTICATED -> "未认证";
+            case CONNECTABLE -> "可连接";
+            case ONLINE -> "在线";
+            case BUSY -> "忙碌";
+            case OFFLINE -> "离线";
+            case ERROR -> "异常";
+            case UNSUPPORTED -> "不支持当前任务";
+            default -> status;
+        };
+    }
 }

@@ -20,6 +20,7 @@ public enum ErrorCode {
     AGENT_NOT_FOUND(30001, "Agent 不存在"),
     AGENT_OFFLINE(30002, "Agent 离线"),
     AGENT_BUSY(30003, "Agent 忙碌"),
+    AGENT_ERROR(30004, "Agent 执行异常"),
 
     TASK_NOT_FOUND(40001, "任务不存在"),
     TASK_STATE_INVALID(40002, "任务状态不允许此操作"),

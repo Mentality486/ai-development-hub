@@ -5,6 +5,7 @@
       <el-menu :default-active="route.path" router background-color="#1d2129" text-color="#c9cdd4" active-text-color="#409eff">
         <el-menu-item index="/dashboard"><el-icon><DataBoard /></el-icon>系统首页</el-menu-item>
         <el-menu-item index="/agents"><el-icon><Cpu /></el-icon>Agent 管理</el-menu-item>
+        <el-menu-item index="/agents/console"><el-icon><VideoPlay /></el-icon>执行台</el-menu-item>
         <el-menu-item index="/agents/capabilities"><el-icon><SetUp /></el-icon>能力配置</el-menu-item>
         <el-menu-item disabled><el-icon><Tickets /></el-icon>任务管理</el-menu-item>
         <el-menu-item disabled><el-icon><Folder /></el-icon>项目管理</el-menu-item>
@@ -25,7 +26,7 @@
 
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
-import { DataBoard, Cpu, SetUp, Tickets, Folder } from '@element-plus/icons-vue'
+import { DataBoard, Cpu, SetUp, Tickets, Folder, VideoPlay } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()

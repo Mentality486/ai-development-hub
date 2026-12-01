@@ -11,6 +11,7 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: 'dashboard', name: 'dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '系统首页' } },
       { path: 'agents', name: 'agents', component: () => import('@/views/agent/AgentList.vue'), meta: { title: 'Agent 管理' } },
+      { path: 'agents/console', name: 'agent-console', component: () => import('@/views/agent/AgentConsole.vue'), meta: { title: '执行台' } },
       { path: 'agents/capabilities', name: 'agent-capabilities', component: () => import('@/views/agent/AgentCapability.vue'), meta: { title: 'Agent 能力配置' } },
       { path: 'agents/:id', name: 'agent-detail', component: () => import('@/views/agent/AgentDetail.vue'), meta: { title: 'Agent 详情' } }
     ]

@@ -165,7 +165,29 @@ public class AcpClient implements AutoCloseable {
         log.debug("ACP 收到未知消息: {}", node);
     }
 
-    private void replyError(JsonNode id, int code, String message) {
+    /** 发送单向通知（无 id、不等待响应）。session/cancel 这类方法必须用它。 */
+    public void notify(String method, JsonNode params) {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("jsonrpc", "2.0");
+        req.put("method", method);
+        req.set("params", params == null ? MAPPER.createObjectNode() : params);
+        writeLine(req);
+    }
+
+    /**
+     * 回写反向请求的结果。
+     * 必须在 requestListener 内调用：dispatch() 只负责把请求交给监听器，
+     * 不给监听器回写通道的话，Agent 的发问会永远悬着（它会一直等到自己超时）。
+     */
+    public void reply(JsonNode id, JsonNode result) {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("jsonrpc", "2.0");
+        req.set("id", id);
+        req.set("result", result == null ? MAPPER.createObjectNode() : result);
+        writeLine(req);
+    }
+
+    public void replyError(JsonNode id, int code, String message) {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("jsonrpc", "2.0");
         req.set("id", id);
