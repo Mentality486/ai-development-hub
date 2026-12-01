@@ -40,5 +40,15 @@ function post<T>(url: string, data?: unknown, config?: AxiosRequestConfig): Prom
   return instance.post(url, data, config) as unknown as Promise<T>
 }
 
-const http = { get, post, instance }
+/** 类型安全的 PUT：返回的是 R.data 而非 AxiosResponse。 */
+function put<T>(url: string, data?: unknown, config?: AxiosRequestConfig): Promise<T> {
+  return instance.put(url, data, config) as unknown as Promise<T>
+}
+
+/** 类型安全的 DELETE：返回的是 R.data 而非 AxiosResponse。 */
+function del<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
+  return instance.delete(url, config) as unknown as Promise<T>
+}
+
+const http = { get, post, put, delete: del, instance }
 export default http

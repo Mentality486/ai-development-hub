@@ -1,0 +1,266 @@
+package com.aihub.agent.acp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
+
+/**
+ * 极简 ACP (Agent Client Protocol) 客户端。
+ *
+ * <p>为什么自己写：Maven Central 上不存在官方 Java ACP SDK（已实测检索 agent-client-protocol /
+ * acp-java / agentclientprotocol 全部 numFound:0），因此只依赖稳定的协议层：
+ * stdio + 换行分隔的 JSON-RPC 2.0，方法集 initialize / authenticate / session/new /
+ * session/prompt / session/cancel，通知 session/update。
+ *
+ * <p>该客户端只负责一件事：把一条消息交给 Agent 并把它的输出流式读回来。
+ * 不做重试、不做队列、不做业务判断——那些属于任务层。
+ */
+public class AcpClient implements AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(AcpClient.class);
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final String command;
+    private final Map<String, String> extraEnv;
+    private final long requestTimeoutMs;
+
+    private Process process;
+    private OutputStream stdin;
+    private BufferedReader stdout;
+    private volatile boolean closed;
+
+    private final AtomicLong idSeq = new AtomicLong(1);
+    private final Map<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
+    private final ExecutorService readerThread = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "acp-reader");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** session/update 通知回调：(sessionId, update 节点) */
+    private volatile BiConsumer<String, JsonNode> updateListener;
+    /** Agent 反向请求（如 session/request_permission）回调，返回结果节点或 null 表示不支持 */
+    private volatile BiConsumer<JsonNode, JsonNode> requestListener;
+
+    public AcpClient(String command, Map<String, String> extraEnv, long requestTimeoutMs) {
+        this.command = command;
+        this.extraEnv = extraEnv == null ? Map.of() : extraEnv;
+        this.requestTimeoutMs = requestTimeoutMs;
+    }
+
+    public void onUpdate(BiConsumer<String, JsonNode> listener) {
+        this.updateListener = listener;
+    }
+
+    public void onRequest(BiConsumer<JsonNode, JsonNode> listener) {
+        this.requestListener = listener;
+    }
+
+    /** 拉起子进程并开始读 stdin/stdout。必须在 sandbox 之外执行，只依赖 WSL 绝对路径。 */
+    public synchronized void start() throws IOException {
+        if (process != null && process.isAlive()) {
+            return;
+        }
+        ProcessBuilder pb = new ProcessBuilder("/bin/bash", "-lc", command);
+        pb.environment().put("PATH", "/home/wangchong/.npm-global/bin:" + System.getenv().getOrDefault("PATH", ""));
+        pb.environment().putAll(extraEnv);
+        pb.redirectErrorStream(false);
+        process = pb.start();
+        stdin = process.getOutputStream();
+        stdout = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+        // stderr 单独消费，否则缓冲写满会阻塞 Agent
+        final Process p = process;
+        Thread errDrain = new Thread(() -> {
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(p.getErrorStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    log.debug("[acp stderr] {}", line);
+                }
+            } catch (IOException ignored) {
+                // 进程结束时正常抛出，忽略
+            }
+        }, "acp-stderr");
+        errDrain.setDaemon(true);
+        errDrain.start();
+
+        readerThread.submit(this::readLoop);
+        log.info("ACP 子进程已启动: {} (pid={})", command, process.pid());
+    }
+
+    private void readLoop() {
+        try {
+            String line;
+            while ((line = stdout.readLine()) != null) {
+                if (line.isBlank()) {
+                    continue;
+                }
+                try {
+                    dispatch(MAPPER.readTree(line));
+                } catch (Exception e) {
+                    log.debug("ACP 输出无法解析为 JSON，忽略: {}", line);
+                }
+            }
+        } catch (IOException e) {
+            if (!closed) {
+                log.warn("ACP 读循环结束: {}", e.getMessage());
+            }
+        } finally {
+            // 进程退出，唤醒所有等待中的请求，避免调用方永久阻塞
+            pending.forEach((id, f) -> f.completeExceptionally(new IOException("ACP 连接已关闭")));
+            pending.clear();
+        }
+    }
+
+    private void dispatch(JsonNode node) {
+        if (node.has("id") && (node.has("result") || node.has("error"))) {
+            long id = node.get("id").asLong();
+            CompletableFuture<JsonNode> f = pending.remove(id);
+            if (f != null) {
+                if (node.has("error")) {
+                    f.completeExceptionally(new AcpException(node.get("error").toString()));
+                } else {
+                    f.complete(node.get("result"));
+                }
+            }
+            return;
+        }
+        // 服务端发来的请求（含 id 且带 method）：反向调用
+        if (node.has("id") && node.has("method")) {
+            BiConsumer<JsonNode, JsonNode> listener = requestListener;
+            try {
+                if (listener != null) {
+                    listener.accept(node, node.get("id"));
+                } else {
+                    replyError(node.get("id"), -32601, "method not supported: " + node.get("method").asText());
+                }
+            } catch (Exception e) {
+                replyError(node.get("id"), -32603, e.getMessage());
+            }
+            return;
+        }
+        // 通知：session/update
+        if (node.has("method")) {
+            if ("session/update".equals(node.get("method").asText())) {
+                JsonNode params = node.path("params");
+                BiConsumer<String, JsonNode> l = updateListener;
+                if (l != null) {
+                    l.accept(params.path("sessionId").asText(null), params.path("update"));
+                }
+            }
+            return;
+        }
+        log.debug("ACP 收到未知消息: {}", node);
+    }
+
+    private void replyError(JsonNode id, int code, String message) {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("jsonrpc", "2.0");
+        req.set("id", id);
+        ObjectNode err = req.putObject("error");
+        err.put("code", code);
+        err.put("message", message == null ? "error" : message);
+        writeLine(req);
+    }
+
+    private void writeLine(JsonNode node) {
+        try {
+            synchronized (this) {
+                if (stdin == null) {
+                    throw new IOException("ACP stdin 未就绪");
+                }
+                stdin.write((node.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+                stdin.flush();
+            }
+        } catch (IOException e) {
+            throw new AcpException("写入 ACP 失败: " + e.getMessage());
+        }
+    }
+
+    /** 发送请求并等待响应。超时抛 AcpException。 */
+    public JsonNode request(String method, JsonNode params) {
+        return request(method, params, requestTimeoutMs);
+    }
+
+    public JsonNode request(String method, JsonNode params, long timeoutMs) {
+        long id = idSeq.getAndIncrement();
+        CompletableFuture<JsonNode> f = new CompletableFuture<>();
+        pending.put(id, f);
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("jsonrpc", "2.0");
+        req.put("id", id);
+        req.put("method", method);
+        req.set("params", params == null ? MAPPER.createObjectNode() : params);
+        writeLine(req);
+        try {
+            return f.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            pending.remove(id);
+            throw new AcpException("ACP 请求超时(" + timeoutMs + "ms): " + method);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            throw cause instanceof AcpException ae ? ae : new AcpException(method + " 失败: " + cause.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AcpException("ACP 请求被中断: " + method);
+        }
+    }
+
+    /** initialize 握手。返回 agentCapabilities / agentInfo / authMethods。 */
+    public JsonNode initialize() {
+        ObjectNode params = MAPPER.createObjectNode();
+        params.put("protocolVersion", 1);
+        ObjectNode caps = params.putObject("clientCapabilities");
+        ObjectNode fs = caps.putObject("fs");
+        fs.put("readTextFile", true);
+        fs.put("writeTextFile", true);
+        return request("initialize", params);
+    }
+
+    public boolean isAlive() {
+        return process != null && process.isAlive();
+    }
+
+    public Long pid() {
+        return process == null ? null : process.pid();
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        try {
+            if (process != null && process.isAlive()) {
+                process.destroy();
+                if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (process != null) {
+                process.destroyForcibly();
+            }
+        } finally {
+            readerThread.shutdownNow();
+        }
+    }
+
+    /** ACP 调用异常。 */
+    public static class AcpException extends RuntimeException {
+        public AcpException(String message) {
+            super(message);
+        }
+    }
+}
