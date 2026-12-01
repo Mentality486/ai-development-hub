@@ -148,9 +148,12 @@ public class AgentExecutionService {
             throw new BusinessException(ErrorCode.AGENT_OFFLINE,
                     "Agent 当前状态为「" + AgentStatus.label(agent.getStatus()) + "」，不能接受任务");
         }
-        if (sessionMapper.countOpenByAgent(agent.getId()) >= safeMax(agent.getMaxConcurrency())) {
+        // 并发上限按"正在执行的会话数"判，不按"打开过的会话数"判。
+        // 实测踩过：在 A 目录留下一条闲置会话后，去 B 目录执行直接报
+        // 「已达最大并发 1，请先关闭旧会话」——而那时没有任何任务在跑。
+        if (sessionMapper.countBusyByAgent(agent.getId()) >= safeMax(agent.getMaxConcurrency())) {
             throw new BusinessException(ErrorCode.AGENT_BUSY,
-                    "已达最大并发 " + safeMax(agent.getMaxConcurrency()) + "，请先关闭旧会话");
+                    "已达最大并发 " + safeMax(agent.getMaxConcurrency()) + "，有任务正在执行，请等它结束或先取消");
         }
 
         Pooled pooled = pool.acquire(agentKey);

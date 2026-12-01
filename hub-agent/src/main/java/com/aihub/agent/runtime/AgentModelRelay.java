@@ -107,10 +107,21 @@ public class AgentModelRelay {
     // ------------------------------------------------------------ Claude Code
 
     private Map<String, String> claudeEnv(Path dir) throws IOException {
-        // 独立配置目录里写一份 settings.json：声明自定义模型名，避免 Claude 认不出模型时
-        // 按 1m 上下文猜（它自己会在 stderr 警告 unrecognized_model，不影响功能但要给对窗口）
+        // 独立配置目录里写一份 settings.json。
+        //
+        // permissions.defaultMode 必须是 "default"（界面上的 Manual），不能留默认值。
+        // 实测代价：不写这一项时会话起在 auto 模式，而 auto 模式的安全检查跑在
+        // Anthropic 服务端；走 DeepSeek 中转时那个检查根本不可用，结果是
+        // 「没人能被问、于是所有需要检查的动作一律被拒」——Claude 会明确说出
+        // "Bash is disabled in this session because the auto-mode safety check isn't available"，
+        // 连 javac 都跑不了，等于交出一个没验证过的改动。
+        // 设成 default 之后，Bash/编辑都会作为 session/request_permission 抛给 Hub，
+        // 由 PermissionPolicy 统一审批（实测 PERM_COUNT=1 且命令真实执行输出 COMPILE_OK）。
         Files.writeString(dir.resolve("settings.json"), """
                 {
+                  "permissions": {
+                    "defaultMode": "default"
+                  },
                   "env": {
                     "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1048576",
                     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"

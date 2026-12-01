@@ -152,4 +152,29 @@ class WorkspaceGuardTest {
         assertFalse(report.outOfBound.contains(sibling.toString()),
                 "cwd 自身不应被视为越界，实际=" + report.outOfBound);
     }
+
+    @Test
+    @DisplayName("二进制文件不得让整个改动检测失效 —— Agent 编译出来的 .class 就是二进制")
+    void survivesBinaryFiles() throws IOException, InterruptedException {
+        // 实测事故：Agent 用 javac 试编译，工作区多出 A.class。
+        // 当时 countLines 走 Files.lines() 严格 UTF-8 解码，抛
+        // MalformedInputException: Input length = 1，被包成 UncheckedIOException，
+        // 于是整段改动检测被跳过：执行显示 SUCCESS，filesChanged 却是 null。
+        git("init", "-q");
+        git("config", "user.email", "t@example.com");
+        git("config", "user.name", "T");
+        git("add", ".");
+        git("commit", "-qm", "init");
+
+        WorkspaceGuard.Baseline baseline = WorkspaceGuard.capture(repo.toString());
+
+        // 一个含 0x00/0xFF 的伪 .class
+        Files.write(repo.resolve("App.class"), new byte[]{0x00, (byte) 0xFF, (byte) 0xCA, 0x0A, 0x00});
+
+        WorkspaceGuard.ChangeReport report = WorkspaceGuard.diff(baseline);
+
+        assertTrue(report.files.contains("App.class"), "二进制文件应被检出，实际=" + report.files);
+        // 关键断言：检测没有整体失效
+        assertFalse(report.files.isEmpty(), "有改动时结果不能为空");
+    }
 }

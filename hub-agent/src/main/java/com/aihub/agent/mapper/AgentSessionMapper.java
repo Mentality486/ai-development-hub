@@ -24,6 +24,17 @@ public interface AgentSessionMapper extends BaseMapper<AgentSession> {
     @Select("SELECT COUNT(*) FROM agent_session WHERE agent_id = #{agentId} AND status IN ('CREATED','ACTIVE','BUSY')")
     int countOpenByAgent(Long agentId);
 
+    /**
+     * 正在执行中的会话数。
+     *
+     * <p>并发上限必须按它判，不能按"打开了几条会话"判。实测踩过：
+     * 在 A 目录建过一条闲置会话后，去 B 目录执行直接报
+     * 「已达最大并发 1，请先关闭旧会话」——而那时根本没有任何任务在跑。
+     * 并发上限约束的是"同时干几件事"，不是"历史上开过几条会话"。
+     */
+    @Select("SELECT COUNT(*) FROM agent_session WHERE agent_id = #{agentId} AND status = 'BUSY'")
+    int countBusyByAgent(Long agentId);
+
     /** 会话关闭时显式置空 model/mode，避免 updateById 忽略 null 导致旧值残留。 */
     @Update("UPDATE agent_session SET status = #{status}, closed_at = NOW(3), updated_at = NOW(3) WHERE id = #{id}")
     int closeSession(@Param("id") Long id, @Param("status") String status);

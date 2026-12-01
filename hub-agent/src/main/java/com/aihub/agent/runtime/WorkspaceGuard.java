@@ -300,9 +300,34 @@ public class WorkspaceGuard {
         }
     }
 
+    /**
+     * 数行数。按字节数换行符，不按字符解码。
+     *
+     * <p>为什么不直接用 {@code Files.lines(p).count()}：那是按 UTF-8 严格解码的，
+     * 遇到 Agent 编译产生的 {@code .class} 这类二进制文件会抛
+     * {@code MalformedInputException: Input length = 1}；而流式 API 在终结操作里
+     * 把它包成 {@code UncheckedIOException}（RuntimeException），
+     * 于是整段"改动检测"被跳过——实测表现是执行成功但 filesChanged 为 null、
+     * 日志里只剩一条 `改动检测失败: java.nio.charset.MalformedInputException`。
+     * 用字节数换行既不会因为编码失败，也能正确处理二进制文件。
+     */
     private static int countLines(Path p) {
         try {
-            return (int) Files.lines(p).count();
+            if (!Files.isRegularFile(p)) {
+                return 0;
+            }
+            byte[] bytes = Files.readAllBytes(p);
+            int lines = 0;
+            for (byte b : bytes) {
+                if (b == '\n') {
+                    lines++;
+                }
+            }
+            // 末行没有换行符也要算一行
+            if (bytes.length > 0 && bytes[bytes.length - 1] != '\n') {
+                lines++;
+            }
+            return lines;
         } catch (IOException | OutOfMemoryError e) {
             return 0;
         }
