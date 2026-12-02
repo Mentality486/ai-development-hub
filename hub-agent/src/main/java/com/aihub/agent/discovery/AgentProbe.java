@@ -1,6 +1,7 @@
 package com.aihub.agent.discovery;
 
 import com.aihub.agent.acp.AcpClient;
+import com.aihub.common.HubPaths;
 import com.aihub.agent.entity.AgentRegistry;
 import com.aihub.agent.entity.AgentStatus;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -354,7 +355,7 @@ public class AgentProbe {
 
     private String runCommand(String command, long timeoutMs) throws Exception {
         ProcessBuilder pb = new ProcessBuilder("/bin/bash", "-lc", command);
-        pb.environment().put("PATH", "/home/wangchong/.npm-global/bin:" + System.getenv().getOrDefault("PATH", ""));
+        pb.environment().put("PATH", HubPaths.withNpmGlobalBin(System.getenv().getOrDefault("PATH", "")));
         pb.redirectErrorStream(true);
         Process p = pb.start();
         StringBuilder sb = new StringBuilder();

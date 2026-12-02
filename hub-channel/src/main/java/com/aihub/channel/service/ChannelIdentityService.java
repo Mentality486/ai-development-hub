@@ -211,6 +211,15 @@ public class ChannelIdentityService {
                 exist.setIdentitySource(identitySource);
                 sessionMapper.updateById(exist);
             }
+            // 绑定关系也可能变：白名单建好时没绑系统账号，事后管理员才绑上。
+            // 不跟着更新的话，这个人以后发的每条消息都还用着系统兜底身份的小明 ——
+            // 表现是"绑了账号但 AI 还是原来那个"，而页面上看不出任何异常。
+            Long bound = member == null ? null : member.getUserId();
+            if (bound != null && !bound.equals(exist.getUserId())) {
+                exist.setUserId(bound);
+                sessionMapper.updateById(exist);
+                log.info("会话 {} 的系统账号绑定已更新为 {}", key, bound);
+            }
             return exist;
         }
 

@@ -22,6 +22,17 @@ public class HubChannel {
 
     private String channelKey;
 
+    /**
+     * 这个微信号归哪个系统用户使用。
+     *
+     * <p>空 = 无主（存量数据、或多人共用的公共号）。无主的号不参与
+     * "按人找号"的路由，仍靠默认渠道兜底。
+     *
+     * <p>为什么归属在渠道上而不是在白名单上：白名单回答"谁能跟这个机器人说话"，
+     * 归属回答"这个机器人是替谁在听"。一个人可能有多个号，一个号也只属于一个人。
+     */
+    private Long ownerUserId;
+
     private String displayName;
 
     /** WECHAT / WECOM / FEISHU / HTTP */

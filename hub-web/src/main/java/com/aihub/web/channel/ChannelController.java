@@ -112,8 +112,12 @@ public class ChannelController {
 
         Map<String, Object> m = new LinkedHashMap<>();
         if (c.nativeTransport()) {
-            // 自研通道：看"有没有凭据 + 轮询是否在跑"，而不是探外部网关
-            var creds = credentialMapper.selectEnabled();
+            // 自研通道：看"有没有凭据 + 轮询是否在跑"，而不是探外部网关。
+            // 凭据要按渠道筛：多号之后 selectEnabled() 回的是全部号，
+            // 拿它判断"这条渠道登录了没有"会让一个号登录后所有渠道都显示已连接。
+            var creds = credentialMapper.selectEnabled().stream()
+                    .filter(x -> c.getId().equals(x.getChannelId()))
+                    .toList();
             boolean loggedIn = !creds.isEmpty();
             boolean polling = poller.isRunning();
             m.put("reachable", loggedIn && polling);
@@ -166,6 +170,132 @@ public class ChannelController {
         return R.ok(channelMapper.selectById(c.getId()));
     }
 
+    // ------------------------------------------------------------ 多微信号管理
+
+    /**
+     * 所有微信渠道一览。
+     *
+     * <p>一个微信号 = 一条渠道。之前只有一条，所以页面直接展示"那一条"；
+     * 多号之后必须能一眼看到"我登了几个号、各自归谁、哪个号断了"，
+     * 否则排障时只能去数据库里翻。
+     *
+     * <p>凭据只给 {@code safeSummary()}（botId + 状态，不含 token），
+     * 这个接口是给页面看的，不该把 token 带出去。
+     */
+    @GetMapping("/channels")
+    public R<List<Map<String, Object>>> channels() {
+        var all = channelMapper.selectAll();
+        var enabledCreds = credentialMapper.selectEnabled();
+        List<Map<String, Object>> out = new java.util.ArrayList<>(all.size());
+        for (HubChannel c : all) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", c.getId());
+            m.put("channelKey", c.getChannelKey());
+            m.put("displayName", c.getDisplayName());
+            m.put("transport", c.getChannelTransport());
+            m.put("status", c.getStatus());
+            m.put("enabled", c.getEnabled());
+            m.put("isDefault", c.defaultChannel());
+            m.put("ownerUserId", c.getOwnerUserId());
+            m.put("lastError", c.getLastError());
+            m.put("lastHeartbeatAt", c.getLastHeartbeatAt());
+            m.put("whitelistCount", channelUserMapper.selectByChannel(c.getId()).size());
+            // 这一段刻意用 count 而不是把 summary 列表拼起来：
+            // 页面要回答的是"这个号登着没有"，不是"登录了几次"
+            var mine = enabledCreds.stream().filter(x -> c.getId().equals(x.getChannelId())).toList();
+            m.put("loggedIn", !mine.isEmpty());
+            m.put("botId", mine.isEmpty() ? null : mine.get(0).getBotId());
+            m.put("lastPollAt", mine.isEmpty() ? null : mine.get(0).getLastPollAt());
+            out.add(m);
+        }
+        return R.ok(out);
+    }
+
+    /**
+     * 新建一个微信渠道（= 再登一个微信号）。
+     *
+     * <p>channelKey 必须唯一且稳定 —— 它是会话键、白名单、消息归属的组成部分，
+     * 建好之后不该再改。所以这里不接受自定义 key，用 {@code wechat-N} 递增，
+     * 让"这个号是第几个"一眼可读。
+     */
+    @PostMapping("/channels")
+    public R<Map<String, Object>> createChannel(@RequestBody Map<String, Object> req) {
+        String name = str(req.get("displayName"));
+        if (name.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "给这个微信号起个名字吧，比如「客服号」。多个号时靠它区分");
+        }
+        var all = channelMapper.selectAll();
+        int n = all.size() + 1;
+        String key = "wechat-" + n;
+        while (channelMapper.selectByKey(key) != null) {
+            n++;
+            key = "wechat-" + n;
+        }
+        HubChannel c = new HubChannel();
+        c.setChannelKey(key);
+        c.setDisplayName(name);
+        c.setChannelType(HubChannel.TYPE_WECHAT);
+        c.setStatus(HubChannel.STATUS_DISCONNECTED);
+        // 新号一律自研直连：WeClaw 网关那条路已经不用了，
+        // 默认成网关模式会让用户扫码后仍然收不到消息，且没有任何提示
+        c.setTransport(HubChannel.TRANSPORT_NATIVE);
+        c.setEnabled(1);
+        // 不给 isDefault：默认渠道只能有一个，抢默认会让老页面指向新号
+        c.setIsDefault(0);
+        c.setAllowUnknown(0);
+        Long owner = toLong(req.get("ownerUserId"));
+        c.setOwnerUserId(owner);
+        channelMapper.insert(c);
+        log.info("新建微信渠道：{}（{}），归属账号={}", key, name, owner);
+        audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_CHANNEL, key,
+                "新建微信渠道 " + name + "（" + key + "）" + (owner == null ? "" : "，归属账号 " + owner));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", c.getId());
+        m.put("channelKey", c.getChannelKey());
+        m.put("displayName", c.getDisplayName());
+        return R.ok(m);
+    }
+
+    /** 改渠道归属人（传 null 收回成无主，靠默认渠道兜底）。 */
+    @PostMapping("/channels/{id}/owner")
+    public R<Map<String, Object>> setOwner(@PathVariable Long id, @RequestBody Map<String, Object> req) {
+        HubChannel c = channelMapper.selectById(id);
+        if (c == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "渠道不存在");
+        }
+        Long owner = toLong(req.get("ownerUserId"));
+        channelMapper.updateOwner(id, owner);
+        log.warn("渠道 {} 的归属账号改为 {}", c.getChannelKey(), owner);
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_CHANNEL, c.getChannelKey(),
+                (owner == null ? "渠道收回成无主：" : "渠道归属账号 " + owner + "：") + c.getChannelKey());
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id);
+        m.put("ownerUserId", owner);
+        return R.ok(m);
+    }
+
+    /** 停用/启用一条渠道（停用后不轮询、不收消息，但保留凭据与历史）。 */
+    @PostMapping("/channels/{id}/enabled")
+    public R<Map<String, Object>> setChannelEnabled(@PathVariable Long id,
+                                                    @RequestBody Map<String, Object> req) {
+        HubChannel c = channelMapper.selectById(id);
+        if (c == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "渠道不存在");
+        }
+        Object v = req.get("enabled");
+        boolean on = Boolean.TRUE.equals(v) || "true".equals(String.valueOf(v)) || "1".equals(String.valueOf(v));
+        c.setEnabled(on ? 1 : 0);
+        channelMapper.updateById(c);
+        log.warn("渠道 {} 的 enabled 改为 {}", c.getChannelKey(), on);
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_CHANNEL, c.getChannelKey(),
+                (on ? "启用" : "停用") + "微信渠道 " + c.getDisplayName());
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id);
+        m.put("enabled", on);
+        return R.ok(m);
+    }
+
     // ------------------------------------------------------------ 白名单
 
     @GetMapping("/users")
@@ -194,18 +324,58 @@ public class ChannelController {
         if (exist != null) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "该用户已在白名单里：" + extId);
         }
+        // 绑定的系统账号：有了它，这个人跟机器人说话时才走自己的 AI 总管。
+        // 允许为空 —— 先放进来、之后再决定绑谁，是很常见的操作顺序。
+        Long bindUserId = toLong(req.get("userId"));
         var u = new com.aihub.channel.entity.ChannelUser();
         u.setChannelId(c.getId());
         u.setExternalUserId(extId);
         u.setDisplayName(str(req.get("displayName")));
+        u.setUserId(bindUserId);
         u.setAllowed(1);
         u.setNote(str(req.get("note")));
+        if (bindUserId != null) {
+            // 一个系统账号只能绑一个微信（V19 有唯一索引）。先手工解掉旧的，
+            // 换号时管理员就不用手动去清另一行，也不会撞唯一索引报 500。
+            channelUserMapper.unbindUser(bindUserId);
+        }
         channelUserMapper.insert(u);
-        log.info("白名单新增：渠道={} 用户={}", c.getChannelKey(), extId);
+        log.info("白名单新增：渠道={} 用户={} 绑定账号={}", c.getChannelKey(), extId, bindUserId);
         // 加白名单 = 授权某个人可以通过微信驱动 AI 干活，这是权限变更，必须留痕
         audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_CHANNEL, c.getChannelKey(),
-                "微信白名单新增 " + extId, "备注：" + str(req.get("note")));
+                "微信白名单新增 " + extId + (bindUserId == null ? "" : "（绑定账号 " + bindUserId + "）"),
+                "备注：" + str(req.get("note")));
         return R.ok(channelUserMapper.selectByChannel(c.getId()));
+    }
+
+    /**
+     * 把白名单里的一条微信绑到某个系统账号上（传 null 解绑）。
+     *
+     * <p>这是"一人一个 AI 总管"的入口：绑定之后，这条微信发来的消息会走
+     * 那个账号自己的身份（职责/性格/规则都是他自己的），而不再用兜底的小明。
+     * 解绑后立刻退回兜底身份 —— 不需要重启，因为消息处理时是按库里实时查的。
+     */
+    @PostMapping("/users/{id}/bind")
+    public R<Object> bindUser(@PathVariable Long id, @RequestBody Map<String, Object> req) {
+        var u = channelUserMapper.selectById(id);
+        if (u == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "白名单记录不存在");
+        }
+        Long bindUserId = toLong(req.get("userId"));
+        if (bindUserId != null) {
+            var occupied = channelUserMapper.selectByUserId(bindUserId);
+            if (occupied != null && !occupied.getId().equals(id)) {
+                // 说清冲突对象，否则管理员只知道"绑不上"，不知道是跟谁撞了
+                throw new BusinessException(ErrorCode.PARAM_INVALID,
+                        "账号 " + bindUserId + " 已经绑定了微信 " + occupied.getExternalUserId()
+                                + "，请先解绑那一条");
+            }
+        }
+        channelUserMapper.bindUser(id, bindUserId);
+        log.warn("微信白名单 {} 的绑定账号改为 {}", u.getExternalUserId(), bindUserId);
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_CHANNEL, String.valueOf(u.getChannelId()),
+                (bindUserId == null ? "解绑" : "绑定账号 " + bindUserId + "：") + u.getExternalUserId());
+        return R.ok(channelUserMapper.selectByChannel(u.getChannelId()));
     }
 
     /** 停用/启用白名单成员（不删行，保留历史）。 */
@@ -292,5 +462,30 @@ public class ChannelController {
 
     private static String str(Object o) {
         return o == null ? "" : String.valueOf(o).trim();
+    }
+
+    /**
+     * 宽松地把 JSON 里的数字转成 Long。
+     *
+     * <p>前端有时传数字、有时传字符串（下拉框取的值天生是字符串），
+     * 用 {@code (Long) o} 强转会 ClassCastException，而且报错信息完全看不出
+     * 是哪个字段的问题。
+     */
+    private static Long toLong(Object o) {
+        if (o == null) {
+            return null;
+        }
+        if (o instanceof Number n) {
+            return n.longValue();
+        }
+        String s = String.valueOf(o).trim();
+        if (s.isEmpty() || "null".equalsIgnoreCase(s)) {
+            return null;
+        }
+        try {
+            return Long.parseLong(s);
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "不是合法的数字：" + s);
+        }
     }
 }

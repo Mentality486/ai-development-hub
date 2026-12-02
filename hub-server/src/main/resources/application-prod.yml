@@ -1,0 +1,78 @@
+spring:
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:20}
+      minimum-idle: ${DB_POOL_MIN:4}
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT}
+      password: ${REDIS_PASSWORD:}
+      timeout: 5s
+  flyway:
+    enabled: true
+    locations: classpath:database/flyway
+    baseline-on-migrate: true
+    validate-on-migrate: true
+
+server:
+  port: ${SERVER_PORT:18080}
+  shutdown: graceful
+
+hub:
+  llm:
+    enabled: ${HUB_LLM_ENABLED:true}
+    base-url: ${DEEPSEEK_OPENAI_BASE_URL}
+    model: ${DEEPSEEK_MODEL}
+    api-key-env: DEEPSEEK_API_KEY
+    timeout-seconds: 120
+    connect-timeout-seconds: 10
+    max-tokens: 4096
+    expose-reasoning: false
+  security:
+    jwt:
+      secret: ${JWT_SECRET}
+      expiration-ms: ${JWT_EXPIRATION_MS:28800000}
+  model-relay:
+    enabled: ${RELAY_ENABLED:true}
+    api-key: ${RELAY_API_KEY:}
+    anthropic-base-url: ${RELAY_ANTHROPIC_BASE_URL}
+    openai-base-url: ${RELAY_OPENAI_BASE_URL}
+    provider-key: ${RELAY_PROVIDER_KEY}
+    api-key-env: ${RELAY_API_KEY_ENV}
+    model: ${RELAY_MODEL}
+    models: ${RELAY_MODELS}
+  agent:
+    run-timeout-ms: ${HUB_AGENT_RUN_TIMEOUT_MS:1800000}
+  task:
+    enabled: ${HUB_TASK_ENABLED:true}
+    poll-interval-ms: ${HUB_TASK_POLL_INTERVAL_MS:5000}
+    step-timeout-ms: ${HUB_TASK_STEP_TIMEOUT_MS:1800000}
+  audit:
+    retention-days: ${HUB_AUDIT_RETENTION_DAYS:180}
+    purge-cron: ${HUB_AUDIT_PURGE_CRON:0 20 3 * * ?}
+
+logging:
+  level:
+    root: WARN
+    com.aihub: INFO
+    org.springframework.security: WARN
+    # 生产不开 MyBatis 的 SQL 日志：一次查询能打十几行，
+    # 而且参数里可能带手机号、微信标识这类不该落到日志里的东西。
+  file:
+    name: ${HUB_LOG_FILE:${user.home}/ai-hub/logs/hub.log}
+  logback:
+    rollingpolicy:
+      max-file-size: 50MB
+      max-history: 30
+      total-size-cap: 2GB
+  pattern:
+    # 时间精确到秒即可；带线程名，排障时能看出是哪个轮询线程
+    file: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"

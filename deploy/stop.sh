@@ -7,12 +7,19 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-RUN_DIR="${HUB_RUN_DIR:-/home/wangchong/ai-hub/runtime}"
-export DOCKER_CONFIG="${DOCKER_CONFIG:-/home/wangchong/ai-hub/config/docker}"
+RUN_DIR="${HUB_RUN_DIR:-$HOME/ai-hub/runtime}"
+export DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/ai-hub/config/docker}"
 
 echo "▶ 停止后端..."
 if pkill -f 'hub-server-0.1.0-SNAPSHOT.jar'; then echo "  ✓ 已停止"; else echo "  （未在运行）"; fi
 rm -f "$RUN_DIR/hub.pid"
+
+# backend 模式只停后端：systemd 服务 ExecStop 用这个，
+# 停一个后端服务不该顺手把前端 dev server 也带走。
+if [ "${1:-}" = "backend" ]; then
+  echo "完成。"
+  exit 0
+fi
 
 echo "▶ 停止前端..."
 if pkill -f 'vite.*15173'; then echo "  ✓ 已停止"; else echo "  （未在运行）"; fi

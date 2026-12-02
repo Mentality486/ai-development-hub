@@ -32,4 +32,25 @@ public interface HubChannelMapper extends BaseMapper<HubChannel> {
     int updateStatus(@Param("id") Long id,
                      @Param("status") String status,
                      @Param("error") String error);
+
+    /**
+     * 某个系统账号名下的微信渠道。
+     *
+     * <p>多微信号之后，"这个人的微信连着哪个机器人"不能再靠
+     * {@code selectDefault()} 猜 —— 那是全局唯一一条。这里按
+     * {@code owner_user_id} 取，没归属人的渠道（存量数据）不会出现在任何人的名下，
+     * 靠默认渠道兜底。
+     */
+    @Select("SELECT * FROM hub_channel WHERE owner_user_id = #{userId} AND enabled = 1 ORDER BY id")
+    List<HubChannel> selectOwnedBy(@Param("userId") Long userId);
+
+    /**
+     * 改渠道归属人。
+     *
+     * <p>显式 SQL 而不是 {@code updateById}：要把归属人改回"无主"（NULL）时，
+     * MyBatis-Plus 会跳过 null 字段，UPDATE 根本不会带这一列。
+     */
+    @Update("UPDATE hub_channel SET owner_user_id = #{ownerUserId}, updated_at = NOW(3) "
+            + "WHERE id = #{id}")
+    int updateOwner(@Param("id") Long id, @Param("ownerUserId") Long ownerUserId);
 }

@@ -4,10 +4,14 @@ import com.aihub.channel.mapper.ChannelCredentialMapper;
 import com.aihub.channel.wechat.WeChatLoginService;
 import com.aihub.channel.wechat.WeChatPoller;
 import com.aihub.common.R;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,6 +29,10 @@ import org.springframework.web.bind.annotation.RestController;
  *       长轮询在服务端，前端每 2 秒调一次即可；</li>
  *   <li>凭据（bot_token）**绝不出现在任何响应里**。</li>
  * </ul>
+ *
+ * <p><b>多微信号</b>：每个端点都接受可选的 {@code channelKey}。
+ * 这是"一个号一条渠道"的落点 —— 不带参数时落到默认渠道，保持单号时代的用法；
+ * 带了就只动那条渠道。以前这些端点全都写死默认渠道，第二个号扫码会顶掉第一个号。
  */
 @RestController
 @RequestMapping("/api/channel/login")
@@ -44,14 +52,25 @@ public class ChannelLoginController {
 
     /** 当前是否已登录（只看库里有没有可用凭据，不调微信）。 */
     @GetMapping("/status")
-    public R<Map<String, Object>> status() {
-        return R.ok(loginService.currentCredential());
+    public R<Map<String, Object>> status(@RequestParam(required = false) String channelKey) {
+        return R.ok(loginService.currentCredential(channelKey));
     }
 
-    /** 发起登录：取二维码。 */
+    /**
+     * 发起登录：取二维码。
+     *
+     * <p>渠道标识可以放查询串，也可以放 body（{@code {"channelKey":"wechat-2"}}）。
+     * 两种都收是因为前端有两条调用路径，强行统一反而要改两处。
+     */
     @PostMapping("/start")
-    public R<Map<String, Object>> start() {
-        return R.ok(loginService.startLogin());
+    public R<Map<String, Object>> start(
+            @RequestParam(required = false) String channelKey,
+            @RequestBody(required = false) Map<String, Object> body) {
+        String key = channelKey;
+        if (key == null && body != null && body.get("channelKey") != null) {
+            key = String.valueOf(body.get("channelKey"));
+        }
+        return R.ok(loginService.startLogin(key));
     }
 
     /** 查一次扫码状态。前端每 2 秒调一次。 */
@@ -62,8 +81,14 @@ public class ChannelLoginController {
 
     /** 退出登录。 */
     @PostMapping("/logout")
-    public R<Void> logout() {
-        loginService.logout();
+    public R<Void> logout(
+            @RequestParam(required = false) String channelKey,
+            @RequestBody(required = false) Map<String, Object> body) {
+        String key = channelKey;
+        if (key == null && body != null && body.get("channelKey") != null) {
+            key = String.valueOf(body.get("channelKey"));
+        }
+        loginService.logout(key);
         return R.ok(null, "已退出登录");
     }
 
@@ -83,14 +108,26 @@ public class ChannelLoginController {
         return R.ok(Map.of("running", poller.isRunning()));
     }
 
-    /** 轮询器运行状态 + 凭据概况（不含 token）。 */
+    /**
+     * 轮询器运行状态 + 每个号的凭据概况（不含 token）。
+     *
+     * <p>返回全部启用凭据而不只是第一条：多号之后页面上要能一眼看出
+     * "三个号都在轮询、各自的最后一次拉取时间"，只给第一条等于让用户盲猜。
+     */
     @GetMapping("/poller")
     public R<Map<String, Object>> pollerStatus() {
         var list = credentialMapper.selectEnabled();
-        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        Map<String, Object> m = new LinkedHashMap<>();
         m.put("running", poller.isRunning());
+        m.put("workerCount", poller.workerCount());
         m.put("credentialCount", list.size());
+        List<Object> creds = new ArrayList<>();
+        for (var c : list) {
+            creds.add(c.safeSummary());
+        }
+        m.put("credentials", creds);
         if (!list.isEmpty()) {
+            // 保留旧字段：老前端只读 credential，删掉会让它显示空白
             m.put("credential", list.get(0).safeSummary());
         }
         return R.ok(m);
@@ -98,8 +135,8 @@ public class ChannelLoginController {
 
     /** 清掉失效凭据，便于重新登录。 */
     @DeleteMapping("/credential")
-    public R<Void> dropCredential() {
-        loginService.logout();
+    public R<Void> dropCredential(@RequestParam(required = false) String channelKey) {
+        loginService.logout(channelKey);
         return R.ok(null, "已清除登录状态，请重新扫码");
     }
 }

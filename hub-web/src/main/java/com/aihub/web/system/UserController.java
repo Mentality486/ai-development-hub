@@ -39,11 +39,25 @@ public class UserController {
     private final UserService userService;
     private final SysRoleMapper roleMapper;
     private final AuditService audit;
+    /**
+     * 微信白名单。
+     *
+     * <p>删用户时必须把微信上的绑定解开。{@code hub_channel_user.user_id} 刻意没有外键
+     * （见 V19 的注释：微信账号与系统账号是两件事，不该被数据库绑死），
+     * 代价是删除用户时得手工清 —— 不清的话那条微信会一直认着一个已经不存在的账号，
+     * 发消息进来会落到一个"查不到人"的悬空身份上。
+     *
+     * <p>为什么在控制器里做而不是 {@code UserService}：{@code hub-system} 不依赖
+     * {@code hub-channel}（依赖方向是 channel → system），在服务层调会成环。
+     */
+    private final com.aihub.channel.mapper.ChannelUserMapper channelUserMapper;
 
-    public UserController(UserService userService, SysRoleMapper roleMapper, AuditService audit) {
+    public UserController(UserService userService, SysRoleMapper roleMapper, AuditService audit,
+                          com.aihub.channel.mapper.ChannelUserMapper channelUserMapper) {
         this.userService = userService;
         this.roleMapper = roleMapper;
         this.audit = audit;
+        this.channelUserMapper = channelUserMapper;
     }
 
     // ---------------------------------------------------------------- 当前登录者
@@ -133,8 +147,12 @@ public class UserController {
         Map<String, Object> view = userService.detail(id);
         Object name = view.get("username");
         userService.delete(id, me.id());
+        // 解绑这个人名下的微信。不清的话，删了账号之后那条微信还挂着旧 user_id，
+        // 发消息进来会认到一个已经不存在的账号上 —— 表现为"机器人不回话但也不报错"。
+        int unbound = channelUserMapper.unbindUser(id);
         audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_USER, String.valueOf(name),
-                "删除用户 " + name, "操作人 " + me.username());
+                "删除用户 " + name + (unbound > 0 ? "，同时解绑 " + unbound + " 个微信" : ""),
+                "操作人 " + me.username());
         return R.ok();
     }
 

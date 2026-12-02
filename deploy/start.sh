@@ -11,7 +11,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-RUN_DIR="${HUB_RUN_DIR:-/home/wangchong/ai-hub/runtime}"
+RUN_DIR="${HUB_RUN_DIR:-$HOME/ai-hub/runtime}"
 mkdir -p "$RUN_DIR"
 HUB_LOG="${HUB_LOG:-$RUN_DIR/hub.log}"
 FE_LOG="${FE_LOG:-$RUN_DIR/frontend.log}"
@@ -29,7 +29,7 @@ fi
 export DB_PASSWORD="${MYSQL_PASSWORD:-${DB_PASSWORD:-}}"
 export REDIS_PASSWORD="${REDIS_PASSWORD:-}"
 # Docker Desktop 的 credsStore 是 Windows helper，Linux 下不可用，使用项目级空配置
-export DOCKER_CONFIG="${DOCKER_CONFIG:-/home/wangchong/ai-hub/config/docker}"
+export DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/ai-hub/config/docker}"
 
 # ---------- 1. 数据存储 ----------
 start_storage() {
@@ -65,7 +65,14 @@ start_backend() {
   # setsid：让进程脱离当前终端会话，关闭终端/退出 SSH 不会带走服务
   setsid nohup java -jar hub-server/target/hub-server-0.1.0-SNAPSHOT.jar \
     > "$HUB_LOG" 2>&1 < /dev/null &
-  echo $! > "$HUB_PID_FILE"
+  # 注意：这里的 $! 是 setsid 的 pid，不是 java 的。
+  # setsid 打开新会话后就自己退了，所以写进 pid 文件的会是个已死的进程。
+  # 真正要用 pid 的地方（stop.sh）是按 jar 名匹配的，不依赖这个文件；
+  # systemd 那条路走 backend-fg，也不依赖它。留着只是为了人工查看方便，
+  # 所以这里回填一个真实 pid，免得文件里的值骗人。
+  sleep 1
+  REAL_PID=$(pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' | head -1)
+  echo "${REAL_PID:-$!}" > "$HUB_PID_FILE"
 
   echo -n "  等待后端就绪"
   for _ in $(seq 1 60); do
@@ -77,6 +84,31 @@ start_backend() {
   echo " ✗ 启动失败，日志尾部："
   tail -30 "$HUB_LOG"
   return 1
+}
+
+# 前台模式，给 systemd 用（Type=simple）。
+#
+# 为什么不能复用 start_backend：
+#   start_backend 用 setsid 把 java 甩到后台再自己退出，这是"手动敲命令"的形态。
+#   systemd 下的等价写法是 Type=forking + PIDFile，但 setsid 会 fork，
+#   父进程里拿到的 $! 是 setsid 的 pid 而非 java 的 —— PIDFile 写进去的就是
+#   一个马上退出的进程，systemd 报 "Result: protocol" 并无限重启，
+#   而服务其实好好跑着（health 是 UP 的），非常难判断。
+#   与其跟 setsid 的 pid 语义搏斗，不如让 java 直接当前台主进程。
+start_backend_fg() {
+  if [ ! -f hub-server/target/hub-server-0.1.0-SNAPSHOT.jar ]; then
+    echo "✗ 后端 jar 不存在，请先执行: mvn -DskipTests package" >&2
+    return 1
+  fi
+  if pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' >/dev/null 2>&1; then
+    echo "✗ 已有后端在运行（pid=$(pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' | head -1)）。" >&2
+    echo "  systemd 启动前请先 systemctl --user stop aihub-hub，否则会起两个抢 18080。" >&2
+    return 1
+  fi
+  echo "▶ 启动后端 (前台模式, 18080)..."
+  # exec：让 java 接管当前 shell 的 pid，systemd 的 KillMode=control-group 才能
+  # 在停止时把 Agent 子进程一起带走，不留孤儿。
+  exec java -jar hub-server/target/hub-server-0.1.0-SNAPSHOT.jar
 }
 
 # ---------- 3. 前端 ----------
@@ -111,6 +143,7 @@ start_frontend() {
 # ---------- 主流程 ----------
 case "$TARGET" in
   backend)  start_backend ;;
+  backend-fg) start_backend_fg ;;
   frontend) start_frontend ;;
   storage)  start_storage ;;
   all)
@@ -118,7 +151,7 @@ case "$TARGET" in
     start_backend || exit 1
     start_frontend || echo "  （前端未启动，可稍后单独执行: bash deploy/start.sh frontend）"
     ;;
-  *) echo "用法: bash deploy/start.sh [all|backend|frontend|storage]"; exit 1 ;;
+  *) echo "用法: bash deploy/start.sh [all|backend|backend-fg|frontend|storage]"; exit 1 ;;
 esac
 
 if [ "$TARGET" = "all" ]; then

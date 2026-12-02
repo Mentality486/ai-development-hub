@@ -100,4 +100,49 @@ class IdentityServicePathTest {
         assertEquals(false, service.writablePath("identity/profile.md"));
         assertEquals(false, service.writablePath("./profile.md"));
     }
+
+    // ---------------------------------------------------------------- 一人一个 AI 总管
+
+    @Test
+    @DisplayName("能写自己那套人格文件")
+    void allowOwnUserDir() {
+        String mine = IdentityService.userIdentityDir(7L).toString();
+        assertTrue(service.writablePathFor(7L, mine + "/profile.md"));
+        assertTrue(service.writablePathFor(7L, mine + "/rules.md"));
+    }
+
+    @Test
+    @DisplayName("能写别的人格文件必须拒绝")
+    void rejectOtherUserDir() {
+        String theirs = IdentityService.userIdentityDir(8L).toString();
+        // 这一条是本次改造的核心安全边界：之前只有一个小明，
+        // 路径校验只挡住"身份目录之外"；一人一套之后，同一个目录内部的
+        // 越权写入才是真问题 —— 改别人的性格等于冒充别人说话。
+        assertFalse(service.writablePathFor(7L, theirs + "/profile.md"));
+        assertFalse(service.writablePathFor(7L, theirs + "/rules.md"));
+    }
+
+    @Test
+    @DisplayName("共享兜底身份（identity 根目录）不属于任何个人，不能被个人接口写")
+    void rejectSharedRootFiles() {
+        // 存量的小明三份 md 就在根目录下。它们是兜底身份，
+        // 若 individual 接口能改，任何用户都能改"所有未绑微信的人"的性格。
+        assertFalse(service.writablePathFor(7L, identityDir + "/profile.md"));
+        assertFalse(service.writablePathFor(7L, identityDir + "/rules.md"));
+    }
+
+    @Test
+    @DisplayName("user 目录里带 .. 穿越到根目录也必须拒绝")
+    void rejectEscapeFromUserDir() {
+        String mine = IdentityService.userIdentityDir(7L).toString();
+        assertFalse(service.writablePathFor(7L, mine + "/../../profile.md"));
+        assertFalse(service.writablePathFor(7L, mine + "/../../users/8/profile.md"));
+    }
+
+    @Test
+    @DisplayName("userId 为空时个人接口一律拒绝（宁可写不进去，也不能放过）")
+    void rejectNullUser() {
+        assertFalse(service.writablePathFor(null, identityDir + "/profile.md"));
+        assertFalse(service.writablePathFor(null, IdentityService.userIdentityDir(7L) + "/profile.md"));
+    }
 }

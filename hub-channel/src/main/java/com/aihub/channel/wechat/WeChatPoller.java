@@ -9,7 +9,11 @@ import com.aihub.channel.mapper.HubChannelMapper;
 import com.aihub.channel.service.WeChatInboundService;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,7 +56,9 @@ public class WeChatPoller {
     private final WeChatMediaDownloader downloader;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private volatile Thread worker;
+    /** 每个微信号一条轮询线程，键是凭据 id。 */
+    private final Map<Long, Thread> workers = new ConcurrentHashMap<>();
+    private volatile Thread supervisor;
 
     public WeChatPoller(ChannelCredentialMapper credentialMapper,
                         ChannelSessionMapper sessionMapper,
@@ -77,16 +83,24 @@ public class WeChatPoller {
         start();
     }
 
-    /** 启动轮询。重复调用安全。 */
+    /**
+     * 启动轮询。重复调用安全。
+     *
+     * <p>起一条<b>调度线程</b>，它每五秒看一次库里有几个已登录的微信号，
+     * 然后为每个号维持一条独立的轮询线程。为什么不一次性把当时查到的号
+     * 全部起线程然后不管：用户随时可能再扫一个号进来，也可能在页面上
+     * 把某个号停用。一次性启动的写法下，新号要重启服务才生效，
+     * 而停用的号还在继续拉消息 —— 后者更糟，停机后仍在收消息。
+     */
     public synchronized void start() {
         if (running.get()) {
             log.debug("微信轮询已在运行，忽略重复启动");
             return;
         }
         running.set(true);
-        Thread t = new Thread(this::loop, "wechat-poller");
+        Thread t = new Thread(this::supervise, "wechat-supervisor");
         t.setDaemon(true);
-        worker = t;
+        supervisor = t;
         t.start();
         log.info("微信消息轮询已启动");
     }
@@ -94,11 +108,13 @@ public class WeChatPoller {
     /** 停止轮询。当前这次长轮询会自然结束（最长 35 秒）。 */
     public synchronized void stop() {
         running.set(false);
-        Thread t = worker;
-        if (t != null) {
-            t.interrupt();
+        Thread s = supervisor;
+        if (s != null) {
+            s.interrupt();
         }
-        worker = null;
+        supervisor = null;
+        workers.values().forEach(Thread::interrupt);
+        workers.clear();
         log.info("微信消息轮询已停止");
     }
 
@@ -106,36 +122,101 @@ public class WeChatPoller {
         return running.get();
     }
 
-    private void loop() {
-        long backoff = 2000L;
+    /** 当前有几个微信号在被轮询。管理页用它显示"已连接 N 个微信号"。 */
+    public int workerCount() {
+        return (int) workers.values().stream().filter(Thread::isAlive).count();
+    }
+
+    /**
+     * 调度线程：保证"库里有几个启用的凭据，就有几条轮询线程"。
+     *
+     * <p>每轮都从库里重查，而不是监听凭据变更事件：扫码登录、停用、删除
+     * 三条路径都会改这张表，逐一挂钩子容易漏；而这里查一次只是一条索引查询，
+     * 五秒一次的成本可以忽略。
+     */
+    private void supervise() {
         while (running.get()) {
-            ChannelCredential cred = pickCredential();
+            try {
+                Set<Long> alive = new HashSet<>();
+                for (ChannelCredential c : safeSelectEnabled()) {
+                    alive.add(c.getId());
+                    workers.computeIfAbsent(c.getId(), id -> {
+                        Thread t = new Thread(() -> loop(id), "wechat-poller-" + id);
+                        t.setDaemon(true);
+                        t.start();
+                        log.info("微信轮询：为凭据 {}（渠道 {}）启动独立线程", id, c.getChannelId());
+                        return t;
+                    });
+                }
+                // 清理已经不该再轮询的线程（凭据被停用/删除）
+                workers.entrySet().removeIf(e -> {
+                    if (alive.contains(e.getKey())) {
+                        return false;
+                    }
+                    log.info("微信轮询：凭据 {} 已停用或删除，停止其线程", e.getKey());
+                    e.getValue().interrupt();
+                    return true;
+                });
+                sleepQuietly(5000L);
+            } catch (RuntimeException e) {
+                log.warn("微信轮询调度出错（继续）：{}", e.getMessage());
+                sleepQuietly(5000L);
+            }
+        }
+        workers.values().forEach(Thread::interrupt);
+        workers.clear();
+        log.info("微信轮询调度线程已退出");
+    }
+
+    private List<ChannelCredential> safeSelectEnabled() {
+        try {
+            return credentialMapper.selectEnabled();
+        } catch (RuntimeException e) {
+            // 数据库还没起来时不要打堆栈刷屏
+            log.debug("读取微信凭据失败：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 单个微信号的轮询循环。
+     *
+     * <p>每轮都从库里重读一次凭据：{@code updatesBuf}（读到哪了）是在
+     * {@code pollOnce} 里写库的，本地这份只是缓存；而"这条凭据是不是被停用了"
+     * 只有库知道。拿着启动时的旧对象一直跑，会在页面上显示"已停用"之后
+     * 继续收消息。
+     */
+    private void loop(Long credentialId) {
+        long backoff = 2000L;
+        while (running.get() && !Thread.currentThread().isInterrupted()) {
+            ChannelCredential cred = reload(credentialId);
             if (cred == null) {
-                // 还没登录。等一会儿再看，不要刷日志。
+                // 被停用/删除，调度线程会来回收这条线程
+                log.info("微信轮询：凭据 {} 已不可用，线程退出", credentialId);
+                return;
+            }
+            if (cred.getBaseUrl() == null || cred.getBotToken() == null) {
                 sleepQuietly(5000L);
                 continue;
             }
             try {
-                boolean gotSomething = pollOnce(cred);
-                // 成功就重置退避
+                pollOnce(cred);
                 backoff = 2000L;
-                if (!gotSomething) {
-                    // 长轮询超时属于正常（就是没新消息），不需要退避
-                    continue;
-                }
             } catch (TokenExpiredException e) {
-                log.warn("微信凭据已失效：{}（需要重新扫码登录）", e.getMessage());
+                log.warn("微信凭据 {} 已失效：{}（需要重新扫码登录）", credentialId, e.getMessage());
                 credentialMapper.markExpired(cred.getId(), e.getMessage());
                 HubChannel ch = channelMapper.selectById(cred.getChannelId());
                 if (ch != null) {
                     channelMapper.updateStatus(ch.getId(), HubChannel.STATUS_ERROR,
                             "登录已失效，请重新扫码：" + e.getMessage());
                 }
-                sleepQuietly(3000L);
+                // 已经失效，这条线程没必要再转，等重新扫码后调度线程会判断
+                // 凭据重新 ACTIVE 再拉起 —— 但 enabled 仍为 1，所以这里不 return，
+                // 退避后重试，避免"用户重新扫码了却要等重启"。
+                sleepQuietly(30_000L);
             } catch (IOException e) {
-                // 网络问题：退避重试，把错误写到凭据上让页面能看到
                 String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                log.warn("微信轮询失败（{}ms 后重试）：{}", backoff, why);
+                log.warn("微信轮询失败（凭据 {}，{}ms 后重试）：{}", credentialId, backoff, why);
                 credentialMapper.updateStatus(cred.getId(), ChannelCredential.STATUS_ACTIVE, why);
                 sleepQuietly(backoff);
                 backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
@@ -149,7 +230,20 @@ public class WeChatPoller {
                 sleepQuietly(3000L);
             }
         }
-        log.info("微信轮询线程已退出");
+        log.info("微信轮询线程已退出（凭据 {}）", credentialId);
+    }
+
+    private ChannelCredential reload(Long credentialId) {
+        try {
+            ChannelCredential c = credentialMapper.selectById(credentialId);
+            if (c == null || !Integer.valueOf(1).equals(c.getEnabled())) {
+                return null;
+            }
+            return c;
+        } catch (RuntimeException e) {
+            log.debug("重读微信凭据 {} 失败：{}", credentialId, e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -347,15 +441,6 @@ public class WeChatPoller {
             }
         }
         return sb.toString();
-    }
-
-    private ChannelCredential pickCredential() {
-        var list = credentialMapper.selectEnabled();
-        if (list.isEmpty()) {
-            return null;
-        }
-        // 目前只支持一个微信号。多账号要按 channel_id 分流，先不做。
-        return list.get(0);
     }
 
     /** iLink 的错误码里哪些代表"凭据失效"。 */

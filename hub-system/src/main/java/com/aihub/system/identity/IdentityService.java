@@ -80,15 +80,170 @@ public class IdentityService {
     /** 当前在用的身份。库还没初始化时返回 null，调用方要判空。 */
     public HubIdentity current() {
         try {
-            return identityMapper.selectActive();
+            return identityMapper.selectSystemDefault();
         } catch (RuntimeException e) {
             log.warn("读取 AI 身份失败：{}", e.getMessage());
             return null;
         }
     }
 
+    /**
+     * 取某个用户的 AI 总管。没有就按模板建一个。
+     *
+     * <p><b>为什么懒建而不是建账号时一起建</b>：建账号的人（管理员）不知道
+     * 新用户想要什么样的小明，先建一个空壳只会让"AI 身份"页面上出现一堆
+     * 需要填的空字段。等到用户第一次打开页面/第一次发消息时再建，
+     * 那时他就在这个页面上，改什么都是立刻想要的。
+     *
+     * <p><b>为什么每个用户一套独立的人格文件</b>：需求原话是「设定自己的
+     * 微信 Clawbot 的职责、性格和规则」。如果大家共用一份 profile.md，
+     * A 改性格会把 B 的小明也改掉 —— 那不是"一人一个"，是"一人一套马甲"。
+     *
+     * @param userId 系统用户 id；null 时退回系统级兜底身份
+     */
+    public HubIdentity forUser(Long userId) {
+        if (userId == null) {
+            return current();
+        }
+        HubIdentity own;
+        try {
+            own = identityMapper.selectByUserId(userId);
+        } catch (RuntimeException e) {
+            log.warn("读取用户 {} 的 AI 身份失败：{}", userId, e.getMessage());
+            return current();
+        }
+        if (own != null) {
+            return own;
+        }
+        return createForUser(userId);
+    }
+
+    /**
+     * 给一个还没有 AI 总管的用户建一个。
+     *
+     * <p>模板从系统级兜底身份抄过来：新用户拿到的是「和默认小明一样的起点」，
+     * 而不是三份空文件。空文件会让新小明变成一个没有性格、没有规则的裸模型，
+     * 第一句话就不像小明 —— 用户会以为功能坏了。
+     *
+     * <p>并发保护：唯一索引 {@code uk_identity_user} 兜底。两个请求同时进来时
+     * 一个会插入失败，此时回读已存在的那条，而不是把异常抛给用户。
+     */
+    private synchronized HubIdentity createForUser(Long userId) {
+        // 同步块里再查一次：等锁期间可能已经被另一个线程建好了
+        HubIdentity again = identityMapper.selectByUserId(userId);
+        if (again != null) {
+            return again;
+        }
+        HubIdentity template = current();
+
+        Path dir = userIdentityDir(userId);
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR,
+                    "无法创建人格文件目录 " + dir + "：" + e.getMessage());
+        }
+        String profilePath = materialize(dir.resolve("profile.md"), template == null ? null : template.getProfilePath(),
+                DEFAULT_PROFILE);
+        String personalityPath = materialize(dir.resolve("personality.md"),
+                template == null ? null : template.getPersonalityPath(), DEFAULT_PERSONALITY);
+        String rulesPath = materialize(dir.resolve("rules.md"), template == null ? null : template.getRulesPath(),
+                DEFAULT_RULES);
+
+        HubIdentity id = new HubIdentity();
+        id.setUserId(userId);
+        id.setEmployeeNo(nextEmployeeNo());
+        id.setName(template == null ? "小明" : template.getName());
+        id.setPosition(template == null ? "AI 研发总监" : template.getPosition());
+        id.setIntro(template == null ? DEFAULT_PROFILE : template.getIntro());
+        id.setProfilePath(profilePath);
+        id.setPersonalityPath(personalityPath);
+        id.setRulesPath(rulesPath);
+        // 模型跟着模板走：模板上那个是当前真正能用的。硬编码一个已停用的
+        // 模型名会让新用户第一次对话就 404，而错误信息里看不出是模型选错了。
+        id.setLlmProvider(template == null || template.getLlmProvider() == null
+                ? "deepseek" : template.getLlmProvider());
+        id.setLlmModel(template == null || template.getLlmModel() == null
+                ? "deepseek-flash" : template.getLlmModel());
+        id.setStatus("ACTIVE");
+        try {
+            identityMapper.insert(id);
+            log.info("已为用户 {} 创建 AI 总管：{}（人格目录 {}）", userId, id.getEmployeeNo(), dir);
+            return identityMapper.selectById(id.getId());
+        } catch (RuntimeException e) {
+            // 唯一索引冲突：并发下已有人建好了，回读即可，不必报错
+            HubIdentity exist = identityMapper.selectByUserId(userId);
+            if (exist != null) {
+                return exist;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * 把模板文件的内容写到目标路径，返回目标路径的字符串。
+     *
+     * <p>模板读不到时用内置兜底文本 —— 文件是权威来源，但"读不到模板"
+     * 不该让新用户建不出身份（那会表现为"点进 AI 身份页一片空白"）。
+     */
+    private String materialize(Path target, String templatePath, String fallback) {
+        String content = null;
+        if (templatePath != null && !templatePath.isBlank()) {
+            Path t = Path.of(templatePath);
+            if (Files.isReadable(t)) {
+                try {
+                    content = Files.readString(t, StandardCharsets.UTF_8);
+                } catch (IOException e) {
+                    log.warn("读取人格模板失败，改用内置文本：{}（{}）", templatePath, e.getMessage());
+                }
+            }
+        }
+        try {
+            Files.writeString(target, content == null || content.isBlank() ? fallback : content,
+                    StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            log.warn("写人格文件失败：{}（{}）", target, e.getMessage());
+        }
+        return target.toString();
+    }
+
+    /** 生成一个没被占用的工号。 */
+    private String nextEmployeeNo() {
+        int base = identityMapper.countByEmployeePrefix("AI-") + 1;
+        for (int i = 0; i < 500; i++) {
+            String no = String.format("AI-%04d", base + i);
+            if (identityMapper.selectByEmployeeNo(no) == null) {
+                return no;
+            }
+        }
+        // 极端情况：编号全被占了，用时间戳保证唯一
+        return "AI-" + System.currentTimeMillis();
+    }
+
+    /** 某个用户的人格文件目录。 */
+    public static Path userIdentityDir(Long userId) {
+        return Path.of(identityRoot()).resolve("users").resolve(String.valueOf(userId));
+    }
+
+    /** 内置兜底人格，模板读不到时用。 */
+    private static final String DEFAULT_PROFILE =
+            "负责理解需求、拆解任务、派给合适的执行 Agent、验收结果并汇报。\n";
+    private static final String DEFAULT_PERSONALITY =
+            "说话直接，先说结论。不确定的事说不确定，不猜。\n";
+    private static final String DEFAULT_RULES =
+            "1. 不许假装任务成功。\n2. 不许编造执行结果。\n3. 不确定就先问。\n";
+
     public HubIdentity requireCurrent() {
         HubIdentity id = current();
+        if (id == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "尚未初始化 AI 员工身份（hub_identity 表为空）");
+        }
+        return id;
+    }
+
+    /** 取某个用户的身份，没有则建；用户不存在时退回系统兜底身份。 */
+    public HubIdentity requireForUser(Long userId) {
+        HubIdentity id = forUser(userId);
         if (id == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "尚未初始化 AI 员工身份（hub_identity 表为空）");
         }
@@ -103,7 +258,15 @@ public class IdentityService {
      * 报错要等到真正对话时才出现，排查链路太长。
      */
     public HubIdentity switchModel(String modelId) {
-        HubIdentity id = requireCurrent();
+        return switchModel(requireCurrent(), modelId);
+    }
+
+    /** 切换某个用户的 AI 总管所用模型。 */
+    public HubIdentity switchModelFor(Long userId, String modelId) {
+        return switchModel(requireForUser(userId), modelId);
+    }
+
+    private HubIdentity switchModel(HubIdentity id, String modelId) {
         if (modelId == null || modelId.isBlank()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "模型不能为空");
         }
@@ -123,9 +286,17 @@ public class IdentityService {
 
     /** 可选的模型清单 + 当前选中的模型。 */
     public Map<String, Object> modelOptions() {
+        return modelOptionsFor(current());
+    }
+
+    /** 可选的模型清单 + 某个用户当前选中的模型。 */
+    public Map<String, Object> modelOptionsFor(Long userId) {
+        return modelOptionsFor(forUser(userId));
+    }
+
+    private Map<String, Object> modelOptionsFor(HubIdentity id) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("items", modelOptionMapper.selectEnabled());
-        HubIdentity id = current();
         m.put("current", id == null ? null : id.getLlmModel());
         m.put("provider", id == null ? null : id.getLlmProvider());
         return m;
@@ -143,7 +314,15 @@ public class IdentityService {
      * "供应商是 A、模型是只有 B 才有的名字"，下次对话直接报模型不存在。
      */
     public HubIdentity switchProvider(String providerKey) {
-        HubIdentity id = requireCurrent();
+        return switchProvider(requireCurrent(), providerKey);
+    }
+
+    /** 切换某个用户 AI 总管的供应商。 */
+    public HubIdentity switchProviderFor(Long userId, String providerKey) {
+        return switchProvider(requireForUser(userId), providerKey);
+    }
+
+    private HubIdentity switchProvider(HubIdentity id, String providerKey) {
         if (providerKey == null || providerKey.isBlank()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商不能为空");
         }
@@ -180,7 +359,15 @@ public class IdentityService {
 
     /** 全部启用的供应商，供设置页下拉。 */
     public List<Map<String, Object>> providerOptions() {
-        HubIdentity id = current();
+        return providerOptionsFor(current());
+    }
+
+    /** 同上，但按某个用户当前选中的供应商标记 {@code current}。 */
+    public List<Map<String, Object>> providerOptionsFor(Long userId) {
+        return providerOptionsFor(forUser(userId));
+    }
+
+    private List<Map<String, Object>> providerOptionsFor(HubIdentity id) {
         String currentProvider = id == null ? null : id.getLlmProvider();
         return providerMapper.selectEnabled().stream().map(p -> {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -250,12 +437,19 @@ public class IdentityService {
         }
     }
 
-    /** 删除一个供应商，连带删掉它下面的模型。当前正在用的不允许删。 */
+    /** 删除一个供应商，连带删掉它下面的模型。正在用的不允许删。 */
     public void deleteProvider(String providerKey) {
         HubIdentity id = requireCurrent();
         if (providerKey != null && providerKey.equals(id.getLlmProvider())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
                     "这是小明当前正在用的供应商，请先切到别的再删");
+        }
+        // 别人正在用的也不许删：删掉之后那个人的小明下次说话直接 404，
+        // 而报错出现在别人的对话里，操作者完全看不到后果。
+        int inUse = providerKey == null ? 0 : identityMapper.countByProvider(providerKey);
+        if (inUse > 0) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "还有 " + inUse + " 个 AI 总管在用供应商 " + providerKey + "，先让他们切走再删");
         }
         LlmProvider exist = providerKey == null ? null : providerMapper.selectByKey(providerKey);
         if (exist == null) {
@@ -289,6 +483,12 @@ public class IdentityService {
         if (modelId != null && modelId.equals(id.getLlmModel())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "这是当前正在用的模型，请先切到别的再删");
         }
+        // 同上：别人在用也不许删
+        int inUse = modelId == null ? 0 : identityMapper.countByModel(modelId);
+        if (inUse > 0) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "还有 " + inUse + " 个 AI 总管在用模型 " + modelId + "，先让他们切走再删");
+        }
         modelOptionMapper.deleteModel(provider, modelId);
         log.info("删除模型 {}/{}", provider, modelId);
     }
@@ -312,6 +512,27 @@ public class IdentityService {
     }
 
     /**
+     * 用指定的身份组装 system prompt。
+     *
+     * <p>为什么要把身份当参数传进来，而不是像以前那样在方法里 {@code current()}：
+     * 一人一个 AI 之后，"当前是谁的小明"这件事只有调用方知道（Web 请求知道登录用户，
+     * 微信链路知道会话绑定的用户）。在这里重新查一遍，第二个人一并发起来就会
+     * 拿到别人的小明 —— 而且因为全局兜底身份永远存在，这个错误不会报错，
+     * 只会表现为"我的小明性格怎么变了"。
+     */
+    public String buildSystemPrompt(HubIdentity id, String userKey, Long projectId, String agentKey) {
+        if (id == null) {
+            id = current();
+        }
+        return assemblePrompt(id, userKey, projectId, agentKey);
+    }
+
+    /** 用某个用户的身份组装 system prompt。 */
+    public String buildSystemPromptFor(Long userId, String userKey, Long projectId, String agentKey) {
+        return assemblePrompt(forUser(userId), userKey, projectId, agentKey);
+    }
+
+    /**
      * 组装 system prompt（带记忆召回）。
      *
      * <p>顺序有讲究：先在 system 里给身份和规则，再给"说话方式"。逆过来模型容易把
@@ -325,7 +546,10 @@ public class IdentityService {
      * @param agentKey  当前 Agent，用于取 Agent 层记忆
      */
     public String buildSystemPrompt(String userKey, Long projectId, String agentKey) {
-        HubIdentity id = current();
+        return assemblePrompt(current(), userKey, projectId, agentKey);
+    }
+
+    private String assemblePrompt(HubIdentity id, String userKey, Long projectId, String agentKey) {
         StringBuilder sb = new StringBuilder();
 
         String name = id == null ? "小明" : id.getName();
@@ -510,18 +734,61 @@ public class IdentityService {
     }
 
     /**
+     * 判断某个路径是否允许<b>这个用户</b>写入。
+     *
+     * <p>比 {@link #writablePath} 收得更紧一档：一人一个 AI 之后，
+     * 「在 identity 目录下」已经不够了 —— 甲能改乙的性格，等于没有一个
+     * 属于自己的 AI 总管。所以各自的文件只能各自改。
+     *
+     * <p>系统级兜底身份（{@code userId == null}）的文件只在
+     * {@link #writablePath} 这一层放行，不经过这个方法 —— 它没有归属人，
+     * 也就没有"谁有权改"的答案，不由普通用户改。
+     */
+    public boolean writablePathFor(Long userId, String pathText) {
+        if (userId == null || pathText == null || pathText.isBlank()) {
+            return false;
+        }
+        try {
+            Path target = Path.of(pathText).toAbsolutePath().normalize();
+            Path owned = userIdentityDir(userId).toAbsolutePath().normalize();
+            return target.startsWith(owned);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
      * 写回 Markdown 文件。
      *
      * <p>只允许写 identity 目录下的文件。这是个刻意收窄的边界：该接口能改的是
      * "人格"，不是任意路径 —— 否则一个后台表单就成了任意文件写入漏洞。
      */
     public void writeFile(String pathText, String content) {
+        writeFileChecked(pathText, content, null);
+    }
+
+    /**
+     * 写回某个用户的人格文件。
+     *
+     * <p>只允许写他自己那套文件。这条边界是本次改造加的：
+     * 泛用的 {@link #writeFile} 允许写 identity 根目录下任何文件，
+     * 一人一个 AI 之后那就成了"任何登录用户都能改别人的性格"。
+     */
+    public void writeFileFor(Long userId, String pathText, String content) {
+        writeFileChecked(pathText, content, userId);
+    }
+
+    private void writeFileChecked(String pathText, String content, Long ownerUserId) {
         if (pathText == null || pathText.isBlank()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "文件路径不能为空");
         }
         if (!writablePath(pathText)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
                     "只允许修改 " + identityRoot() + " 下的文件，拒绝写入：" + pathText);
+        }
+        if (ownerUserId != null && !writablePathFor(ownerUserId, pathText)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "只能修改自己的 AI 总管人格文件，拒绝写入：" + pathText);
         }
         Path p = Path.of(pathText).toAbsolutePath().normalize();
         try {

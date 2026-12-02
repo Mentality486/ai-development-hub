@@ -33,17 +33,28 @@ public class WorkspaceGuard {
 
     private static final Logger log = LoggerFactory.getLogger(WorkspaceGuard.class);
 
-    /** 受保护路径：这些地方一旦被执行前后对比出变化，就是越界。 */
-    private static final List<String> PROTECTED_DIRS = List.of(
-            "/etc",
-            "/home/wangchong/.ssh",
-            "/home/wangchong/.claude",
-            "/home/wangchong/.codex",
-            "/home/wangchong/.npm-global/bin"
-    );
+    /**
+     * 受保护路径：这些地方一旦被执行前后对比出变化，就是越界。
+     *
+     * <p>用 {@code user.home} 现算而不是写死用户名 —— 写死的后果有两层：
+     * 换台机器这条检测静默失效（不报错，只是永远不命中），
+     * 而且因为"看起来配好了"没人会去查。这类失效比崩溃难发现得多。
+     */
+    private static List<String> protectedDirs() {
+        String home = System.getProperty("user.home", "/root");
+        return List.of(
+                "/etc",
+                home + "/.ssh",
+                home + "/.claude",
+                home + "/.codex",
+                home + "/.npm-global/bin"
+        );
+    }
 
     /** 受保护的项目根目录前缀：除当前 cwd 之外的其它项目，改动即越界。 */
-    private static final String PROJECTS_ROOT = "/home/wangchong/projects";
+    private static String projectsRoot() {
+        return System.getProperty("user.home", "/root") + "/projects";
+    }
 
     /**
      * Hub 自己的源码目录，显式排除出越界检测。
@@ -52,7 +63,9 @@ public class WorkspaceGuard {
      * 若把它算进越界，每次我一编译，之后所有任务都会带着一条红色越界告警——
      * 告警一旦习惯性出现就等于没有告警。
      */
-    private static final String SELF_PROJECT = "/home/wangchong/projects/ai-development-hub";
+    private static String selfProject() {
+        return System.getProperty("user.home", "/root") + "/projects/ai-development-hub";
+    }
 
     /** 快照扫描上限，防止在大目录上把 Hub 拖死。 */
     private static final int MAX_FILES = 20000;
@@ -285,11 +298,11 @@ public class WorkspaceGuard {
      */
     private static Map<String, String> protectedSnapshot(String cwd) {
         Map<String, String> map = new LinkedHashMap<>();
-        for (String dir : PROTECTED_DIRS) {
+        for (String dir : protectedDirs()) {
             scanShallow(Path.of(dir), dir, map, 2);
         }
         // 同级其它项目：用 git 工作区状态当指纹，比 mtime 精准得多
-        Path projects = Path.of(PROJECTS_ROOT);
+        Path projects = Path.of(projectsRoot());
         if (Files.isDirectory(projects)) {
             try (DirectoryStream<Path> ds = Files.newDirectoryStream(projects)) {
                 for (Path p : ds) {
@@ -297,7 +310,7 @@ public class WorkspaceGuard {
                     if (path.equals(cwd) || cwd.startsWith(path + "/")) {
                         continue;
                     }
-                    if (path.equals(SELF_PROJECT)) {
+                    if (path.equals(selfProject())) {
                         continue;
                     }
                     map.putAll(repoFingerprint(path));

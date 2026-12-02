@@ -1,5 +1,6 @@
 package com.aihub.agent.acp;
 
+import com.aihub.common.HubPaths;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -75,7 +76,7 @@ public class AcpClient implements AutoCloseable {
             return;
         }
         ProcessBuilder pb = new ProcessBuilder("/bin/bash", "-lc", command);
-        pb.environment().put("PATH", "/home/wangchong/.npm-global/bin:" + System.getenv().getOrDefault("PATH", ""));
+        pb.environment().put("PATH", HubPaths.withNpmGlobalBin(System.getenv().getOrDefault("PATH", "")));
         pb.environment().putAll(extraEnv);
         pb.redirectErrorStream(false);
         process = pb.start();

@@ -187,19 +187,40 @@ public class CommandService {
     /**
      * 普通对话：带身份、记忆与历史上下文，流式返回。
      *
+     * <p>用<b>系统级兜底身份</b>（{@code user_id IS NULL} 的那个）。
+     * 内部调用一律走 {@link #chatFor} 并显式传 userId —— 这个方法只留给
+     * 还拿不到用户身份的调用方（比如单测、内部自检）。
+     *
      * @param userKey   用户标识（系统用户 id 或渠道标识），用于取用户层记忆
      * @param projectId 项目 id，用于取项目层记忆
      * @param agentKey  Agent，用于取 Agent 层记忆
      */
     public String chat(String sessionKey, String userKey, Long projectId, String agentKey,
                        String userText, java.util.function.Consumer<String> onDelta) {
-        HubIdentity id = identityService.current();
+        return chatFor(null, sessionKey, userKey, projectId, agentKey, userText, onDelta);
+    }
+
+    /**
+     * 流式对话，用指定用户自己的 AI 总管。
+     *
+     * <p>为什么要显式传 userId 而不是在方法里查"当前登录用户"：
+     * 微信那条链路没有 HTTP 请求上下文，{@code SecurityContextHolder} 是空的；
+     * 而它恰恰是最需要分清"这是谁的小明"的地方 —— 老王的微信说一句话，
+     * 不能用小明（默认身份）的口吻和规则去回。
+     *
+     * @param userId 系统用户 id；null 时退回系统级兜底身份
+     */
+    public String chatFor(Long userId, String sessionKey, String userKey, Long projectId,
+                          String agentKey, String userText,
+                          java.util.function.Consumer<String> onDelta) {
+        HubIdentity id = resolveIdentity(userId);
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
 
         List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
         List<LlmClient.Msg> messages = new ArrayList<>();
-        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt(userKey, projectId, agentKey)));
+        messages.add(LlmClient.Msg.system(
+                identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
         // 只取最近 HISTORY_LIMIT 条，且必须成对（user/assistant 交替），
         // 否则部分网关会因为"连续两条 user"报 400。
         int from = Math.max(0, history.size() - HISTORY_LIMIT);
@@ -216,6 +237,22 @@ public class CommandService {
         return reply;
     }
 
+    /**
+     * 取该用的身份。
+     *
+     * <p>要 userId 走 {@link IdentityService#forUser}（没有就懒建一个），
+     * 否则退回系统级兜底身份。不在这里抛异常：拿不到身份时模型用配置默认值
+     * 也能说话，比让整个对话 500 要好 —— 但要 warn，因为那说明库里没身份。
+     */
+    private HubIdentity resolveIdentity(Long userId) {
+        try {
+            return userId == null ? identityService.current() : identityService.forUser(userId);
+        } catch (RuntimeException e) {
+            log.warn("取用户 {} 的 AI 身份失败，退回兜底身份：{}", userId, e.getMessage());
+            return identityService.current();
+        }
+    }
+
     /** 非流式对话（不带记忆上下文）。 */
     public String chatOnce(String sessionKey, String userText) {
         return chatOnce(sessionKey, null, null, null, userText);
@@ -229,13 +266,24 @@ public class CommandService {
      */
     public String chatOnce(String sessionKey, String userKey, Long projectId, String agentKey,
                            String userText) {
-        HubIdentity id = identityService.current();
+        return chatOnceFor(null, sessionKey, userKey, projectId, agentKey, userText);
+    }
+
+    /**
+     * 非流式对话，用指定用户自己的 AI 总管。
+     *
+     * @param userId 系统用户 id；null 时退回系统级兜底身份
+     */
+    public String chatOnceFor(Long userId, String sessionKey, String userKey, Long projectId,
+                              String agentKey, String userText) {
+        HubIdentity id = resolveIdentity(userId);
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
 
         List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
         List<LlmClient.Msg> messages = new ArrayList<>();
-        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt(userKey, projectId, agentKey)));
+        messages.add(LlmClient.Msg.system(
+                identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
         int from = Math.max(0, history.size() - HISTORY_LIMIT);
         messages.addAll(history.subList(from, history.size()));
         messages.add(LlmClient.Msg.user(userText));
@@ -257,13 +305,20 @@ public class CommandService {
      */
     public String chatOnceWithImages(String sessionKey, String userKey, Long projectId,
                                      String agentKey, String userText, List<String> imageDataUrls) {
-        HubIdentity id = identityService.current();
+        return chatOnceWithImagesFor(null, sessionKey, userKey, projectId, agentKey, userText, imageDataUrls);
+    }
+
+    /** 同上，用指定用户自己的 AI 总管。 */
+    public String chatOnceWithImagesFor(Long userId, String sessionKey, String userKey, Long projectId,
+                                        String agentKey, String userText, List<String> imageDataUrls) {
+        HubIdentity id = resolveIdentity(userId);
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
 
         List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
         List<LlmClient.Msg> messages = new ArrayList<>();
-        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt(userKey, projectId, agentKey)));
+        messages.add(LlmClient.Msg.system(
+                identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
         int from = Math.max(0, history.size() - HISTORY_LIMIT);
         messages.addAll(history.subList(from, history.size()));
         boolean withImages = imageDataUrls != null && !imageDataUrls.isEmpty();
@@ -285,7 +340,18 @@ public class CommandService {
 
     /** 大模型连通性自检，给设置页的"测试连接"按钮用。 */
     public Map<String, Object> selfTest() {
-        HubIdentity id = identityService.current();
+        return selfTestFor(null);
+    }
+
+    /**
+     * 大模型连通性自检，用指定用户自己的 AI 总管。
+     *
+     * <p>必须按用户：用户在设置页点了"测试"，验的应该是<b>他自己那个模型</b>
+     * 通不通。用兜底身份的话，每个人都看到同一个结果，测通了也可能是别人的
+     * 模型通的 —— 那种"测着通、用起来不通"最难查。
+     */
+    public Map<String, Object> selfTestFor(Long userId) {
+        HubIdentity id = resolveIdentity(userId);
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
         Map<String, Object> m = new LinkedHashMap<>();

@@ -62,6 +62,8 @@ class WeChatInboundServiceTest {
     private final HubMessageMapper messageMapper = mock(HubMessageMapper.class);
     private final ChannelSessionMapper sessionMapper = mock(ChannelSessionMapper.class);
     private final ChannelTaskRouter taskRouter = mock(ChannelTaskRouter.class);
+    private final com.aihub.channel.mapper.ChannelUserMapper channelUserMapper =
+            mock(com.aihub.channel.mapper.ChannelUserMapper.class);
 
     private WeChatInboundService service;
 
@@ -82,7 +84,7 @@ class WeChatInboundServiceTest {
         server.start();
 
         service = new WeChatInboundService(identityService, sendService,
-                commandService, messageMapper, sessionMapper, taskRouter);
+                commandService, messageMapper, sessionMapper, taskRouter, channelUserMapper);
     }
 
     @AfterEach
@@ -120,7 +122,7 @@ class WeChatInboundServiceTest {
                 .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null));
         // 四参重载：带项目上下文的那条路。两参的旧重载内部委托到它，
         // 所以这里桩四参就够，且能顺带验证 userKey 确实传下去了。
-        when(commandService.chatOnce(any(), any(), any(), any(), any())).thenReturn("你好。");
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("你好。");
         when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
     }
 
@@ -211,7 +213,7 @@ class WeChatInboundServiceTest {
     @DisplayName("总指挥报错也要回复用户，不能静默失败")
     void repliesEvenWhenCommanderFails() {
         happyPath();
-        when(commandService.chatOnce(any(), any(), any(), any(), any()))
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("模型调用超时"));
 
         WeChatInboundService.Handled h = service.handleWithNative(1L, SENDER, BOT_ID,
@@ -294,7 +296,7 @@ class WeChatInboundServiceTest {
     @DisplayName("带图片时走看图分支，不是纯文本对话")
     void routesImagesToVision() {
         happyPath();
-        when(commandService.chatOnceWithImages(any(), any(), any(), any(), anyString(), any()))
+        when(commandService.chatOnceWithImagesFor(any(), any(), any(), any(), any(), anyString(), any()))
                 .thenReturn("图里是一个登录页。");
 
         var h = service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-10",
@@ -311,7 +313,7 @@ class WeChatInboundServiceTest {
     @DisplayName("只发了图、没打字的纯图片消息也要处理")
     void handlesImageOnlyMessage() {
         happyPath();
-        when(commandService.chatOnceWithImages(any(), any(), any(), any(), anyString(), any()))
+        when(commandService.chatOnceWithImagesFor(any(), any(), any(), any(), any(), anyString(), any()))
                 .thenReturn("这是一张架构图。");
 
         var h = service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-11",
@@ -325,7 +327,7 @@ class WeChatInboundServiceTest {
     @DisplayName("图片消息不派任务 —— Agent 通道只收文本")
     void imageMessageDoesNotDispatchTask() {
         happyPath();
-        when(commandService.chatOnceWithImages(any(), any(), any(), any(), anyString(), any()))
+        when(commandService.chatOnceWithImagesFor(any(), any(), any(), any(), any(), anyString(), any()))
                 .thenReturn("看到了。");
 
         service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-12",
@@ -348,12 +350,63 @@ class WeChatInboundServiceTest {
         when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
         when(taskRouter.route(any(), any()))
                 .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, 7L));
-        when(commandService.chatOnce(any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
 
         service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-13",
                 "那它的登录模块在哪", TOKEN, baseUrl(), BOT_ID);
 
-        // 三个都要验：会话键照旧、用户键带渠道前缀（记忆分层要用）、项目 id 透传
-        verify(commandService).chatOnce(any(), eq("wx:" + SENDER), eq(7L), any(), any());
+        // 三个都要验：会话键照旧、用户键带渠道前缀（记忆分层要用）、项目 id 透传。
+        // 第一个参数（系统账号 id）这里恰好是 null —— 这条用例的白名单成员没绑账号，
+        // 正好说明"没绑账号就退回兜底身份"这条路径没有被绑账号的改动破坏。
+        verify(commandService).chatOnceFor(any(), any(), eq("wx:" + SENDER), eq(7L), any(), any());
+    }
+
+    @Test
+    @DisplayName("绑了系统账号的微信，要用那个人的 AI 总管，不是系统兜底的那个")
+    void usesBoundUsersIdentity() {
+        // 会话上记着系统账号 42：这是建会话时从白名单拍下来的。
+        // 不把 42 传下去的话，所有用户共用同一个小明 ——
+        // 表现是"我在网页上改了性格，微信里它还是原来那套"。
+        var s = session();
+        s.setUserId(42L);
+        var resolved = mock(ChannelIdentityService.Resolved.class);
+        when(resolved.session()).thenReturn(s);
+        when(resolved.inferred()).thenReturn(false);
+        when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
+        when(taskRouter.route(any(), any()))
+                .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, null));
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
+
+        service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-14",
+                "你好", TOKEN, baseUrl(), BOT_ID);
+
+        verify(commandService).chatOnceFor(eq(42L), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("会话上没记账号时，回查白名单 —— 事后才绑的账号也要认")
+    void fallsBackToWhitelistLookupWhenSessionHasNoUser() {
+        // 会话是历史快照：管理员把一个已经在用的微信绑上系统账号之后，
+        // 那条老会话的 user_id 还是 null。只看快照的话，这个人以后每条消息
+        // 都继续用兜底的小明，而页面上看不出任何异常。
+        var s = session();
+        var member = new com.aihub.channel.entity.ChannelUser();
+        member.setUserId(42L);
+        when(channelUserMapper.selectByExternalId(1L, SENDER)).thenReturn(member);
+
+        var resolved = mock(ChannelIdentityService.Resolved.class);
+        when(resolved.session()).thenReturn(s);
+        when(resolved.inferred()).thenReturn(false);
+        when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
+        when(taskRouter.route(any(), any()))
+                .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, null));
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
+
+        service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-15",
+                "你好", TOKEN, baseUrl(), BOT_ID);
+
+        verify(commandService).chatOnceFor(eq(42L), any(), any(), any(), any(), any());
     }
 }

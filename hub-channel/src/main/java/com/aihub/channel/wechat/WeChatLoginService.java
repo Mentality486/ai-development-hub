@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 /**
  * 微信扫码登录。
@@ -59,6 +60,8 @@ public class WeChatLoginService {
         final String loginId;
         final String qrcode;
         final String qrImage;
+        /** 这次登录要落到哪条渠道。发起时就定下来，轮询确认时不再重查。 */
+        final Long channelId;
         final long createdAt = System.currentTimeMillis();
         /** wait / scaned / confirmed / expired / error */
         volatile String status = ILinkTypes.QRStatusResponse.STATUS_WAIT;
@@ -66,10 +69,11 @@ public class WeChatLoginService {
         volatile String botId;
         volatile String baseUrl;
 
-        LoginSession(String loginId, String qrcode, String qrImage) {
+        LoginSession(String loginId, String qrcode, String qrImage, Long channelId) {
             this.loginId = loginId;
             this.qrcode = qrcode;
             this.qrImage = qrImage;
+            this.channelId = channelId;
         }
 
         boolean expiredByTime() {
@@ -83,7 +87,22 @@ public class WeChatLoginService {
      * @return 含 loginId 与二维码内容；前端拿 loginId 轮询状态
      */
     public Map<String, Object> startLogin() {
+        return startLogin(null);
+    }
+
+    /**
+     * 发起一次登录，并指定登录到哪条渠道。
+     *
+     * <p><b>为什么要这个参数</b>：以前这里只认 {@code selectDefault()}，
+     * 于是第二个微信号扫码之后会被塞进同一条渠道，再把第一个号停用 ——
+     * 用户看到的现象是"我明明又连了一个号，原来那个号反而掉线了"。
+     * 一个微信号就该对应一条渠道，登录时必须说清是哪条。
+     *
+     * @param channelKey 渠道标识；null 表示默认渠道（保持旧行为）
+     */
+    public Map<String, Object> startLogin(String channelKey) {
         cleanupExpired();
+        HubChannel channel = channelOf(channelKey);
         ILinkClient client = ILinkClient.unauthenticated();
         ILinkTypes.QRCodeResponse qr;
         try {
@@ -103,9 +122,10 @@ public class WeChatLoginService {
         }
 
         String loginId = java.util.UUID.randomUUID().toString().replace("-", "");
-        var session = new LoginSession(loginId, qr.qrcode(), qr.qrcodeImgContent());
+        var session = new LoginSession(loginId, qr.qrcode(), qr.qrcodeImgContent(), channel.getId());
         sessions.put(loginId, session);
-        log.info("已发起微信登录，loginId={}", loginId);
+        log.info("已发起微信登录，loginId={}，渠道={}（{}）",
+                loginId, channel.getChannelKey(), channel.getId());
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("loginId", loginId);
@@ -117,6 +137,8 @@ public class WeChatLoginService {
         // 原文也带着：万一画图失败（内容过长等），前端还能降级显示，不至于完全没法用
         m.put("qrcodeContent", qr.qrcodeImgContent());
         m.put("status", session.status);
+        m.put("channelKey", channel.getChannelKey());
+        m.put("channelId", channel.getId());
         return m;
     }
 
@@ -179,10 +201,13 @@ public class WeChatLoginService {
             log.error("扫码已确认但缺少 bot_token，无法保存凭据");
             return;
         }
-        HubChannel channel = channelMapper.selectDefault();
+        HubChannel channel = s.channelId == null ? null : channelMapper.selectById(s.channelId);
+        if (channel == null) {
+            channel = channelMapper.selectDefault();
+        }
         if (channel == null) {
             s.status = "error";
-            s.error = "没有可用的默认渠道，请先在「微信连接」里检查渠道配置";
+            s.error = "没有可用的渠道，请先在「微信连接」里检查渠道配置";
             return;
         }
 
@@ -233,12 +258,23 @@ public class WeChatLoginService {
 
     /** 当前登录状态（不调微信，只看库里有没有可用凭据）。 */
     public Map<String, Object> currentCredential() {
-        HubChannel channel = channelMapper.selectDefault();
+        return currentCredential(null);
+    }
+
+    /**
+     * 某条渠道的登录状态。
+     *
+     * @param channelKey 渠道标识；null 表示默认渠道
+     */
+    public Map<String, Object> currentCredential(String channelKey) {
+        HubChannel channel = !StringUtils.hasText(channelKey)
+                ? channelMapper.selectDefault() : channelMapper.selectByKey(channelKey);
         Map<String, Object> m = new LinkedHashMap<>();
         if (channel == null) {
             m.put("loggedIn", false);
             return m;
         }
+        m.put("channelKey", channel.getChannelKey());
         ChannelCredential c = credentialMapper.selectByChannel(channel.getId());
         if (c == null) {
             m.put("loggedIn", false);
@@ -256,16 +292,45 @@ public class WeChatLoginService {
 
     /** 退出登录：停用凭据，轮询循环会跳过它。 */
     public void logout() {
-        HubChannel channel = channelMapper.selectDefault();
+        logout(null);
+    }
+
+    /**
+     * 退出某条渠道的登录。
+     *
+     * <p>必须按渠道：多号之后"退出登录"如果还是只动默认渠道，
+     * 用户在第二个号上点退出，掉线的却是第一个号。
+     */
+    public void logout(String channelKey) {
+        HubChannel channel = !StringUtils.hasText(channelKey)
+                ? channelMapper.selectDefault() : channelMapper.selectByKey(channelKey);
         if (channel == null) {
             return;
         }
         ChannelCredential c = credentialMapper.selectByChannel(channel.getId());
         if (c != null) {
             credentialMapper.markExpired(c.getId(), "用户主动退出登录");
-            log.warn("已退出微信登录：botId={}", c.getBotId());
+            log.warn("已退出微信登录：渠道={} botId={}", channel.getChannelKey(), c.getBotId());
         }
         channelMapper.updateStatus(channel.getId(), HubChannel.STATUS_DISCONNECTED, "已退出登录");
+    }
+
+    /** 按标识取渠道；不存在时明确报错，不要悄悄退回默认渠道。 */
+    private HubChannel channelOf(String channelKey) {
+        if (!StringUtils.hasText(channelKey)) {
+            HubChannel def = channelMapper.selectDefault();
+            if (def == null) {
+                throw new BusinessException(ErrorCode.CHANNEL_NOT_READY,
+                        "没有可用的默认渠道，请先在「微信连接」里检查渠道配置");
+            }
+            return def;
+        }
+        HubChannel c = channelMapper.selectByKey(channelKey);
+        if (c == null) {
+            // 静默退回默认渠道会让用户以为"扫了这个号"，其实扫到了另一个号上
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "渠道不存在：" + channelKey);
+        }
+        return c;
     }
 
     private void cleanupExpired() {

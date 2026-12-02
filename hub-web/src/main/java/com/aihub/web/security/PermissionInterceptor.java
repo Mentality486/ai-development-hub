@@ -37,6 +37,10 @@ public class PermissionInterceptor implements HandlerInterceptor {
         RULES.put("/api/tasks", new String[]{"task:view", "task:operate"});
         RULES.put("/api/projects", new String[]{"project:view", "project:manage"});
         RULES.put("/api/channels", new String[]{"channel:view", "channel:manage"});
+        // 真实路径是单数的 /api/channel（ChannelController / ChannelLoginController），
+        // 上面那条复数一直没有控制器在用。少了这一行，微信连接管理页面
+        // 对任何登录用户都敞开 —— 包括"退出登录""删白名单"这类危险动作。
+        RULES.put("/api/channel", new String[]{"channel:view", "channel:manage"});
         RULES.put("/api/approvals", new String[]{"approval:view", "approval:decide"});
         RULES.put("/api/memories", new String[]{"memory:view", "memory:manage"});
         RULES.put("/api/monitor", new String[]{"monitor:view", null});

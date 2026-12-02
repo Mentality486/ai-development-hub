@@ -1,0 +1,129 @@
+# 部署说明
+
+本目录放的是「怎么把它跑起来」的脚本。设计取舍、网络拓扑、备份策略这些在
+[`../docs/部署架构设计.md`](../docs/部署架构设计.md)，这里只讲操作。
+
+## 目录里有什么
+
+| 文件 | 用途 |
+| --- | --- |
+| `start.sh` | 启动后端（可选带前端 dev server） |
+| `stop.sh` | 停止。`backend` 只停后端；`--all` 连 MySQL/Redis 容器一起停 |
+| `status.sh` | 一眼看全：容器、后端、前端、原生 Agent 装没装 |
+| `install-service.sh` | 注册/卸载 systemd 用户服务（开机自启） |
+| `autopull.sh` | 定时拉代码并重启（配合 systemd timer） |
+| `docker-compose.yml` | MySQL 8.0 + Redis 7 |
+| `.env.example` | 环境变量模板，复制成 `.env` 后填 |
+
+## 首次部署
+
+```bash
+# 1. 依赖（一次性）
+sudo apt install -y openjdk-21-jdk maven nodejs npm git
+npm config set prefix ~/.npm-global
+echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+
+# 2. 三个代码 Agent
+npm i -g @anthropic-ai/claude-code @openai/codex opencode-ai
+
+# 3. 配置
+cp deploy/.env.example deploy/.env
+chmod 600 deploy/.env          # 里面有数据库密码
+vi deploy/.env                 # 至少填 MYSQL_ROOT_PASSWORD、JWT_SECRET
+
+# 4. 起数据库（需要 Windows 上的 Docker Desktop 在跑）
+cd deploy && docker compose --env-file .env up -d && cd ..
+
+# 5. 构建 + 启动
+mvn -DskipTests package
+bash deploy/start.sh
+
+# 6. 验证
+bash deploy/status.sh
+curl -s http://127.0.0.1:18080/api/health
+```
+
+`/api/health` 返回 `"database":"UP"` 才算起来了。返回 UP 但页面登不进去，
+说明表结构没建好 —— 看 `~/ai-hub/runtime/hub.log` 里 Flyway 有没有报错。
+
+## 开机自启
+
+WSL 默认不跑 systemd。先确认 `/etc/wsl.conf`：
+
+```ini
+[boot]
+systemd=true
+```
+
+改完在 **Windows** 里执行 `wsl --shutdown`，再进 WSL。然后：
+
+```bash
+bash deploy/install-service.sh
+systemctl --user start aihub-hub
+```
+
+脚本会顺手 `loginctl enable-linger`。**这一步不能省**：用户级服务默认在你
+关掉终端时被停掉，WSL 里关窗口是最常见的操作，不开 linger 等于没有自启。
+
+## 为什么服务用用户级而不是系统级
+
+- 装系统级要 sudo，而部署脚本不该要求 sudo；
+- Agent 执行依赖当前用户的 `HOME`、npm 全局目录、`deploy/.env` 的 600 权限；
+- 系统级会跑成 root，工作区里所有文件被改成 root 属主，之后人就改不动了。
+
+## Windows 重启后要做什么
+
+WSL 里的一切（MySQL、Redis、Hub）都依赖 Windows 侧的 Docker Desktop。
+Windows 重启后如果 Docker Desktop 没有自动启动，`docker info` 会失败，
+Hub 起来也连不上库，表现是 `/api/health` 返回 `"database":"DOWN"`。
+
+处置：
+
+1. 启动 Docker Desktop，等托盘图标变绿；
+2. `bash deploy/status.sh` 确认三个容器 `Up`；
+3. 容器没起来就 `cd deploy && docker compose --env-file .env up -d`；
+4. Hub 是 systemd 服务的话它自己会重试（`Restart=on-failure`，间隔 15 秒，
+   5 次后放弃）—— 放弃后手动 `systemctl --user start aihub-hub`。
+
+## 常见问题
+
+**`docker-credential-desktop.exe: exec format error`**
+`~/.docker/config.json` 里的 `credsStore` 指向 Windows 程序，WSL 执行不了。
+`start.sh` / `status.sh` / `stop.sh` 已经统一 `export DOCKER_CONFIG=$HOME/ai-hub/config/docker`
+绕开它。手动敲 docker 命令时也要带上这个变量。
+
+**`mvn package` 之后后端崩了（`NoClassDefFoundError: Lifecycle$SingleUse`）**
+覆盖了正在运行的 jar。恢复三步：
+
+```bash
+pkill -f "hub-server-0.1.0"
+rm -f ~/ai-hub/runtime/hub.pid
+setsid nohup bash deploy/start.sh backend > /tmp/boot.log 2>&1 < /dev/null &
+```
+
+**内存越用越少**
+早期版本 `AcpClient.close()` 只杀 `bash`，node 子进程被 init 领养后永久泄漏
+（实测积到 68 个、5.6 GB）。已修（`process.descendants()` 抓快照后逐个杀）。
+判断有没有历史残留：
+
+```bash
+ps -eo pid,ppid,cmd | grep "[c]odex-acp" | awk '$2 == 1 {print $1}'
+```
+
+`ppid == 1` 的才是孤儿，可以杀；`ppid` 是活着的 `hub-server` 的是正常工作进程。
+
+**改完 Java 代码没生效**
+`start.sh` 里的 jar 是构建产物，改源码必须 `mvn -DskipTests package` 再重启。
+
+## 端口
+
+| 端口 | 谁 |
+| --- | --- |
+| 18080 | Hub 后端 |
+| 15173 | 前端 dev server |
+| 13306 | MySQL（容器内 3306，宿主映射到 13306） |
+| 16379 | Redis（容器内 6379，宿主映射到 16379） |
+| 3425 | magpie 本地网关（**跑在 Windows 侧**，WSL 靠 localhost 转发访问） |
+
+MySQL / Redis 映射到非默认端口是因为 Windows 上常有现成的 MySQL 和
+redis-server 占着 3306/6379。

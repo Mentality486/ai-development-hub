@@ -6,6 +6,7 @@ import com.aihub.system.entity.HubIdentity;
 import com.aihub.system.identity.IdentityService;
 import com.aihub.system.llm.CommandService;
 import com.aihub.system.llm.LlmClient;
+import com.aihub.web.security.WhoAmI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -73,10 +74,16 @@ public class ChatController {
 
     // ===================== Web 后台：小明的对话界面 =====================
 
-    /** 当前身份信息 + 可切换的模型清单。 */
+    /**
+     * 当前登录用户自己的 AI 身份信息 + 可切换的模型清单。
+     *
+     * <p>从 V19 起这里是<b>按登录人</b>取的：每个人看到的是自己的小明。
+     * 第一次打开时自动建一个（模板沿用系统兜底身份的人格文件内容），
+     * 用户立刻就能改职责、性格、规则。
+     */
     @GetMapping("/api/identity")
     public R<Map<String, Object>> identity() {
-        HubIdentity id = identityService.current();
+        HubIdentity id = identityService.forUser(WhoAmI.userId());
         Map<String, Object> m = new LinkedHashMap<>();
         if (id == null) {
             m.put("initialized", false);
@@ -93,13 +100,17 @@ public class ChatController {
         m.put("llmProvider", id.getLlmProvider());
         m.put("llmModel", id.getLlmModel());
         m.put("status", id.getStatus());
+        // 是不是"自己的"：false 表示当前没登录、看到的是系统兜底身份，
+        // 前端据此隐藏编辑按钮 —— 否则改了也存不进去（会被 writablePathFor 拒掉），
+        // 只在保存时才报错对用户太不友好。
+        m.put("owned", id.getUserId() != null);
         // 人格文件的路径与内容一起给，前端既能显示"从哪个文件加载"也能直接编辑
         Map<String, Object> files = new LinkedHashMap<>();
         putFile(files, "profile", id.getProfilePath());
         putFile(files, "personality", id.getPersonalityPath());
         putFile(files, "rules", id.getRulesPath());
         m.put("files", files);
-        m.put("systemPrompt", identityService.buildSystemPrompt());
+        m.put("systemPrompt", identityService.buildSystemPrompt(id, WhoAmI.username(), null, null));
         return R.ok(m);
     }
 
@@ -115,7 +126,7 @@ public class ChatController {
     /** 切换小明用的大模型。 */
     @PostMapping("/api/identity/model")
     public R<Map<String, Object>> switchModel(@RequestBody Map<String, String> body) {
-        HubIdentity id = identityService.switchModel(body.get("model"));
+        HubIdentity id = identityService.switchModelFor(WhoAmI.userId(), body.get("model"));
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("llmProvider", id.getLlmProvider());
         m.put("llmModel", id.getLlmModel());
@@ -125,7 +136,7 @@ public class ChatController {
     /** 可选模型清单。 */
     @GetMapping("/api/identity/models")
     public R<Map<String, Object>> models() {
-        return R.ok(identityService.modelOptions());
+        return R.ok(identityService.modelOptionsFor(WhoAmI.userId()));
     }
 
     // ===================== 大模型供应商切换 =====================
@@ -138,9 +149,9 @@ public class ChatController {
      */
     @GetMapping("/api/identity/providers")
     public R<Map<String, Object>> providers() {
-        HubIdentity id = identityService.current();
+        HubIdentity id = identityService.forUser(WhoAmI.userId());
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("items", identityService.providerOptions());
+        m.put("items", identityService.providerOptionsFor(WhoAmI.userId()));
         m.put("current", id == null ? null : id.getLlmProvider());
         return R.ok(m);
     }
@@ -153,7 +164,7 @@ public class ChatController {
      */
     @PostMapping("/api/identity/provider")
     public R<Map<String, Object>> switchProvider(@RequestBody Map<String, String> body) {
-        HubIdentity id = identityService.switchProvider(body.get("provider"));
+        HubIdentity id = identityService.switchProviderFor(WhoAmI.userId(), body.get("provider"));
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("llmProvider", id.getLlmProvider());
         m.put("llmModel", id.getLlmModel());
@@ -192,13 +203,18 @@ public class ChatController {
      */
     @PostMapping("/api/identity/self-test")
     public R<Map<String, Object>> selfTest() {
-        return R.ok(commandService.selfTest());
+        return R.ok(commandService.selfTestFor(WhoAmI.userId()));
     }
 
-    /** 保存人格文件（只允许 identity 目录下的路径）。 */
+    /**
+     * 保存人格文件。
+     *
+     * <p>一人一个 AI 之后这里收得更紧：以前只校验"在 identity 目录下"，
+     * 那等于任何登录用户都能改别人的性格。现在只允许写<b>自己那套</b>文件。
+     */
     @PutMapping("/api/identity/file")
     public R<Void> saveFile(@RequestBody Map<String, String> body) {
-        identityService.writeFile(body.get("path"), body.get("content"));
+        identityService.writeFileFor(WhoAmI.userId(), body.get("path"), body.get("content"));
         return R.ok(null, "已保存");
     }
 
@@ -218,13 +234,19 @@ public class ChatController {
     public SseEmitter chatStream(@RequestBody Map<String, String> body) {
         String text = body.getOrDefault("text", "");
         String sessionKey = body.getOrDefault("sessionKey", "default");
+        // 会话键带用户前缀：两个人在同一浏览器里先后登录时，前端传的 sessionKey
+        // 可能还是默认值 "default"，那份历史会被第二个人接着用 —— 而历史里
+        // 可能正写着上一个人交代的事。前缀让会话天然按人分开。
+        final Long userId = WhoAmI.userId();
+        final String scopedKey = userId == null ? sessionKey : "web:" + userId + ":" + sessionKey;
+        final String userKey = WhoAmI.username();
 
         // 0L 表示不超时。对话可能因为长上下文慢一点，但不能让连接提前断。
         SseEmitter emitter = new SseEmitter(0L);
         streamExecutor.submit(() -> {
             try {
-                emitter.send(SseEmitter.event().name("START").data(Map.of("sessionKey", sessionKey)));
-                commandService.chat(sessionKey, text, delta ->
+                emitter.send(SseEmitter.event().name("START").data(Map.of("sessionKey", scopedKey)));
+                commandService.chatFor(userId, scopedKey, userKey, null, null, text, delta ->
                         sendQuietly(emitter, "DELTA", Map.of("text", delta)));
                 emitter.send(SseEmitter.event().name("DONE").data(Map.of("ok", true)));
                 emitter.complete();
@@ -341,7 +363,7 @@ public class ChatController {
                     var handled = weChatInboundService.handle(wechatChannelKey(), null, null, userText);
                     reply = handled.reply();
                 } else {
-                    reply = commandService.chatOnce(sessionKey, userText);
+                    reply = commandService.chatOnceFor(WhoAmI.userId(), sessionKey, user, null, null, userText);
                 }
             } catch (RuntimeException e) {
                 log.warn("OpenAI 兼容接口调用失败：{}", e.getMessage());
@@ -363,10 +385,11 @@ public class ChatController {
 
         // 流式：必须返回 text/event-stream，且 chunk 格式严格符合 OpenAI 规范，
         // 否则 WeClaw 那边解析不出内容，表现是"消息发出去了但没回复"。
+        final Long streamUserId = WhoAmI.userId();
         SseEmitter emitter = new SseEmitter(0L);
         streamExecutor.submit(() -> {
             try {
-                commandService.chat(sessionKey, userText, delta -> {
+                commandService.chatFor(streamUserId, sessionKey, user, null, null, userText, delta -> {
                     Map<String, Object> chunk = new LinkedHashMap<>();
                     chunk.put("id", id);
                     chunk.put("object", "chat.completion.chunk");

@@ -73,4 +73,26 @@ public final class HubPaths {
     public static String tasksWorktreePath() {
         return worktrees().resolve("tasks").toString();
     }
+
+    /**
+     * npm 全局 bin 目录（claude / codex / opencode 装在这里）。
+     *
+     * <p>子进程必须显式带上它：{@code bash -lc} 读的是登录 shell 的 PATH，
+     * 而 npm 前缀目录未必在里面。不带的话 Agent 会命中 Windows 侧的 shim 或者是"命令不存在"。
+     *
+     * <p>用 {@code user.home} 现算而不是写死用户名 —— 写死的话在这台机器上一切正常，
+     * 换台机器就变成"Agent 全都不见了"，而且报错是 findable=false 而不是路径错，很难查。
+     */
+    public static String npmGlobalBin() {
+        return System.getProperty("user.home", "/root") + "/.npm-global/bin";
+    }
+
+    /** 在给定 PATH 前面挂上 npm 全局 bin 目录；已有则不重复加。 */
+    public static String withNpmGlobalBin(String path) {
+        String bin = npmGlobalBin();
+        if (path == null || path.isBlank()) {
+            return bin;
+        }
+        return path.startsWith(bin + ":") ? path : bin + ":" + path;
+    }
 }

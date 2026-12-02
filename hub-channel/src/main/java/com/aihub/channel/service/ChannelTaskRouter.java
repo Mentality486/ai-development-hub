@@ -219,7 +219,10 @@ public class ChannelTaskRouter {
                     null,
                     wt.path(),
                     project.getId(),
-                    null,
+                    // 发起人：会话上记着这条微信绑的系统账号。
+                    // 不传的话任务表里 user_id 永远为空，事后既查不出是谁派的活，
+                    // 也没法在任务列表里按人过滤。
+                    session == null ? null : session.getUserId(),
                     // requestId 用 worktree 名：同一条微信消息被重投时，
                     // WeChatInboundService 已经按 externalMsgId 去重过，
                     // 这里再兜一层，避免并发下建出两个任务。

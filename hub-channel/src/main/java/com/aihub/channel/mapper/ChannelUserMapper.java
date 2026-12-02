@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 
@@ -53,4 +54,28 @@ public interface ChannelUserMapper extends BaseMapper<ChannelUser> {
             + "WHERE u.channel_id = #{channelId} AND u.allowed = 1 "
             + "ORDER BY s.last_message_at DESC, s.id DESC LIMIT 1")
     ChannelUser selectMostRecentAllowed(@Param("channelId") Long channelId);
+
+    /**
+     * 把一条微信白名单记录绑到系统账号上（传 null 即解绑）。
+     *
+     * <p>显式 SQL 而不是 {@code updateById}：解绑要把 {@code user_id} 写回 NULL，
+     * 而 MyBatis-Plus 默认跳过 null 字段，UPDATE 语句里根本不会出现这一列，
+     * 于是"点了解绑但没生效"。
+     */
+    @Update("UPDATE hub_channel_user SET user_id = #{userId}, updated_at = NOW(3) WHERE id = #{id}")
+    int bindUser(@Param("id") Long id, @Param("userId") Long userId);
+
+    /** 某个系统账号绑定的那条微信。一个人的微信只有一条（唯一索引保证）。 */
+    @Select("SELECT * FROM hub_channel_user WHERE user_id = #{userId} ORDER BY id LIMIT 1")
+    ChannelUser selectByUserId(@Param("userId") Long userId);
+
+    /**
+     * 把某个系统账号从所有微信上解绑。
+     *
+     * <p>管理员删除用户时必须调它：{@code hub_channel_user.user_id} 没有外键
+     * （刻意不加，见 V19 注释），用户删了但这里还指着那个 id，就会留下一行
+     * 指向不存在账号的白名单记录，而且那条微信以后还会认着"某人"的 AI 总管。
+     */
+    @Update("UPDATE hub_channel_user SET user_id = NULL, updated_at = NOW(3) WHERE user_id = #{userId}")
+    int unbindUser(@Param("userId") Long userId);
 }

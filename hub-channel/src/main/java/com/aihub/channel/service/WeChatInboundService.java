@@ -52,19 +52,51 @@ public class WeChatInboundService {
     private final HubMessageMapper messageMapper;
     private final ChannelSessionMapper sessionMapper;
     private final ChannelTaskRouter taskRouter;
+    private final com.aihub.channel.mapper.ChannelUserMapper channelUserMapper;
 
     public WeChatInboundService(ChannelIdentityService identityService,
                                 ChannelSendService sendService,
                                 CommandService commandService,
                                 HubMessageMapper messageMapper,
                                 ChannelSessionMapper sessionMapper,
-                                ChannelTaskRouter taskRouter) {
+                                ChannelTaskRouter taskRouter,
+                                com.aihub.channel.mapper.ChannelUserMapper channelUserMapper) {
         this.identityService = identityService;
         this.sendService = sendService;
         this.commandService = commandService;
         this.messageMapper = messageMapper;
         this.sessionMapper = sessionMapper;
         this.taskRouter = taskRouter;
+        this.channelUserMapper = channelUserMapper;
+    }
+
+    /**
+     * 这条消息该走哪个系统账号的 AI 总管。
+     *
+     * <p>先看会话上记的 {@code user_id}（建会话时从白名单拍下来的快照），
+     * 为空再回查白名单 —— 会话是历史快照，用户可能是在会话建好之后才被
+     * 绑上账号的，只看快照就会一直用兜底的小明。
+     *
+     * <p>返回 {@code null} 表示这个微信没绑任何账号，调用方会退回系统兜底身份。
+     */
+    private Long identityUserId(ChannelSession session) {
+        if (session == null) {
+            return null;
+        }
+        if (session.getUserId() != null) {
+            return session.getUserId();
+        }
+        if (channelUserMapper == null || session.getChannelId() == null) {
+            return null;
+        }
+        try {
+            var member = channelUserMapper.selectByExternalId(
+                    session.getChannelId(), session.getExternalUserId());
+            return member == null ? null : member.getUserId();
+        } catch (RuntimeException e) {
+            log.debug("回查白名单失败（按未绑定处理）：{}", e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -102,13 +134,20 @@ public class WeChatInboundService {
             // 聊天也要带上项目上下文：用户刚问过"mgiot-pms 是干什么的"，
             // 下一句"那它的登录模块呢"，不带 projectId 小明就接不上，
             // 只能再去问一遍是哪个项目 —— 而这本来就是它该记住的事。
-            return commandService.chatOnce(session.getSessionKey(),
+            //
+            // 显式传 userId：微信这条链路没有 HTTP 请求上下文，
+            // SecurityContextHolder 是空的，不传就永远落到系统兜底身份上，
+            // 于是所有用户共用一个小明 —— 白名单里绑了系统账号也白绑。
+            // 走 identityUserId 而不是直接读 session.getUserId()：
+            // 会话是建会话那一刻的快照，管理员事后才把这条微信绑上账号时，
+            // 快照里还是 null，得回查白名单才认得出来。
+            return commandService.chatOnceFor(identityUserId(session), session.getSessionKey(),
                     channelUserKey(session), r.projectId(), null, text);
         }
         // 带图不派任务，但项目照样认：用户发了张报错截图又说"pms 里这个怎么修"，
         // 认出项目后记下来，下一条纯文字就能直接派活，不用再重复项目名。
         Long mentioned = taskRouter.mentionProject(session, text);
-        return commandService.chatOnceWithImages(session.getSessionKey(),
+        return commandService.chatOnceWithImagesFor(identityUserId(session), session.getSessionKey(),
                 channelUserKey(session),
                 mentioned != null ? mentioned : session.getProjectId(),
                 null, text, imageDataUrls);
