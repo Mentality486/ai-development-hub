@@ -69,6 +69,17 @@ bash deploy/start.sh storage   # 只启 MySQL/Redis
 
 日志：`/home/wangchong/ai-hub/runtime/{hub,frontend}.log`
 
+### 部署管理后台到 Cloudflare（可选）
+
+前端可以托管到 Cloudflare，后端仍留在 WSL 跑（**后端无法上 Cloudflare**，原因见
+[Cloudflare 部署说明](docs/Cloudflare部署说明.md)）：
+
+```bash
+npm install -g wrangler                 # 首次
+wrangler login                          # 绑自己的账号（推荐）
+bash deploy/cloudflare/deploy.sh        # 构建前端 + 建隧道 + 部署
+```
+
 ---
 
 ## 三、MySQL / Redis 账号密码
@@ -147,6 +158,7 @@ ai-development-hub/
 ├── frontend/                  # Vue 3 + TS + Vite + Element Plus
 ├── database/flyway/           # 数据库版本化脚本（V1，V2...）
 ├── deploy/                    # docker-compose、启动/停止/状态脚本
+│   └── cloudflare/            # 前端托管 + API 反代 Worker（见 Cloudflare 部署说明）
 └── docs/                      # 设计文档与验收报告
 ```
 
@@ -167,6 +179,7 @@ ai-development-hub/
 | [第二阶段验收报告](docs/第二阶段验收报告.md) | 阶段二实测结果与"能干活"判据 |
 | [第三阶段验收报告](docs/第三阶段验收报告.md) | 阶段三 ACP 执行链路与"Agent 说的不能信" |
 | [第四阶段验收报告](docs/第四阶段验收报告.md) | 阶段四任务调度、六个缺陷与重试功能修复 |
+| [Cloudflare 部署说明](docs/Cloudflare部署说明.md) | 前端托管到 CF、后端留在 WSL 的实测边界 |
 | [原型产品图](docs/prototype/index.html) | 15 个后台页面 + 微信端可视化原型 |
 
 ---

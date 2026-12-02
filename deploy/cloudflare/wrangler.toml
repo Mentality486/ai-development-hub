@@ -1,0 +1,29 @@
+# Cloudflare Workers 部署配置：只托管管理后台前端 + 反代 API 到 WSL 里的 Hub。
+#
+# 用法（在 deploy/cloudflare 目录下）：
+#   bash deploy.sh                # 自动读隧道地址并部署
+#   npx wrangler deploy --var HUB_ORIGIN:https://xxx.trycloudflare.com
+#
+# 注意：本目录的 ../dist 由 frontend 构建产物复制而来，deploy.sh 会自动准备。
+
+name = "ai-development-hub"
+compatibility_date = "2026-12-02"
+
+# Worker 脚本同时承担 API 反代
+main = "worker.js"
+
+# 前端静态资源（Vue 打包产物）
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+# SPA 路由回退：/tasks/TASK-10006 这类前端路由刷新时也能拿到 index.html
+not_found_handling = "single-page-application"
+# 只有 /api、/v1 才进 Worker，其余静态资源由平台直接返回（省 CPU，也更快）
+run_worker_first = ["/api/*", "/v1/*"]
+
+[observability]
+enabled = true
+
+# HUB_ORIGIN 不写在这里：
+# 隧道地址每次重启都会变（free quick tunnel），写死在配置里很快失效，
+# 也容易把内网地址误提交进 Git。部署时用 --var 传入，见 deploy.sh。
