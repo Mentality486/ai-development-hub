@@ -139,12 +139,34 @@ one_round() {
   fi
 
   echo "[$(date '+%F %T')] 更新完成"
+  REEXEC=1
 }
 
 case "${1:-}" in
   --install)   install_service ;;
   --uninstall) uninstall_service ;;
   --once)      one_round ;;
-  "")          while true; do one_round; sleep "$INTERVAL"; done ;;
+  "")
+    # 每轮都重新读一遍脚本。
+    #
+    # 这不是洁癖，是必需的：本脚本自己被 git pull 更新。
+    # bash 是按字节偏移增量读取脚本文件的 —— 文件被 git 覆盖后，
+    # 偏移量就指向了新文件里的任意位置，接下来会执行到完全不相干的代码，
+    # 或者直接读到半行命令。实际踩过：修好"改用 systemctl 重启"之后，
+    # git 拉下来的 autopull.sh 是旧的还在跑，于是它照样用 setsid 手动起，
+    # 和 systemd 抢同一个端口，最后把两边都搞死。
+    #
+    # exec 自己是最干净的解法：进程号不变（systemd 不用重收）、
+    # 但读到的一定是新文件。
+    while true; do
+      REEXEC=0
+      one_round
+      if [ "${REEXEC:-0}" = "1" ]; then
+        echo "[$(date '+%F %T')] 脚本自身已更新，重新加载"
+        exec bash "$0" "$@"
+      fi
+      sleep "$INTERVAL"
+    done
+    ;;
   *)           echo "用法: bash deploy/autopull.sh [--once|--install|--uninstall]"; exit 1 ;;
 esac

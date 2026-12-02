@@ -93,7 +93,17 @@ WorkingDirectory=$ROOT
 # （RELAY_*、DEEPSEEK_API_KEY 等）。与其在这里再维护一份变量清单，
 # 不如复用 start.sh —— 单一事实来源。
 ExecStart=/bin/bash -lc 'exec bash $ROOT/deploy/start.sh backend-fg'
-ExecStop=/bin/bash -lc 'bash $ROOT/deploy/stop.sh backend || true'
+# 刻意不写 ExecStop。
+#
+# 踩过的坑：一开始写了 ExecStop='bash deploy/stop.sh backend'，
+# 而 stop.sh 用的是 pkill -f 'hub-server-0.1.0-SNAPSHOT.jar' ——
+# 它按命令行匹配，会把**任何**同名进程都杀掉，包括不属于本服务的。
+# 实际发生过的连环事故：
+#   autopull 手动起了一个后端 → systemd 重启本服务 → backend-fg 检测到
+#   "已有后端在运行" 于是启动失败 → systemd 执行 ExecStop →
+#   stop.sh 把 autopull 那个也杀了 → 一个都不剩，服务彻底停摆。
+# systemd 自己就会用 SIGTERM 通知主进程，KillMode=control-group 还会
+# 把 Agent 子进程一起带走，根本不需要外部脚本插手。
 Restart=on-failure
 RestartSec=15s
 TimeoutStartSec=180
