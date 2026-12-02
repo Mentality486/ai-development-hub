@@ -74,10 +74,26 @@ public class TaskService {
         this.executionService = executionService;
     }
 
-    /** 创建任务的入参。 */
+    /**
+     * 创建任务的入参。
+     *
+     * <p>{@code conversationId} 是渠道会话 id（{@code hub_channel_session.id}），
+     * 只有"从微信发起"的任务才有值。它决定了任务结束后要不要回报给用户 ——
+     * 没有它，任务跑完就只是库里多了一条 SUCCESS，微信那头永远等不到消息。
+     * Web 端建的任务传 null，不会触发任何回报。
+     */
     public record CreateRequest(String title, String requirement, String taskType,
                                 String complexity, String preferredAgentKey,
-                                String cwd, Long projectId, Long userId, String requestId) {
+                                String cwd, Long projectId, Long userId, String requestId,
+                                Long conversationId) {
+
+        /** Web 端入口用：没有渠道会话。 */
+        public CreateRequest(String title, String requirement, String taskType,
+                             String complexity, String preferredAgentKey,
+                             String cwd, Long projectId, Long userId, String requestId) {
+            this(title, requirement, taskType, complexity, preferredAgentKey,
+                    cwd, projectId, userId, requestId, null);
+        }
     }
 
     /**
@@ -121,6 +137,10 @@ public class TaskService {
                 : TaskType.inferComplexity(req.requirement()));
         t.setProjectId(req.projectId());
         t.setUserId(req.userId());
+        // 记下发起它的渠道会话：任务结束时靠这个字段找到该回报给谁。
+        // 之前这个字段一直是 NULL（V5 建表时就留了，但没人写），
+        // 所以"任务跑完了要告诉用户"这件事在数据上根本无从做起。
+        t.setConversationId(req.conversationId());
         t.setStatus(TaskStatus.CREATED);
         t.setPriority(50);
         t.setTimeoutSeconds(1800);

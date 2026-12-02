@@ -12,6 +12,7 @@ import com.aihub.task.entity.TaskAgent;
 import com.aihub.task.entity.TaskLog;
 import com.aihub.task.entity.TaskStatus;
 import com.aihub.task.entity.TaskStep;
+import com.aihub.task.event.TaskOutcomeEvent;
 import com.aihub.task.mapper.HubTaskMapper;
 import com.aihub.task.mapper.TaskAgentMapper;
 import com.aihub.task.mapper.TaskStepMapper;
@@ -19,6 +20,7 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -59,6 +61,8 @@ public class TaskDispatcher {
     private final AgentRunMapper runMapper;
     private final AgentExecutionService executionService;
     private final TaskService taskService;
+    /** 任务到终态时广播，供渠道（微信）回报给发起人。 */
+    private final ApplicationEventPublisher events;
 
     @Value("${hub.task.enabled:true}")
     private boolean enabled;
@@ -81,7 +85,7 @@ public class TaskDispatcher {
     public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
                           TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
                           AgentRunMapper runMapper, AgentExecutionService executionService,
-                          TaskService taskService) {
+                          TaskService taskService, ApplicationEventPublisher events) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -89,6 +93,7 @@ public class TaskDispatcher {
         this.runMapper = runMapper;
         this.executionService = executionService;
         this.taskService = taskService;
+        this.events = events;
     }
 
     /**
@@ -274,6 +279,7 @@ public class TaskDispatcher {
             });
             taskService.log(task.getId(), TaskLog.TYPE_STATE, "任务成功：" + bo.summary());
             updateAgentStats(agent, true);
+            publishOutcome(task, TaskStatus.SUCCESS, task.getResultSummary(), null, agent);
 
         } catch (RuntimeException e) {
             log.error("任务 {} 执行异常", task.getTaskNo(), e);
@@ -481,10 +487,46 @@ public class TaskDispatcher {
                 if (fresh.getPrimaryAgentId() != null) {
                     AgentRegistry a = agentMapper.selectById(fresh.getPrimaryAgentId());
                     updateAgentStats(a, false);
+                    publishOutcome(fresh, TaskStatus.FAILED, null, reason, a);
+                } else {
+                    publishOutcome(fresh, TaskStatus.FAILED, null, reason, null);
                 }
             }
         } catch (RuntimeException e) {
             log.warn("标记任务失败时出错：{}", e.getMessage());
+        }
+    }
+
+    /**
+     * 广播任务终态。
+     *
+     * <p><b>为什么放在 finally 之前、每一条出口都单独调</b>：这里刻意不用 try/finally
+     * 包住整个 runTask —— 如果放到 finally 里，那么"任务被取消后提前 return"的路径
+     * 也会发一次事件，而取消本身由用户操作触发、不需要回报。宁可多写三处调用，
+     * 也要让"什么情况下会打扰用户"是可读的。
+     *
+     * <p>异常必须吞掉：回报用户失败不能反过来影响任务本身的收尾状态。
+     */
+    private void publishOutcome(HubTask task, String status, String summary, String error,
+                                AgentRegistry agent) {
+        try {
+            HubTask fresh = taskMapper.selectById(task.getId());
+            Long conversationId = fresh == null ? task.getConversationId() : fresh.getConversationId();
+            if (conversationId == null) {
+                // 不是从渠道发起的任务（Web 端），没有"回报给谁"这回事
+                return;
+            }
+            events.publishEvent(new TaskOutcomeEvent(
+                    task.getId(),
+                    fresh == null ? task.getTaskNo() : fresh.getTaskNo(),
+                    fresh == null ? task.getTitle() : fresh.getTitle(),
+                    status,
+                    summary,
+                    error,
+                    conversationId,
+                    agent == null ? null : agent.getDisplayName()));
+        } catch (RuntimeException e) {
+            log.warn("广播任务终态失败（不影响任务状态）：{}", e.getMessage());
         }
     }
 

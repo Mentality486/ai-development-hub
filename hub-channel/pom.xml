@@ -29,5 +29,17 @@
     <dependency><groupId>com.aihub</groupId><artifactId>hub-common</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-task</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-system</artifactId><version>${project.version}</version></dependency>
+    <!--
+      微信消息要能"变成任务"，就需要这两块：
+      hub-project 选项目、hub-runtime 开独立 worktree。
+      hub-agent 是为了在回执里写出 Agent 的名字（否则只能说"交给 Agent 执行"，
+      用户不知道是谁在干）。
+
+      依赖方向仍然是单向的：channel → task/project/runtime/agent。
+      反过来"任务结束了通知渠道"走的是 Spring 事件，不给 task 加 channel 依赖。
+    -->
+    <dependency><groupId>com.aihub</groupId><artifactId>hub-project</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.aihub</groupId><artifactId>hub-runtime</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.aihub</groupId><artifactId>hub-agent</artifactId><version>${project.version}</version></dependency>
   </dependencies>
 </project>

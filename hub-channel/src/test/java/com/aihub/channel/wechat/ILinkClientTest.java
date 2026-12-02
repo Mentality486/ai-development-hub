@@ -134,4 +134,44 @@ class ILinkClientTest {
         ILinkClient c3 = ILinkClient.unauthenticated();
         assertNotNull(c3);
     }
+
+    @Test
+    @DisplayName("请求体必须序列化成 snake_case —— 否则微信回 invalid arguments")
+    void serializesToSnakeCase() throws Exception {
+        // 这是一次真实事故的回归测试：读取响应时我们按 snake_case 取值
+        // （node.path("from_user_id")），所以解析一直是好的；但序列化默认
+        // 走 camelCase，微信认不出 from_user_id/to_user_id，直接返回
+        // {"ret":-2,"errmsg":"invalid arguments"}。症状是"回复生成了但发不出去"。
+        var item = new ILinkTypes.MessageItem(ILinkTypes.ITEM_TYPE_TEXT,
+                new ILinkTypes.TextItem("你好"), null, null, null, null);
+        var msg = new ILinkTypes.SendMsg("bot@im.bot", "user@im.wechat", "cid-1",
+                ILinkTypes.MSG_TYPE_BOT, ILinkTypes.MSG_STATE_FINISH,
+                java.util.List.of(item), "ctx");
+        var body = new ILinkTypes.SendMessageRequest(msg, ILinkTypes.BaseInfo.v1());
+
+        String json = ILinkClient.MAPPER.writeValueAsString(body);
+
+        assertTrue(json.contains("\"from_user_id\""), "必须是蛇形：" + json);
+        assertTrue(json.contains("\"to_user_id\""), "必须是蛇形：" + json);
+        assertTrue(json.contains("\"client_id\""), "必须是蛇形：" + json);
+        assertTrue(json.contains("\"message_type\""), "必须是蛇形：" + json);
+        assertTrue(json.contains("\"item_list\""), "必须是蛇形：" + json);
+        assertTrue(json.contains("\"text_item\""), "必须是蛇形：" + json);
+        assertTrue(json.contains("\"context_token\""), "必须是蛇形：" + json);
+
+        // 反向断言：任何驼峰键出现都说明命名策略又丢了
+        assertFalse(json.contains("\"fromUserId\""), "不能出现驼峰：" + json);
+        assertFalse(json.contains("\"toUserId\""), "不能出现驼峰：" + json);
+        assertFalse(json.contains("\"textItem\""), "不能出现驼峰：" + json);
+    }
+
+    @Test
+    @DisplayName("getupdates 请求体的游标字段也是 snake_case")
+    void getUpdatesBodyIsSnakeCase() throws Exception {
+        var body = new ILinkTypes.GetUpdatesRequest("cursor-1", ILinkTypes.BaseInfo.v1());
+        String json = ILinkClient.MAPPER.writeValueAsString(body);
+
+        assertTrue(json.contains("\"get_updates_buf\""), "必须是蛇形：" + json);
+        assertFalse(json.contains("\"getUpdatesBuf\""), "不能出现驼峰：" + json);
+    }
 }

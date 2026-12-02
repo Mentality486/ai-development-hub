@@ -50,17 +50,40 @@ public class WeChatInboundService {
     private final CommandService commandService;
     private final HubMessageMapper messageMapper;
     private final ChannelSessionMapper sessionMapper;
+    private final ChannelTaskRouter taskRouter;
 
     public WeChatInboundService(ChannelIdentityService identityService,
                                 ChannelSendService sendService,
                                 CommandService commandService,
                                 HubMessageMapper messageMapper,
-                                ChannelSessionMapper sessionMapper) {
+                                ChannelSessionMapper sessionMapper,
+                                ChannelTaskRouter taskRouter) {
         this.identityService = identityService;
         this.sendService = sendService;
         this.commandService = commandService;
         this.messageMapper = messageMapper;
         this.sessionMapper = sessionMapper;
+        this.taskRouter = taskRouter;
+    }
+
+    /**
+     * 判定该干什么，并给出这句话的回复。
+     *
+     * <p><b>这是原来最要命的缺口</b>：以前这里只有 {@code commandService.chatOnce}
+     * 一条路，于是"帮我改个 bug"和"你好"得到同一种对待 —— 都只是回一段话，
+     * 任务中心永远是空的。
+     *
+     * <p>现在先问 {@link ChannelTaskRouter}：要干活就建任务并把回执交回来，
+     * 要查状态就用真实数据答，两者都不沾才交给总指挥聊天。
+     * 聊天分支返回 {@code null}，由调用方去走 {@code chatOnce} ——
+     * 路由本身不持有对话历史，也不该替对话决定怎么说。
+     */
+    private String routeOrChat(ChannelSession session, String text) {
+        ChannelTaskRouter.Routed r = taskRouter.route(session, text);
+        if (r.kind() == ChannelTaskRouter.Kind.CHAT) {
+            return commandService.chatOnce(session.getSessionKey(), text);
+        }
+        return r.reply();
     }
 
     /** 处理结果。 */
@@ -100,7 +123,7 @@ public class WeChatInboundService {
         String reply;
         String error = null;
         try {
-            reply = commandService.chatOnce(session.getSessionKey(), text);
+            reply = routeOrChat(session, text);
         } catch (RuntimeException e) {
             error = e.getMessage();
             reply = fallbackReply(e);
@@ -155,18 +178,23 @@ public class WeChatInboundService {
             resolved = identityService.resolveById(channelId, fromUserId);
         } catch (BusinessException e) {
             log.warn("微信消息被拒（{}）：{}", fromUserId, e.getMessage());
-            // 被拒也要尽可能告知对方 —— 否则用户以为系统坏了会反复试
-            trySendNative(botToken, baseUrl, botId, toUserId, contextToken, e.getMessage());
+            // 被拒也要尽可能告知对方 —— 否则用户以为系统坏了会反复试。
+            // 收件人是 fromUserId（发消息的人），不是 toUserId（机器人自己）。
+            trySendNative(botToken, baseUrl, botId, fromUserId, contextToken, e.getMessage());
             return new Handled(false, false, e.getMessage(), null, false, e.getMessage());
         }
 
         ChannelSession session = resolved.session();
-        // context_token 与回复目标要落到会话上，供后续回推用
+        // context_token 要落到会话上，供后续回推用。
+        //
+        // 回复目标**只认发消息的人**（fromUserId），不认 toUserId ——
+        // toUserId 是机器人自己，回复发过去只会发给自己。这里曾经存的是
+        // toUserId，结果每条回复都发给了机器人自己，用户那边永远收不到。
         if (contextToken != null && !contextToken.isBlank()) {
             session.setContextToken(contextToken);
         }
-        if (toUserId != null && !toUserId.isBlank()) {
-            session.setReplyTo(toUserId);
+        if (fromUserId != null && !fromUserId.isBlank()) {
+            session.setReplyTo(fromUserId);
         }
         sessionMapper.updateById(session);
 
@@ -180,7 +208,7 @@ public class WeChatInboundService {
         String reply;
         String error = null;
         try {
-            reply = commandService.chatOnce(session.getSessionKey(), text);
+            reply = routeOrChat(session, text);
         } catch (RuntimeException e) {
             error = e.getMessage();
             reply = fallbackReply(e);
@@ -188,37 +216,51 @@ public class WeChatInboundService {
         }
         reply = ensureNotEmpty(reply);
 
-        // 自研通道能主动回推：发送目标优先用 toUserId（机器人自己），
-        // 真正的接收方是 fromUserId —— 微信的 sendmessage 语义是
-        // from=自己 to=对方。
-        String target = session.getReplyTo() != null && !session.getReplyTo().isBlank()
-                ? session.getReplyTo() : fromUserId;
-        boolean ok = trySendNative(botToken, baseUrl, botId, target, contextToken, reply);
+        // 自研通道能主动回推。接收方永远是「发这条消息的人」。
+        //
+        // 这里优先用本次消息的 fromUserId，而不是库里存的 replyTo：
+        // 库里可能还留着历史写入的错误值（曾经存成机器人自己），
+        // 只改写入端的话旧会话会一直踩这个坑。本次消息的发送者
+        // 才是唯一可靠的接收人。
+        // 微信 sendmessage 的语义是 from=自己（机器人的 botId）to=对方，
+        // botId 由 trySendNative 作为 from 填。
+        String target = fromUserId != null && !fromUserId.isBlank()
+                ? fromUserId : session.getReplyTo();
+        // 返回失败原因而不是 boolean：日志会轮转，用户事后只看到
+        // "发送失败，见服务端日志"却查不到原因，等于没记录。
+        String sendError = trySendNative(botToken, baseUrl, botId, target, contextToken, reply);
+        boolean ok = sendError == null;
 
         ChannelSendService.SendResult sr = ok
                 ? new ChannelSendService.SendResult(true, false, null, null)
-                : new ChannelSendService.SendResult(false, false, "发送失败，见服务端日志", null);
+                : new ChannelSendService.SendResult(false, false, sendError, null);
         sendService.recordOutbound(session.getId(), reply, sr);
         sessionMapper.bumpMessage(session.getId());
 
-        return new Handled(false, ok, reply, session.getSessionKey(), false, error);
+        return new Handled(false, ok, reply, session.getSessionKey(), false,
+                error != null ? error : sendError);
     }
 
     /**
      * 通过 iLink 协议发消息。
      *
-     * <p>注意 {@code fromUserId} 要传**机器人自己**的 ID（botId），
-     * {@code toUserId} 传对方。这是微信 sendmessage 的方向语义。
+     * <p>注意 {@code botId} 是**机器人自己**，作为协议的 from_user_id；
+     * {@code toUserId} 是对方（发消息给我们的人）。这是微信 sendmessage
+     * 的方向语义 —— 两个都填机器人自己的话，微信会直接回
+     * {@code {"ret":-2,"errmsg":"prepare failed"}}。
+     *
+     * <p>返回失败原因而不是 boolean：用户看到"发送失败，见服务端日志"时
+     * 日志可能已经轮转掉了，把原因写进 hub_message.send_error 才能事后查。
      */
-    private boolean trySendNative(String botToken, String baseUrl, String botId,
-                                  String toUserId, String contextToken, String text) {
+    private String trySendNative(String botToken, String baseUrl, String botId,
+                                 String toUserId, String contextToken, String text) {
         if (botToken == null || botToken.isBlank()) {
             log.warn("缺少 botToken，无法发送消息");
-            return false;
+            return "缺少 botToken（凭据可能已失效，请重新扫码）";
         }
         if (toUserId == null || toUserId.isBlank()) {
             log.warn("缺少接收方 toUserId，无法发送消息");
-            return false;
+            return "不知道回复给谁：这条消息没带发送者标识";
         }
         try {
             ILinkClient client = new ILinkClient(baseUrl, botToken);
@@ -228,25 +270,53 @@ public class WeChatInboundService {
                     resolveBotId(botId, botToken), toUserId, text, contextToken, clientId);
             if (!r.ok()) {
                 log.warn("微信 sendmessage 返回失败：ret={} errmsg={}", r.ret(), r.errmsg());
-                return false;
+                return "微信拒绝发送（ret=" + r.ret() + "：" + r.errmsg() + "）";
             }
-            return true;
+            return null;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
             log.warn("发送微信消息失败：{}", e.getMessage());
-            return false;
+            return "网络错误：" + e.getMessage();
+        } catch (RuntimeException e) {
+            log.warn("发送微信消息异常：{}", e.getMessage(), e);
+            return "发送异常：" + e.getMessage();
         }
     }
 
-    /** botId 为空时不能瞎猜，直接报错比发出去一条来源不明的消息好。 */
+    /** botId 为空时不能瞎猜：发出去的消息没有来源，对方那边会显示异常。 */
     private String resolveBotId(String botId, String botToken) {
         if (botId != null && !botId.isBlank()) {
             return botId;
         }
-        log.warn("缺少 botId，请重新扫码登录");
+        // botId 理论上登录时就该有。没有说明凭据不完整，硬发会得到
+        // prepare failed 这种看不出原因的错误，不如提前返回空串让调用方失败。
+        String fallback = parseBotIdFromToken(botToken);
+        if (fallback != null) {
+            log.warn("凭据里没有 botId，已从 token 推断：{}", fallback);
+            return fallback;
+        }
+        log.warn("缺少 botId 且无法从 token 推断，请重新扫码登录");
         return "";
+    }
+
+    /**
+     * 从 botToken 里兜底解析 botId。
+     *
+     * <p>登录返回的 token 形如 {@code <botId>:<随机串>}，前半段就是 botId。
+     * 只在数据库字段缺失时用，不替代正常取值。
+     */
+    private String parseBotIdFromToken(String botToken) {
+        if (botToken == null) {
+            return null;
+        }
+        int i = botToken.indexOf(':');
+        if (i <= 0) {
+            return null;
+        }
+        String head = botToken.substring(0, i);
+        return head.contains("@") ? head : null;
     }
 
     private boolean isDuplicate(ChannelSession session, String externalMsgId) {

@@ -3,6 +3,7 @@ package com.aihub.channel.wechat;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -44,8 +45,23 @@ import org.slf4j.LoggerFactory;
 public class ILinkClient {
 
     private static final Logger log = LoggerFactory.getLogger(ILinkClient.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    /**
+     * 序列化必须用 snake_case。
+     *
+     * <p><b>这一行是事故根因</b>：读取响应时我们手工用
+     * {@code node.path("from_user_id")} 按蛇形取值，所以解析一直正常；
+     * 但请求体走 {@code writeValueAsString} 序列化 record，默认是
+     * camelCase，发出去变成 {@code {"fromUserId":...}}。微信那边认不出
+     * 这两个字段，直接回 {@code {"ret":-2,"errmsg":"invalid arguments"}}。
+     * 表现就是"消息收到了、回复也生成了，但用户永远收不到"。
+     *
+     * <p>实测对比：同样的 token 下 snake_case 返回
+     * {@code {"message_id":7533789490619251336}}，camelCase 返回
+     * {@code {"ret":-2,"errmsg":"invalid arguments"}}。
+     */
+    static final ObjectMapper MAPPER = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+            .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
 
     private final String baseUrl;
     private final String botToken;
