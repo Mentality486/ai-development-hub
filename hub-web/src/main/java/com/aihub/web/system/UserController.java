@@ -1,0 +1,246 @@
+package com.aihub.web.system;
+
+import com.aihub.common.BusinessException;
+import com.aihub.common.ErrorCode;
+import com.aihub.common.R;
+import com.aihub.security.JwtAuthenticationFilter.LoginUser;
+import com.aihub.system.audit.AuditService;
+import com.aihub.system.audit.entity.AuditLog;
+import com.aihub.system.entity.SysRole;
+import com.aihub.system.entity.SysUser;
+import com.aihub.system.mapper.SysRoleMapper;
+import com.aihub.system.user.UserService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import lombok.Data;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 用户、角色、权限管理。
+ *
+ * <p>操作人一律从登录态取，不接受前端自称 —— 否则审计日志谁都能写成别人。
+ */
+@RestController
+@RequestMapping("/api/users")
+public class UserController {
+
+    private final UserService userService;
+    private final SysRoleMapper roleMapper;
+    private final AuditService audit;
+
+    public UserController(UserService userService, SysRoleMapper roleMapper, AuditService audit) {
+        this.userService = userService;
+        this.roleMapper = roleMapper;
+        this.audit = audit;
+    }
+
+    // ---------------------------------------------------------------- 当前登录者
+
+    /**
+     * 我是谁、我有什么权限。
+     *
+     * <p>前端靠这个决定菜单显不显示。注意：这只是"别让人点到会失败的按钮"，
+     * 真正的拦截必须在后端做 —— 前端隐藏不等于安全。
+     */
+    @GetMapping("/me")
+    public R<Map<String, Object>> me() {
+        LoginUser me = requireLogin();
+        List<String> roleCodes = roleMapper.selectCodesByUserId(me.id());
+        List<String> perms = userService.permissionsOf(me.id());
+        Map<String, Object> body = new java.util.HashMap<>();
+        body.put("id", me.id());
+        body.put("username", me.username());
+        body.put("roleCodes", roleCodes);
+        body.put("permissions", perms);
+        body.put("admin", roleCodes.contains(SysRole.ADMIN));
+        // 前端据此弹「必须先改密码」的框。用 HashMap 而不是 Map.of：
+        // Map.of 不接受 null 值，而 mustChangePassword 在老数据里可能为 null。
+        body.put("mustChangePassword", userService.mustChangePassword(me.id()));
+        return R.ok(body);
+    }
+
+    // ---------------------------------------------------------------- 用户
+
+    @GetMapping
+    public R<List<Map<String, Object>>> list() {
+        return R.ok(userService.list());
+    }
+
+    @GetMapping("/{id}")
+    public R<Map<String, Object>> detail(@PathVariable Long id) {
+        return R.ok(userService.detail(id));
+    }
+
+    @PostMapping
+    public R<Map<String, Object>> create(@Valid @RequestBody CreateReq req) {
+        LoginUser me = requireLogin();
+        SysUser u = userService.create(req.getUsername(), req.getPassword(), req.getDisplayName(),
+                req.getPhone(), req.getRemark(), req.getRoleCodes());
+        audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_USER, u.getUsername(),
+                "新增用户 " + u.getUsername() + "（" + u.getDisplayName() + "），角色 " + req.getRoleCodes(),
+                "操作人 " + me.username());
+        return R.ok(Map.of("id", u.getId(), "username", u.getUsername()));
+    }
+
+    @PutMapping("/{id}")
+    public R<Map<String, Object>> update(@PathVariable Long id, @RequestBody UpdateReq req) {
+        LoginUser me = requireLogin();
+        SysUser u = userService.update(id, req.getDisplayName(), req.getPhone(),
+                req.getRemark(), req.getRoleCodes());
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_USER, u.getUsername(),
+                "修改用户 " + u.getUsername() + "；角色 " + req.getRoleCodes(),
+                "操作人 " + me.username());
+        return R.ok(Map.of("id", u.getId(), "username", u.getUsername()));
+    }
+
+    @PostMapping("/{id}/status")
+    public R<Map<String, Object>> setStatus(@PathVariable Long id, @RequestBody StatusReq req) {
+        LoginUser me = requireLogin();
+        SysUser u = userService.setStatus(id, Boolean.TRUE.equals(req.getActive()), me.id());
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_USER, u.getUsername(),
+                (req.getActive() ? "启用用户 " : "停用用户 ") + u.getUsername(),
+                "操作人 " + me.username());
+        return R.ok(Map.of("id", u.getId(), "status", u.getStatus()));
+    }
+
+    @PostMapping("/{id}/reset-password")
+    public R<Map<String, Object>> resetPassword(@PathVariable Long id) {
+        LoginUser me = requireLogin();
+        String temp = userService.resetPassword(id);
+        Map<String, Object> view = userService.detail(id);
+        Object name = view.get("username");
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_USER, String.valueOf(name),
+                "重置密码：" + name, "操作人 " + me.username());
+        // 临时密码只在这里返回一次，不写进审计日志
+        return R.ok(Map.of("username", name, "tempPassword", temp));
+    }
+
+    @DeleteMapping("/{id}")
+    public R<Void> delete(@PathVariable Long id) {
+        LoginUser me = requireLogin();
+        Map<String, Object> view = userService.detail(id);
+        Object name = view.get("username");
+        userService.delete(id, me.id());
+        audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_USER, String.valueOf(name),
+                "删除用户 " + name, "操作人 " + me.username());
+        return R.ok();
+    }
+
+    // ---------------------------------------------------------------- 自己改密码
+
+    @PostMapping("/change-password")
+    public R<Void> changePassword(@Valid @RequestBody ChangePwdReq req) {
+        LoginUser me = requireLogin();
+        userService.changePassword(me.id(), req.getOldPassword(), req.getNewPassword());
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_USER, me.username(),
+                "修改自己的密码", null);
+        return R.ok();
+    }
+
+    // ---------------------------------------------------------------- 角色与权限
+
+    @GetMapping("/roles")
+    public R<List<Map<String, Object>>> roles() {
+        return R.ok(userService.roles());
+    }
+
+    @PostMapping("/roles")
+    public R<Map<String, Object>> createRole(@Valid @RequestBody RoleReq req) {
+        LoginUser me = requireLogin();
+        SysRole r = userService.createRole(req.getCode(), req.getName(),
+                req.getDescription(), req.getPermissions());
+        audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_USER, r.getCode(),
+                "新增角色 " + r.getName() + "（" + r.getCode() + "）",
+                "操作人 " + me.username());
+        return R.ok(Map.of("id", r.getId(), "code", r.getCode()));
+    }
+
+    @PutMapping("/roles/{id}")
+    public R<Map<String, Object>> updateRole(@PathVariable Long id, @RequestBody RoleReq req) {
+        LoginUser me = requireLogin();
+        SysRole r = userService.updateRole(id, req.getName(), req.getDescription(), req.getPermissions());
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_USER, r.getCode(),
+                "修改角色 " + r.getName() + " 的权限，共 " +
+                        (req.getPermissions() == null ? "未变更" : req.getPermissions().size() + " 项"),
+                "操作人 " + me.username());
+        return R.ok(Map.of("id", r.getId(), "code", r.getCode()));
+    }
+
+    @DeleteMapping("/roles/{id}")
+    public R<Void> deleteRole(@PathVariable Long id) {
+        LoginUser me = requireLogin();
+        userService.deleteRole(id);
+        audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_USER, String.valueOf(id),
+                "删除角色 id=" + id, "操作人 " + me.username());
+        return R.ok();
+    }
+
+    @GetMapping("/permissions")
+    public R<List<Map<String, Object>>> permissions() {
+        return R.ok(userService.permissions());
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    private LoginUser requireLogin() {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !(auth.getPrincipal() instanceof LoginUser me)) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        return me;
+    }
+
+    @Data
+    public static class CreateReq {
+        @NotBlank(message = "登录名不能为空")
+        private String username;
+        @NotBlank(message = "密码不能为空")
+        private String password;
+        private String displayName;
+        private String phone;
+        private String remark;
+        @NotEmpty(message = "至少要选一个角色")
+        private List<String> roleCodes;
+    }
+
+    @Data
+    public static class UpdateReq {
+        private String displayName;
+        private String phone;
+        private String remark;
+        private List<String> roleCodes;
+    }
+
+    @Data
+    public static class StatusReq {
+        private Boolean active;
+    }
+
+    @Data
+    public static class ChangePwdReq {
+        @NotBlank(message = "原密码不能为空")
+        private String oldPassword;
+        @NotBlank(message = "新密码不能为空")
+        private String newPassword;
+    }
+
+    @Data
+    public static class RoleReq {
+        private String code;
+        private String name;
+        private String description;
+        private List<String> permissions;
+    }
+}

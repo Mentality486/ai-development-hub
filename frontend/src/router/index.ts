@@ -23,17 +23,21 @@ const routes: RouteRecordRaw[] = [
       { path: 'memories', name: 'memories', component: () => import('@/views/memory/MemoryList.vue'), meta: { title: '记忆管理' } },
       { path: 'monitor', name: 'monitor', component: () => import('@/views/monitor/Monitor.vue'), meta: { title: '运行监控' } },
       { path: 'audit', name: 'audit', component: () => import('@/views/system/AuditLog.vue'), meta: { title: '操作日志' } },
-      { path: 'dispatch-rules', name: 'dispatch-rules', component: () => import('@/views/system/DispatchRule.vue'), meta: { title: '调度规则' } }
+      { path: 'dispatch-rules', name: 'dispatch-rules', component: () => import('@/views/system/DispatchRule.vue'), meta: { title: '调度规则' } },
+      { path: 'users', name: 'users', component: () => import('@/views/system/UserList.vue'), meta: { title: '用户与角色' } }
     ]
   }
 ]
 
 const router = createRouter({ history: createWebHistory(), routes })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore()
   if (to.path !== '/login' && !auth.token) return { path: '/login' }
   if (to.path === '/login' && auth.token) return { path: '/dashboard' }
+  // 有令牌但还没拿到权限清单时先拉一次。失败不影响跳转（后端仍会拦），
+  // 只是页面上的按钮会按"无权限"灰掉，这就够了。
+  if (auth.token && !auth.meLoaded) await auth.loadMe()
   return true
 })
 

@@ -20,7 +20,15 @@ public class SysUser {
     private String wechatId;
     private String phone;
     private String status;
+
+    /** 下次登录必须改密。管理员重置密码后置 1。 */
+    private Boolean mustChangePassword;
+
+    private String remark;
     private LocalDateTime lastLoginAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+
+    public static final String STATUS_ACTIVE = "ACTIVE";
+    public static final String STATUS_DISABLED = "DISABLED";
 }
