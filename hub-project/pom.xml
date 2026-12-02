@@ -8,6 +8,12 @@
   <name>hub-project</name>
   <dependencies>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter</artifactId></dependency>
+    <!-- Mapper 用到 @Select/@Update/@Param 这些注解，必须显式带 mybatis-plus：
+         父 pom 只做 dependencyManagement，不会自动把依赖加进来。 -->
+    <dependency><groupId>com.baomidou</groupId><artifactId>mybatis-plus-spring-boot3-starter</artifactId><version>3.5.18</version></dependency>
+    <!-- @Transactional 需要 spring-tx。starter 里没有它，因为 @Transactional 属于数据访问关注点，
+         Spring Boot 把它放在 jdbc/jpa starter 里，而本模块只用 MyBatis-Plus，故显式声明。 -->
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>
     <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><optional>true</optional></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-common</artifactId><version>${project.version}</version></dependency>

@@ -9,7 +9,7 @@
         <el-menu-item index="/agents/console"><el-icon><VideoPlay /></el-icon>执行台</el-menu-item>
         <el-menu-item index="/agents/capabilities"><el-icon><SetUp /></el-icon>能力配置</el-menu-item>
         <el-menu-item index="/tasks"><el-icon><Tickets /></el-icon>任务管理</el-menu-item>
-        <el-menu-item disabled><el-icon><Folder /></el-icon>项目管理</el-menu-item>
+        <el-menu-item index="/projects"><el-icon><Folder /></el-icon>项目管理</el-menu-item>
       </el-menu>
     </el-aside>
     <el-container>

@@ -1,0 +1,268 @@
+package com.aihub.project.service;
+
+import com.aihub.common.BusinessException;
+import com.aihub.common.ErrorCode;
+import com.aihub.project.entity.HubProject;
+import com.aihub.project.entity.ProjectConfig;
+import com.aihub.project.mapper.HubProjectMapper;
+import com.aihub.project.mapper.ProjectConfigMapper;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+/**
+ * 项目注册与配置。
+ *
+ * <p>三条真实约束，都体现在代码里：
+ * <ol>
+ *   <li><b>路径必须是 WSL 原生 Linux 路径</b> —— 见 {@link WslPath}；</li>
+ *   <li><b>同一路径只能注册一次</b> —— 否则两个项目抢同一个工作副本，改动互相污染；</li>
+ *   <li><b>注册时不做"路径必须存在"的强校验，但要如实报告</b> —— 用户可能先注册再 clone。
+ *       所以提供一个 {@code probe} 把"目录在不在、是不是 git 仓库、有没有 pom.xml"
+ *       如实查出来给人看，而不是在保存时一刀切拒绝。</li>
+ * </ol>
+ */
+@Service
+public class ProjectService {
+
+    private static final Logger log = LoggerFactory.getLogger(ProjectService.class);
+
+    private final HubProjectMapper projectMapper;
+    private final ProjectConfigMapper configMapper;
+
+    public ProjectService(HubProjectMapper projectMapper, ProjectConfigMapper configMapper) {
+        this.projectMapper = projectMapper;
+        this.configMapper = configMapper;
+    }
+
+    public List<HubProject> list() {
+        return projectMapper.selectAll();
+    }
+
+    public HubProject getById(Long id) {
+        HubProject p = projectMapper.selectById(id);
+        if (p == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "项目不存在: " + id);
+        }
+        return p;
+    }
+
+    public List<ProjectConfig> configs(Long projectId) {
+        return configMapper.selectByProject(projectId);
+    }
+
+    /**
+     * 新建或更新。
+     *
+     * @param req 表单内容；id 为空表示新建
+     */
+    @Transactional
+    public HubProject save(HubProject req) {
+        validate(req);
+
+        String path = WslPath.normalize(req.getLocalPath());
+        req.setLocalPath(path);
+
+        // 同路径不能注册两次
+        HubProject byPath = projectMapper.selectByPath(path);
+        if (byPath != null && !byPath.getId().equals(req.getId())) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "该路径已被项目【" + byPath.getName() + "】占用（编号 " + byPath.getProjectNo()
+                            + "）。同一个工作副本只能属于一个项目，否则两个项目的改动会互相污染");
+        }
+
+        HubProject byNo = projectMapper.selectByNo(req.getProjectNo());
+        if (byNo != null && !byNo.getId().equals(req.getId())) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "项目编号 " + req.getProjectNo() + " 已被占用。编号用于任务命名和 Worktree 目录名，必须唯一");
+        }
+
+        fillDefaults(req);
+
+        if (req.getId() == null) {
+            projectMapper.insert(req);
+            log.info("项目已注册: {} ({}) 路径={}", req.getName(), req.getProjectNo(), req.getLocalPath());
+        } else {
+            // updateById 会跳过 null 字段 —— 这里正好需要这个语义：
+            // 表单没传的字段保持原值，不会被误清空。
+            projectMapper.updateById(req);
+            log.info("项目已更新: {} ({})", req.getName(), req.getProjectNo());
+        }
+        return projectMapper.selectById(req.getId());
+    }
+
+    private void validate(HubProject req) {
+        if (req.getProjectNo() == null || req.getProjectNo().isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "项目编号不能为空");
+        }
+        if (!req.getProjectNo().matches("[A-Za-z0-9_-]{1,32}")) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "项目编号只能包含字母、数字、下划线和短横线（会用作目录名）");
+        }
+        if (req.getName() == null || req.getName().isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "项目名称不能为空");
+        }
+        if (req.getLocalPath() == null || req.getLocalPath().isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "项目本地路径不能为空");
+        }
+        // 路径校验抛的是 IllegalArgumentException，这里统一翻译成业务异常，
+        // 让前端拿到的错误码和其他校验失败一致
+        try {
+            WslPath.normalize(req.getLocalPath());
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID, e.getMessage());
+        }
+        if (req.getProjectType() != null && !WslPath.supportedTypes().contains(req.getProjectType())) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "不支持的项目类型：" + req.getProjectType() + "，可选 " + WslPath.supportedTypes());
+        }
+    }
+
+    private void fillDefaults(HubProject req) {
+        if (req.getStatus() == null || req.getStatus().isBlank()) {
+            req.setStatus(HubProject.STATUS_ACTIVE);
+        }
+        if (req.getProjectType() == null || req.getProjectType().isBlank()) {
+            req.setProjectType(HubProject.TYPE_JAVA_MAVEN);
+        }
+        if (req.getDefaultBranch() == null || req.getDefaultBranch().isBlank()) {
+            req.setDefaultBranch("main");
+        }
+        // 构建/测试命令留空时按类型补默认值。
+        // 不覆盖用户已填的 —— 需求模块八明确要求"项目有特殊 Profile 时优先遵守项目配置"。
+        if (req.getBuildCommand() == null || req.getBuildCommand().isBlank()) {
+            req.setBuildCommand(WslPath.defaultBuildCommand(req.getProjectType()));
+        }
+        if (req.getTestCommand() == null || req.getTestCommand().isBlank()) {
+            req.setTestCommand(WslPath.defaultTestCommand(req.getProjectType()));
+        }
+        if (req.getId() == null) {
+            req.setTaskTotal(0);
+            req.setTaskSuccess(0);
+        }
+    }
+
+    /**
+     * 探查项目目录的实际状态。
+     *
+     * <p>注册时不强制目录存在（可能先注册再 clone），但要能如实回答"它现在到底能不能干活"。
+     * 返回的每项都对应一个具体判断，前端直接展示，不需要再自己推。
+     */
+    public Map<String, Object> probe(Long id) {
+        HubProject p = getById(id);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("projectNo", p.getProjectNo());
+        m.put("localPath", p.getLocalPath());
+
+        Path path = Path.of(p.getLocalPath());
+        boolean exists = Files.isDirectory(path);
+        m.put("exists", exists);
+        if (!exists) {
+            m.put("gitRepo", false);
+            m.put("hasPom", false);
+            m.put("hasPackageJson", false);
+            m.put("message", "目录不存在。如果是还没 clone，先执行 git clone 到该路径再回来重新探查");
+            return m;
+        }
+
+        // .git 可能是目录（普通仓库）也可能是文件（worktree / submodule）
+        boolean gitRepo = Files.exists(path.resolve(".git"));
+        m.put("gitRepo", gitRepo);
+        m.put("hasPom", Files.exists(path.resolve("pom.xml")));
+        m.put("hasPackageJson", Files.exists(path.resolve("package.json")));
+        m.put("hasRulesFile", p.getRulesFile() != null && Files.exists(Path.of(p.getRulesFile())));
+
+        // 单体多模块项目根目录可能没有 pom.xml（实测明景 PMS 就是），
+        // 所以要顺手看看一级子目录，避免误报"不是 Maven 项目"
+        if (!(Boolean) m.get("hasPom")) {
+            List<String> subModules = new ArrayList<>();
+            try (var stream = Files.list(path)) {
+                stream.filter(Files::isDirectory)
+                        .filter(d -> Files.exists(d.resolve("pom.xml")))
+                        .forEach(d -> subModules.add(d.getFileName().toString()));
+            } catch (Exception e) {
+                log.debug("列目录失败: {}", e.getMessage());
+            }
+            m.put("subModulesWithPom", subModules);
+        }
+        m.put("message", "目录存在");
+        return m;
+    }
+
+    /**
+     * 删除项目。
+     *
+     * <p>只删注册记录与配置，<b>不动磁盘上的代码</b>。理由：删一行数据库记录是可恢复的，
+     * 删一个真实工作副本不是。要给用户留后悔的余地。
+     */
+    @Transactional
+    public void delete(Long id) {
+        HubProject p = getById(id);
+        configMapper.deleteByProject(id);
+        projectMapper.deleteById(id);
+        log.warn("项目已删除注册记录（磁盘目录保留）: {} ({}) 路径={}",
+                p.getName(), p.getProjectNo(), p.getLocalPath());
+    }
+
+    @Transactional
+    public void setConfig(Long projectId, String key, String value, String type, String description) {
+        getById(projectId);
+        ProjectConfig exist = configMapper.selectByKey(projectId, key);
+        if (exist == null) {
+            ProjectConfig c = new ProjectConfig();
+            c.setProjectId(projectId);
+            c.setConfigKey(key);
+            c.setConfigValue(value);
+            c.setValueType(type == null || type.isBlank() ? ProjectConfig.TYPE_STRING : type);
+            c.setDescription(description);
+            configMapper.insert(c);
+        } else {
+            exist.setConfigValue(value);
+            if (type != null && !type.isBlank()) {
+                exist.setValueType(type);
+            }
+            if (description != null) {
+                exist.setDescription(description);
+            }
+            // updateById 跳过 null：这里 configValue 允许被设成 null（表示"删除这一项"），
+            // 但调用方要表达"删除"应该走 deleteConfig
+            configMapper.updateById(exist);
+        }
+    }
+
+    @Transactional
+    public void deleteConfig(Long projectId, String key) {
+        ProjectConfig exist = configMapper.selectByKey(projectId, key);
+        if (exist != null) {
+            configMapper.deleteById(exist.getId());
+        }
+    }
+
+    /**
+     * 项目级执行策略的默认值。
+     *
+     * <p>对应需求"模块七 默认允许/禁止"那一节，这里给出可配置的开关，默认值就是需求里的默认值：
+     * 允许本地提交、不允许 push、不允许合并主分支。
+     */
+    public Map<String, Boolean> executionPolicy(Long projectId) {
+        Map<String, Boolean> policy = new LinkedHashMap<>();
+        policy.put("useWorktree", true);
+        policy.put("allowLocalCommit", true);
+        policy.put("allowPush", false);
+        policy.put("allowMergeMain", false);
+        policy.put("allowDeploy", false);
+
+        for (ProjectConfig c : configMapper.selectByProject(projectId)) {
+            if (policy.containsKey(c.getConfigKey())) {
+                policy.put(c.getConfigKey(), c.asBoolean());
+            }
+        }
+        return policy;
+    }
+}
