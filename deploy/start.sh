@@ -128,7 +128,7 @@ if [ "$TARGET" = "all" ]; then
   AI 研发中枢已启动
   管理后台   http://127.0.0.1:15173
   后端 API   http://127.0.0.1:18080
-  默认账号   admin / Admin@123456   ← 首次登录后请立即修改
+  默认账号   admin / admin123   ← 首次登录后请立即修改
   查看状态   bash deploy/status.sh
   停止服务   bash deploy/stop.sh
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

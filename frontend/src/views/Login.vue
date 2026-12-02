@@ -13,7 +13,6 @@
         <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
         <el-button type="primary" size="large" style="width:100%;margin-top:8px" :loading="loading" @click="submit">登录</el-button>
       </el-form>
-      <p class="hint">默认账号 admin / Admin@123456（首次登录后请修改）</p>
     </el-card>
   </div>
 </template>

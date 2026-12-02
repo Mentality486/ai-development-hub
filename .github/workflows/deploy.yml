@@ -1,0 +1,102 @@
+name: deploy
+
+# 每次推送到 main：编译后端 + 跑测试 + 构建前端 + 部署到 Cloudflare。
+#
+# 后端不会在这里部署——它必须跑在 WSL 本机（要起 Agent 子进程、跑 Maven）。
+# 后端由 WSL 上的 autopull 定时任务拉取更新后重启，见 deploy/autopull.sh。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: 后端 编译与测试
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # 先只编译，能最快暴露语法/依赖问题
+      - name: 编译
+        run: mvn -B -q -DskipTests clean compile
+
+      # 只跑单元测试。AcpClientIntegrationTest 需要真实拉起 OpenCode 子进程，
+      # 在 CI 里没有 Agent 运行环境，测试自身有 assumeTrue 会跳过，所以可以全跑。
+      - name: 测试
+        run: mvn -B test
+
+      - name: 打包
+        run: mvn -B -q -DskipTests package
+
+      - name: 上传可执行 jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: hub-server-jar
+          path: hub-server/target/hub-server-*.jar
+          retention-days: 7
+
+  frontend:
+    name: 前端 构建与部署
+    runs-on: ubuntu-24.04
+    needs: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装依赖
+        working-directory: frontend
+        run: npm ci
+
+      # vue-tsc 类型检查 + vite build，类型错误会让构建失败（故意的）
+      - name: 构建
+        working-directory: frontend
+        run: npm run build
+
+      # 截图用的临时页会把 token 写进 localStorage，绝不能发布出去
+      - name: 清理临时文件
+        run: |
+          rm -f frontend/dist/_shot.html
+          if [ -f frontend/dist/_shot.html ]; then
+            echo "::error::临时截图页仍在产物中，中止部署"
+            exit 1
+          fi
+
+      - name: 准备 Worker 静态资源目录
+        run: |
+          rm -rf deploy/cloudflare/dist
+          mkdir -p deploy/cloudflare/dist
+          cp -r frontend/dist/. deploy/cloudflare/dist/
+
+      - name: 部署到 Cloudflare Workers
+        id: deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: deploy/cloudflare
+          # HUB_ORIGIN 是 WSL 里 cloudflared 隧道的地址，会变，所以不写死在
+          # wrangler.toml，而是每次部署时由仓库 secret 注入。
+          # 隧道地址变了要更新这个 secret（Settings → Secrets → HUB_ORIGIN）。
+          command: deploy --var HUB_ORIGIN:${{ secrets.HUB_ORIGIN }}
+
+      - name: 部署结果
+        run: echo "已部署 → ${{ steps.deploy.outputs.deployment-url }}"
+        continue-on-error: true

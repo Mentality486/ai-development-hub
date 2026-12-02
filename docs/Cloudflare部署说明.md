@@ -178,7 +178,7 @@ code=403  <title>Just a moment...</title>
 | 隧道地址会变 | 免费 quick tunnel 每次重启换域名，变了要重跑 `deploy.sh`，否则线上 502 |
 | 机器必须开着 | WSL 关机、Windows 重启、Hub 停止 → 线上页面能打开但所有数据接口失败 |
 | 不是"云服务器" | Cloudflare 只承担静态托管与转发，**没有一行 Java 代码跑在 Cloudflare 上** |
-| 安全边界 | 后台登录页现在公网可达。上线前应改掉 `admin/Admin@123456`，并考虑加 Cloudflare Access |
+| 安全边界 | 后台登录页现在公网可达。默认密码已改为 `admin123`，**上线前必须改掉**，并考虑加 Cloudflare Access |
 
 ## 六、如果要真正的"云部署"
 
