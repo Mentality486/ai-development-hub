@@ -45,6 +45,8 @@ export interface ChannelOverview {
   displayName?: string
   channelType?: string
   gatewayUrl?: string
+  /** NATIVE = 自研 iLink 直连；WECLAW = 外部网关 */
+  transport?: string
   status?: string
   lastError?: string | null
   lastHeartbeatAt?: string | null

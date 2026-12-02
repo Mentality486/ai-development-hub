@@ -276,6 +276,10 @@ public class ChannelIdentityService {
         m.put("channelKey", c.getChannelKey());
         m.put("displayName", c.getDisplayName());
         m.put("channelType", c.getChannelType());
+        // 通道实现：NATIVE = 自研 iLink 直连；WECLAW = 外部网关。
+        // 页面上要据此决定"网关连接"那张卡是否有意义 —— 自研模式下
+        // gateway_url 根本不参与收发，显示"连不上 18011"会误导人。
+        m.put("transport", c.getChannelTransport());
         m.put("gatewayUrl", c.getGatewayUrl());
         m.put("status", c.getStatus());
         m.put("lastError", c.getLastError());

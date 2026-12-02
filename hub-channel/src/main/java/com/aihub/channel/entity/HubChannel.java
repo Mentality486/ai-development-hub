@@ -53,9 +53,29 @@ public class HubChannel {
 
     private Integer enabled;
 
+    /**
+     * 通道实现方式：{@code NATIVE}（自研 iLink 直连）或 {@code WECLAW}（外部网关）。
+     *
+     * <p>两者互斥：自研模式下 {@code gatewayUrl} 根本不参与收发，
+     * 页面上不该再显示"网关连不上"这种提示 —— 那会让人以为系统坏了。
+     */
+    private String transport;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
+    public static final String TRANSPORT_NATIVE = "NATIVE";
+    public static final String TRANSPORT_WECLAW = "WECLAW";
+
+    /** 兼容 Lombok 生成的 getter 命名（字段是 transport，但语义是"通道类型"）。 */
+    public String getChannelTransport() {
+        return transport == null || transport.isBlank() ? TRANSPORT_NATIVE : transport;
+    }
+
+    public boolean nativeTransport() {
+        return TRANSPORT_NATIVE.equals(getChannelTransport());
+    }
 
     public static final String STATUS_CONNECTED = "CONNECTED";
     public static final String STATUS_DISCONNECTED = "DISCONNECTED";

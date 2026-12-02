@@ -86,35 +86,56 @@
       </div>
     </div>
 
-    <el-alert type="warning" :closable="false" show-icon style="margin-bottom: 16px">
-      <template #title>关于「身份」：WeClaw 的 HTTP 模式不传发送者标识</template>
+    <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px">
+      <template #title>身份来源：现在能拿到真正的发送者标识了</template>
       <div class="alert-body">
-        核实过源码（<code>agent/http_agent.go</code> 的 <code>Chat()</code>）：它只发
-        <code>{"model", "messages"}</code>，本地的 conversationID 不会出现在请求体里。
-        所以微信进来的消息拿不到"是谁发的"。单账号自用时按默认白名单用户处理，
-        会话会被标记为 <b>INFERRED</b>（推断），而不是 <b>IDENTIFIED</b>（真拿到标识）。
+        自研通道直连微信 iLink 协议，<code>getupdates</code> 的响应里带
+        <code>from_user_id</code>，所以会话会标为 <b>IDENTIFIED</b>（真拿到标识），
+        不同的人不会串上下文。
         <br />
-        详细核实过程与三种备选方案见 <code>docs/WeClaw协议核实报告.md</code>。
+        只有在用旧的 WeClaw HTTP 网关模式时，才会退化成 <b>INFERRED</b>（按默认用户推断）——
+        那种模式下它只发 <code>{"model", "messages"}</code>，不传发送者。
+        核实过程见 <code>docs/WeClaw协议核实报告.md</code>，自研实现见
+        <code>docs/自研微信接入说明.md</code>。
       </div>
     </el-alert>
 
     <div class="grid">
       <div class="card">
         <div class="card-hd">
-          <span>网关连接</span>
-          <el-tag v-if="ov.gatewayReachable" type="success" size="small" effect="plain">可达</el-tag>
-          <el-tag v-else type="danger" size="small" effect="plain">不可达</el-tag>
+          <span>{{ isNative ? '通道状态' : '网关连接' }}</span>
+          <el-tag v-if="isNative" type="success" size="small" effect="plain">自研直连</el-tag>
+          <template v-else>
+            <el-tag v-if="ov.gatewayReachable" type="success" size="small" effect="plain">可达</el-tag>
+            <el-tag v-else type="danger" size="small" effect="plain">不可达</el-tag>
+          </template>
         </div>
         <div class="card-bd">
-          <div class="kv"><span>网关地址</span><code>{{ ov.gatewayUrl || '—' }}</code></div>
-          <div class="kv">
-            <span>连接详情</span>
-            <span :class="ov.gatewayReachable ? 'ok' : 'bad'">{{ ov.gatewayDetail || '—' }}</span>
-          </div>
-          <div class="kv"><span>最近心跳</span><span>{{ ov.lastHeartbeatAt || '—' }}</span></div>
-          <div v-if="ov.lastError" class="kv">
-            <span>最近错误</span><span class="bad">{{ ov.lastError }}</span>
-          </div>
+          <!-- 自研模式下不显示网关地址与连通性：那个 URL 根本不参与收发，
+               显示"连不上 18011"只会让人以为系统坏了。 -->
+          <template v-if="isNative">
+            <div class="kv"><span>通道类型</span><code>iLink 直连（内置）</code></div>
+            <div class="kv">
+              <span>协议</span><span class="ok">微信 ClawBot HTTP/JSON</span>
+            </div>
+            <div class="kv">
+              <span>身份识别</span><span class="ok">可拿到 from_user_id</span>
+            </div>
+            <div v-if="ov.lastError" class="kv">
+              <span>最近错误</span><span class="bad">{{ ov.lastError }}</span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="kv"><span>网关地址</span><code>{{ ov.gatewayUrl || '—' }}</code></div>
+            <div class="kv">
+              <span>连接详情</span>
+              <span :class="ov.gatewayReachable ? 'ok' : 'bad'">{{ ov.gatewayDetail || '—' }}</span>
+            </div>
+            <div class="kv"><span>最近心跳</span><span>{{ ov.lastHeartbeatAt || '—' }}</span></div>
+            <div v-if="ov.lastError" class="kv">
+              <span>最近错误</span><span class="bad">{{ ov.lastError }}</span>
+            </div>
+          </template>
           <div class="kv">
             <span>放行未知用户</span>
             <el-switch
@@ -160,8 +181,14 @@
             </el-table-column>
           </el-table>
           <div class="tip">
-            拿不到发送者标识时，系统取第一个「允许」的成员作为默认身份。
-            单账号自用时通常只有一条，那就是你自己。
+            <template v-if="isNative">
+              自研通道能拿到真实发送者标识，所以这里加的人才是真正的授权名单 ——
+              不在名单里的人发消息会被直接拒绝并收到提示。
+            </template>
+            <template v-else>
+              拿不到发送者标识时，系统取第一个「允许」的成员作为默认身份。
+              单账号自用时通常只有一条，那就是你自己。
+            </template>
           </div>
         </div>
       </div>
@@ -179,8 +206,16 @@
           empty-text="还没有会话。微信发一条消息就会创建"
           @row-click="onOpenSession"
         >
-          <el-table-column label="标题" min-width="140">
+          <el-table-column label="标题" min-width="120">
             <template #default="{ row }">{{ row.title || row.externalUserId }}</template>
+          </el-table-column>
+          <!-- 对方标识：加白名单时要照着填这个值，所以必须能直接看到、能复制 -->
+          <el-table-column label="对方标识" min-width="200">
+            <template #default="{ row }">
+              <code class="copyable" @click.stop="copyId(row.externalUserId)">
+                {{ row.externalUserId }}
+              </code>
+            </template>
           </el-table-column>
           <el-table-column label="身份来源" width="120">
             <template #default="{ row }">
@@ -240,8 +275,17 @@
         </el-form-item>
       </el-form>
       <div class="tip">
-        HTTP 模式下系统拿不到发送者标识，所以这个标识目前主要用于「默认身份」与将来网关升级后使用。
-        如果你只有一个微信号，填你自己的标识即可。
+        <template v-if="isNative">
+          自研通道会带上真实的发送者标识（from_user_id），所以这里填的必须是对方的微信标识，
+          否则它发来的消息会被当成"未授权"拒掉。
+          <br />
+          不知道自己的标识时，先扫码登录、给自己发一条消息，然后到「会话」里点进去看
+          「对方标识」那一栏 —— 那里就是。
+        </template>
+        <template v-else>
+          HTTP 模式下系统拿不到发送者标识，所以这个标识目前主要用于「默认身份」与将来网关升级后使用。
+          如果你只有一个微信号，填你自己的标识即可。
+        </template>
       </div>
       <template #footer>
         <el-button @click="userDlg = false">取消</el-button>
@@ -403,6 +447,14 @@ const statusLabel = computed(() => {
     { CONNECTED: '已连接', DISCONNECTED: '未连接', ERROR: '异常', DISABLED: '已停用' }[s || ''] ?? s ?? '未知'
   )
 })
+/**
+ * 是否走自研通道。
+ *
+ * 这个判断决定页面上要不要显示"网关连接"那张卡 —— 自研模式下 gateway_url
+ * 根本不参与收发，显示"连不上 18011"会让人以为系统坏了。
+ */
+const isNative = computed(() => (ov.value.transport ?? 'NATIVE') === 'NATIVE')
+
 const statusType = computed(() => {
   const s = ov.value.status
   if (s === 'CONNECTED') return 'success'
@@ -503,6 +555,22 @@ async function onDeleteUser(row: ChannelUser) {
     await load()
   } catch (e) {
     ElMessage.error((e as Error).message)
+  }
+}
+
+/**
+ * 复制对方标识。
+ *
+ * 加白名单时要照着填这个值 —— 手动抄一长串 wxid 很容易错一位，
+ * 而错一位的后果是对方的消息被当未授权拒掉，很难排查。
+ */
+async function copyId(id: string) {
+  try {
+    await navigator.clipboard.writeText(id)
+    ElMessage.success('已复制：' + id)
+  } catch {
+    // 非 https / 无剪贴板权限时会失败，退化成提示用户手动选
+    ElMessage.warning('复制失败，请手动选中复制：' + id)
   }
 }
 
@@ -671,5 +739,15 @@ onUnmounted(stopPoll)
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.copyable {
+  cursor: pointer;
+  font-size: 12px;
+  word-break: break-all;
+}
+.copyable:hover {
+  color: #409eff;
+  text-decoration: underline;
 }
 </style>
