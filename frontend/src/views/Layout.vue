@@ -14,6 +14,7 @@
         <el-menu-item index="/approvals"><el-icon><Stamp /></el-icon>审批中心</el-menu-item>
         <el-menu-item index="/memories"><el-icon><Collection /></el-icon>记忆管理</el-menu-item>
         <el-menu-item index="/monitor"><el-icon><TrendCharts /></el-icon>运行监控</el-menu-item>
+        <el-menu-item index="/dispatch-rules"><el-icon><SetUp /></el-icon>调度规则</el-menu-item>
         <el-menu-item index="/audit"><el-icon><Document /></el-icon>操作日志</el-menu-item>
       </el-menu>
     </el-aside>

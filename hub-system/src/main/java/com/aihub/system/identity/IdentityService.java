@@ -11,6 +11,7 @@ import com.aihub.system.mapper.LlmProviderMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.aihub.common.MemoryRecaller;
+import com.aihub.common.ProjectDigest;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
@@ -55,14 +56,25 @@ public class IdentityService {
      */
     private final ObjectProvider<MemoryRecaller> memoryRecaller;
 
+    /**
+     * 项目清单。
+     *
+     * <p>同样用 {@code ObjectProvider}：hub-project 是独立模块，只跑 hub-system 的
+     * 单元测试里没有这个 bean。硬注入会让 12 个已有测试全部起不来 ——
+     * 而这个依赖只是"让小明知道自己管哪些项目"，不该成为启动硬条件。
+     */
+    private final ObjectProvider<ProjectDigest> projectDigest;
+
     public IdentityService(HubIdentityMapper identityMapper,
                            LlmModelOptionMapper modelOptionMapper,
                            LlmProviderMapper providerMapper,
-                           ObjectProvider<MemoryRecaller> memoryRecaller) {
+                           ObjectProvider<MemoryRecaller> memoryRecaller,
+                           ObjectProvider<ProjectDigest> projectDigest) {
         this.identityMapper = identityMapper;
         this.modelOptionMapper = modelOptionMapper;
         this.providerMapper = providerMapper;
         this.memoryRecaller = memoryRecaller;
+        this.projectDigest = projectDigest;
     }
 
     /** 当前在用的身份。库还没初始化时返回 null，调用方要判空。 */
@@ -338,6 +350,23 @@ public class IdentityService {
             sb.append(memory);
         }
 
+        // 项目清单：放在 Agent 清单之前 —— 先知道"给谁干活"，再知道"谁能干"。
+        // 这一段曾经完全缺失，导致用户在微信里问"你知道 mgiot-pms 项目吗"，
+        // 小明如实回答"没有任何记录"，而项目其实就注册在库里的第一行。
+        String projects = projectDigestText();
+        if (!projects.isBlank()) {
+            sb.append("\n【你负责的项目】\n");
+            sb.append("这些是登记在册、你有权调度的项目。");
+            sb.append("用户提到某个项目时，用这里的名字与路径去对应，不要凭空猜测项目位置；");
+            sb.append("用户没提项目又需要你决定时，先问清楚是哪个，不要默认挑一个。\n");
+            sb.append(projects);
+        } else {
+            sb.append("\n【你负责的项目】\n");
+            sb.append("目前项目中心里没有任何在用的项目。");
+            sb.append("如果用户要你改代码，请先说明需要先在「项目中心」登记项目，");
+            sb.append("不要凭空编造项目结构。\n");
+        }
+
         sb.append("\n【当前可用的执行 Agent】\n");
         sb.append("你可以把活派给下面的执行 Agent，它们的真实能力以系统给出的状态为准：\n");
         sb.append("- Claude Code：Java / Spring Boot 开发、复杂重构、代码阅读、架构分析\n");
@@ -372,6 +401,29 @@ public class IdentityService {
         } catch (Exception e) {
             // 记忆读失败绝不能让对话挂掉 —— 它是增强项，不是主流程
             log.warn("召回记忆失败，本次不带记忆：{}", e.getMessage());
+            return "";
+        }
+    }
+
+    /**
+     * 取项目清单文本。失败时返回空串，由调用方决定怎么措辞 ——
+     * 这里不吞掉"没有项目"和"读失败"的区别，两种情况调用方看到的是同一种
+     * 空串，但措辞上都会落进"目前没有在用的项目"分支，这是刻意的：
+     * 读失败时最坏结果是小明说"没登记项目"，比让它编一个项目安全。
+     */
+    private String projectDigestText() {
+        if (projectDigest == null) {
+            return "";
+        }
+        try {
+            ProjectDigest d = projectDigest.getIfAvailable();
+            if (d == null) {
+                return "";
+            }
+            String s = d.digest();
+            return s == null ? "" : s;
+        } catch (Exception e) {
+            log.warn("拼装项目清单失败，本次提示词不带项目列表：{}", e.getMessage());
             return "";
         }
     }

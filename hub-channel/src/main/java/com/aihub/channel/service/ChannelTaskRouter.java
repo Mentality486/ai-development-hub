@@ -52,10 +52,19 @@ public class ChannelTaskRouter {
     private final com.aihub.agent.mapper.AgentRegistryMapper agentMapper;
 
     /**
+     * 会话表。
+     *
+     * <p>路由要用它把"这段对话说的是哪个项目"记下来 —— 这是会话级项目绑定的落点。
+     * 只做一件事：{@code bindProject}。不在这里读会话，会话由调用方持有，
+     * 避免两处各读一次拿到不同版本。
+     */
+    private final com.aihub.channel.mapper.ChannelSessionMapper sessionMapper;
+
+    /**
      * 默认项目编号（{@code hub_project.project_no}）。
      *
-     * <p>微信里只说"帮我把 XX 改一下"时，没指定是哪个项目。留空则取第一个 ACTIVE 项目。
-     * 配了这个值可以钉死，避免多项目时派错地方。
+     * <p>仅在"会话还没锚定项目、这句话里也没提项目、且确实只有一个 ACTIVE 项目"时
+     * 用于兜底。多项目时不再拿它硬顶 —— 见 {@link #resolveProject} 的注释。
      */
     @Value("${hub.channel.default-project-no:}")
     private String defaultProjectNo;
@@ -65,13 +74,15 @@ public class ChannelTaskRouter {
                              TaskDispatcher dispatcher,
                              WorktreeService worktreeService,
                              HubProjectMapper projectMapper,
-                             com.aihub.agent.mapper.AgentRegistryMapper agentMapper) {
+                             com.aihub.agent.mapper.AgentRegistryMapper agentMapper,
+                             com.aihub.channel.mapper.ChannelSessionMapper sessionMapper) {
         this.commandService = commandService;
         this.taskService = taskService;
         this.dispatcher = dispatcher;
         this.worktreeService = worktreeService;
         this.projectMapper = projectMapper;
         this.agentMapper = agentMapper;
+        this.sessionMapper = sessionMapper;
     }
 
     /**
@@ -80,8 +91,16 @@ public class ChannelTaskRouter {
      * @param kind   走的是哪一档
      * @param reply  立刻回给用户的话（任务类是一句"接下来会怎样"，不是最终结果）
      * @param taskNo 建了任务时的任务号，没建为 null
+     * @param projectId 这段对话当前锚定的项目，可空。
+     *                  聊天与查询也要带出去 —— 让总指挥知道"我们现在说的是哪个项目"，
+     *                  否则它介绍项目时只能用提示词里的通用清单，说不出"就是你刚说的那个"。
      */
-    public record Routed(Kind kind, String reply, String taskNo) {
+    public record Routed(Kind kind, String reply, String taskNo, Long projectId) {
+
+        /** 不关心项目上下文的档位用这个。 */
+        public Routed(Kind kind, String reply, String taskNo) {
+            this(kind, reply, taskNo, null);
+        }
     }
 
     public enum Kind { CHAT, QUERY, TASK }
@@ -96,12 +115,63 @@ public class ChannelTaskRouter {
         CommandService.IntentResult intent = commandService.detect(text);
         log.info("微信意图判定：{}（{}），会话={}", intent.intent(), intent.reason(), session.getSessionKey());
 
+        // 先说到的项目先认领。
+        // 这一步刻意放在分流之前：用户说"你知道 mgiot-pms 项目吗，给我介绍一下"
+        // 走的是聊天档，但这句话本身就说明"这段对话在聊 mgiot-pms" ——
+        // 把它绑上，下一句"那它的登录模块在哪"就不用再重复项目名。
+        // 绑不上（没提项目、或提到的不在册）就保持原样，不猜。
+        Long mentioned = bindIfMentioned(session, text);
+
         return switch (intent.intent()) {
             case CREATE_TASK -> createTask(session, text);
-            case QUERY -> new Routed(Kind.QUERY, answerQuery(text), null);
+            case QUERY -> new Routed(Kind.QUERY, answerQuery(text), null, orSession(mentioned, session));
             // UNKNOWN 也按聊天处理：判不出来不该冷场
-            default -> new Routed(Kind.CHAT, null, null);
+            default -> new Routed(Kind.CHAT, null, null, orSession(mentioned, session));
         };
+    }
+
+    /** 这句话认出的项目优先，否则用会话已锚定的。 */
+    private static Long orSession(Long mentioned, ChannelSession session) {
+        return mentioned != null ? mentioned : (session == null ? null : session.getProjectId());
+    }
+
+    /**
+     * 这句话点到了某个在册项目，就把会话锚上去，并返回它的 id。
+     *
+     * <p>与 {@link #bindProjectIfNeeded} 的区别：这个在分流**之前**跑，
+     * 覆盖聊天与查询档；那个只在建任务成功时兜底。两处都调是有意的 ——
+     * 用户可能先问"介绍一下 mgiot-pms"（这里绑），也可能直接下命令（那边绑）。
+     *
+     * @return 认识的项目 id；没提到或不在册时返回 null（此时不清空已有锚点）
+     */
+    private Long bindIfMentioned(ChannelSession session, String text) {
+        if (session == null || text == null || text.isBlank()) {
+            return null;
+        }
+        List<HubProject> active = projectMapper.selectActive();
+        HubProject p = matchByName(active, text);
+        if (p == null) {
+            return null;
+        }
+        bindProjectIfNeeded(session, p);
+        return p.getId();
+    }
+
+    /**
+     * 只认项目、不做任何分流判断。给"带图消息"这类不派活的入口用。
+     *
+     * <p>带图时 Agent 那边没法干活（ACP 只收文本），所以不走 {@link #route}，
+     * 但项目还是得认 —— 用户发张截图说"pms 里这个报错怎么修"，
+     * 认出项目后记下来，下一条纯文字就能直接派活。
+     *
+     * @return 这句话认出的项目 id；没提或不在册返回 null
+     */
+    public Long mentionProject(ChannelSession session, String text) {
+        Long mentioned = bindIfMentioned(session, text);
+        if (mentioned != null) {
+            return mentioned;
+        }
+        return session == null ? null : session.getProjectId();
     }
 
     /**
@@ -115,12 +185,14 @@ public class ChannelTaskRouter {
      * 而不是靠时间差碰运气。
      */
     private Routed createTask(ChannelSession session, String text) {
-        HubProject project = resolveProject(text);
+        HubProject project = resolveProject(session, text);
         if (project == null) {
-            return new Routed(Kind.QUERY,
-                    "我理解这是要干活，但没有可用的项目，没法建任务。\n"
-                            + "请先在「项目中心」添加一个项目（工作目录必须是 WSL Linux 原生路径）。", null);
+            return askWhichProject();
         }
+        // 这句话点名了项目，就把会话锚上去：下一句"再改一下"不用重复项目名。
+        // 只有"从别处认出来的"才绑（见 resolveProject 的 matched 标记），
+        // 避免"没提项目但只有一个项目"时把会话误绑。
+        bindProjectIfNeeded(session, project);
 
         // 任务号要先进 worktree 目录名与分支名，所以先占一个临时号再校正。
         // 这里用会话 id + 时间戳而不是正式任务号：正式号是插库后才回填的，
@@ -271,28 +343,177 @@ public class ChannelTaskRouter {
         }
     }
 
-    /** 选项目：文本里提到项目名就认它，否则用配置的默认项目，再否则取第一个 ACTIVE。 */
-    private HubProject resolveProject(String text) {
+    /**
+     * 选项目：先看这句话点名了哪个，再看会话锚定的是哪个，最后才用唯一项目兜底。
+     *
+     * <p><b>这个顺序和它背后的取舍值得看清</b>：
+     * <ol>
+     *   <li><b>句子里点名的优先</b> —— 用户说"在 mgiot-pms 里改个登录"，
+     *       即使这段对话之前锚在别的项目，也该按这句话走（并且下面会把锚点改过去）。</li>
+     *   <li><b>其次看会话锚点</b> —— 用户上一句说了项目，这一句只说"再改一下"，
+     *       要接得上。这是会话级绑定的全部意义。</li>
+     *   <li><b>最后才兜底</b> —— 只有在"整个中枢只有一个 ACTIVE 项目"时才自动用它。
+     *       有多个项目就返回 null，由调用方反问用户。</li>
+     * </ol>
+     *
+     * <p><b>为什么不再"认不出就用第一个项目"</b>：那是原来的实现，后果很实在 ——
+     * 用户在 B 项目下说"改一下登录"，如果这句碰巧没带项目名，任务会开在 A 项目的
+     * 仓库里，Agent 真的建 worktree、真的改文件、真的编译，最后回一句"改完了"。
+     * 用户以为改的是 B，实际改的是 A，而且这个错误不会被任何一步拦住。
+     * 反问一句的代价，比在错误仓库里改完要小得多。
+     */
+    private HubProject resolveProject(ChannelSession session, String text) {
         List<HubProject> active = projectMapper.selectActive();
         if (active.isEmpty()) {
             return null;
         }
-        String t = text == null ? "" : text;
-        for (HubProject p : active) {
-            if (p.getName() != null && !p.getName().isBlank() && t.contains(p.getName())) {
-                return p;
-            }
+
+        HubProject byName = matchByName(active, text);
+        if (byName != null) {
+            return byName;
         }
+
+        // 会话锚点：绑过就直接用，不用每句话重复项目名
+        Long bound = session.getProjectId();
+        if (bound != null) {
+            for (HubProject p : active) {
+                if (bound.equals(p.getId())) {
+                    return p;
+                }
+            }
+            // 锚定的项目被归档/删除了 —— 不能拿它建任务，也不能悄悄换成别的项目
+            log.warn("会话 {} 锚定的项目 {} 已不在 ACTIVE 列表里，需要重新确认",
+                    session.getId(), bound);
+        }
+
+        // 只有一个项目时不必问，直接用它
+        if (active.size() == 1) {
+            return active.get(0);
+        }
+
+        // 配了默认项目且确实存在，才用
         if (defaultProjectNo != null && !defaultProjectNo.isBlank()) {
             for (HubProject p : active) {
                 if (defaultProjectNo.equals(p.getProjectNo())) {
                     return p;
                 }
             }
-            log.warn("配置的 hub.channel.default-project-no={} 不在 ACTIVE 项目里，退回第一个项目",
+            log.warn("配置的 hub.channel.default-project-no={} 不在 ACTIVE 项目里，忽略",
                     defaultProjectNo);
         }
-        return active.get(0);
+        return null;
+    }
+
+    /**
+     * 从这句话里认出项目。
+     *
+     * <p>同时匹配**名称**与**编号**：库里名称是「明景 PMS」，用户嘴上说「mgiot-pms」，
+     * 这两个都对不上；但编号是 PMS、路径末段是 mgiot-pms —— 所以三样都试。
+     * 名称对不上而路径对得上，是真实场景里最常见的一种。
+     */
+    private HubProject matchByName(List<HubProject> active, String text) {
+        String t = text == null ? "" : text;
+        if (t.isBlank()) {
+            return null;
+        }
+        // 先比名称与编号（短、精确），再比路径末段（长、容易误碰）
+        for (HubProject p : active) {
+            if (p.getName() != null && !p.getName().isBlank() && t.contains(p.getName())) {
+                return p;
+            }
+        }
+        for (HubProject p : active) {
+            if (p.getProjectNo() != null && !p.getProjectNo().isBlank()
+                    && containsWord(t, p.getProjectNo())) {
+                return p;
+            }
+        }
+        for (HubProject p : active) {
+            String dir = lastSegment(p.getLocalPath());
+            if (dir != null && containsWord(t, dir)) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 按词边界匹配，避免 "PMS" 命中 "PMSServer" 这类误判。
+     *
+     * <p>大小写不敏感：用户手打 "mgiot-pms" 与库里的 "mgiot-pms" 应当视为同一个，
+     * 但用户也可能写 "Mgiot-PMS"。
+     */
+    private static boolean containsWord(String text, String word) {
+        if (word == null || word.isBlank()) {
+            return false;
+        }
+        return java.util.regex.Pattern
+                .compile("(?i)(?<![a-z0-9-])" + java.util.regex.Pattern.quote(word) + "(?![a-z0-9-])")
+                .matcher(text)
+                .find();
+    }
+
+    private static String lastSegment(String path) {
+        if (path == null || path.isBlank()) {
+            return null;
+        }
+        String p = path.replaceAll("/+$", "");
+        int i = p.lastIndexOf('/');
+        return i < 0 ? p : p.substring(i + 1);
+    }
+
+    /**
+     * 项目认不出来时的回话：列清楚有哪些项目，让用户说一句就行。
+     *
+     * <p>不带"我猜你要的是 XX"这种半吊子建议 —— 猜错就会在错误仓库里动刀。
+     */
+    private Routed askWhichProject() {
+        List<HubProject> active = projectMapper.selectActive();
+        if (active.isEmpty()) {
+            return new Routed(Kind.QUERY,
+                    "我理解这是要干活，但项目中心里还没有任何在用的项目。\n"
+                            + "请先在「项目中心」登记一个项目（工作目录必须是 WSL Linux 原生路径），"
+                            + "再告诉我做什么。", null);
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("这句话我能派活，但不确定要改哪个项目 —— 多个项目之间我不猜，猜错会在错的仓库里动手。\n\n");
+        sb.append("现在有这些项目：\n");
+        for (HubProject p : active) {
+            sb.append("· ").append(safe(p.getName(), p.getProjectNo()));
+            if (p.getProjectNo() != null && !p.getProjectNo().isBlank()) {
+                sb.append("（").append(p.getProjectNo()).append("）");
+            }
+            sb.append(" — ").append(safe(p.getLocalPath(), "未设置路径")).append("\n");
+        }
+        sb.append("\n你可以直接说「在 ").append(safe(active.get(0).getName(), "第一个")).append(" 里……」，");
+        sb.append("我记住之后，这段对话后面就不用再重复项目名了。");
+        return new Routed(Kind.QUERY, sb.toString(), null);
+    }
+
+    /**
+     * 会话还没锚定项目时，把它锚到这次认出来的项目上。
+     *
+     * <p>用 SQL 单独更新而不是 {@code updateById}：实体是在处理消息中途读出来的，
+     * 有些字段（比如 context_token）此刻可能是旧值，整行写回会把它们覆盖掉，
+     * 而紧接着就要用 context_token 回复用户。
+     *
+     * <p>失败只 warn 不抛：绑定是"下次更省事"的增强，不该让这次任务建不成。
+     */
+    private void bindProjectIfNeeded(ChannelSession session, HubProject project) {
+        if (session == null || project == null || project.getId() == null) {
+            return;
+        }
+        if (project.getId().equals(session.getProjectId())) {
+            return;
+        }
+        try {
+            sessionMapper.bindProject(session.getId(), project.getId());
+            session.setProjectId(project.getId());
+            log.info("会话 {} 锚定项目 {}（{}）", session.getId(),
+                    safe(project.getName(), project.getProjectNo()), project.getId());
+        } catch (RuntimeException e) {
+            log.warn("会话 {} 绑定项目 {} 失败：{}", session.getId(), project.getId(), e.getMessage());
+        }
     }
 
     private static String abbreviate(String s, int max) {

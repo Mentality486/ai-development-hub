@@ -56,11 +56,49 @@ public class LlmClient {
         this.providerMapper = providerMapper;
     }
 
-    /** 一条对话消息。role 取 system / user / assistant。 */
-    public record Msg(String role, String content) {
+    /**
+     * 一条对话消息。role 取 system / user / assistant。
+     *
+     * <p>用普通类而不是 record：图片是可选的第三个维度，而 record 的
+     * 规范化构造器会把"有没有图"变成必填参数，把所有只传文本的调用点都搞脏。
+     *
+     * <p><b>为什么图片要单独存</b>：OpenAI 协议里带图的消息 {@code content}
+     * 不是字符串，而是一个数组：
+     * <pre>
+     * [{"type":"text","text":"..."},
+     *  {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}]
+     * </pre>
+     * 之前这里只有纯文本，导致微信发来的图只能变成 {@code "[图片]"} 三个字 ——
+     * 模型根本看不到图，却又要它回答图中的内容。
+     */
+    public static final class Msg {
+        private final String role;
+        private final String content;
+        private final List<String> images;
+
+        public Msg(String role, String content) {
+            this(role, content, List.of());
+        }
+
+        public Msg(String role, String content, List<String> images) {
+            this.role = role;
+            this.content = content;
+            this.images = images == null ? List.of() : List.copyOf(images);
+        }
+
         public static Msg system(String c) { return new Msg("system", c); }
         public static Msg user(String c) { return new Msg("user", c); }
         public static Msg assistant(String c) { return new Msg("assistant", c); }
+
+        /** 带图片的用户消息。{@code dataUrls} 的每项形如 {@code data:image/jpeg;base64,...}。 */
+        public static Msg userWithImages(String c, List<String> dataUrls) {
+            return new Msg("user", c, dataUrls);
+        }
+
+        public String role() { return role; }
+        public String content() { return content; }
+        public List<String> images() { return images; }
+        public boolean hasImages() { return !images.isEmpty(); }
     }
 
     /** 调用结果。即使成功也带回 usage，便于在页面上看 token 花在哪。 */
@@ -145,7 +183,20 @@ public class LlmClient {
         for (Msg m : messages) {
             ObjectNode n = arr.addObject();
             n.put("role", m.role());
-            n.put("content", m.content() == null ? "" : m.content());
+            if (m.hasImages()) {
+                // 带图时必须用 content 数组。混着传字符串会被上游 400 拒掉。
+                ArrayNode parts = n.putArray("content");
+                ObjectNode textPart = parts.addObject();
+                textPart.put("type", "text");
+                textPart.put("text", m.content() == null ? "" : m.content());
+                for (String url : m.images()) {
+                    ObjectNode imgPart = parts.addObject();
+                    imgPart.put("type", "image_url");
+                    imgPart.putObject("image_url").put("url", url);
+                }
+            } else {
+                n.put("content", m.content() == null ? "" : m.content());
+            }
         }
         body.put("stream", stream);
         body.put("max_tokens", maxTokens == null ? props.getMaxTokens() : maxTokens);

@@ -26,7 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -99,6 +102,10 @@ class WeChatInboundServiceTest {
         s.setChannelId(1L);
         s.setSessionKey("sk-7");
         s.setTitle("王冲");
+        // 真实会话从库里读出来时一定带着这个字段（session_key 就是靠它派生的）。
+        // 早期这个辅助方法漏了它，导致"记忆按谁取"这类断言永远只能验到 null ——
+        // 而 null 在测试里不报错，在生产上等于所有人的记忆混在一起。
+        s.setExternalUserId(SENDER);
         return s;
     }
 
@@ -111,7 +118,9 @@ class WeChatInboundServiceTest {
         // 默认走聊天分支：本类测的是投递，不是任务路由
         when(taskRouter.route(any(), any()))
                 .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null));
-        when(commandService.chatOnce(any(), any())).thenReturn("你好。");
+        // 四参重载：带项目上下文的那条路。两参的旧重载内部委托到它，
+        // 所以这里桩四参就够，且能顺带验证 userKey 确实传下去了。
+        when(commandService.chatOnce(any(), any(), any(), any(), any())).thenReturn("你好。");
         when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
     }
 
@@ -202,7 +211,7 @@ class WeChatInboundServiceTest {
     @DisplayName("总指挥报错也要回复用户，不能静默失败")
     void repliesEvenWhenCommanderFails() {
         happyPath();
-        when(commandService.chatOnce(any(), any()))
+        when(commandService.chatOnce(any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("模型调用超时"));
 
         WeChatInboundService.Handled h = service.handleWithNative(1L, SENDER, BOT_ID,
@@ -257,8 +266,7 @@ class WeChatInboundServiceTest {
 
     @Test
     @DisplayName("出站消息记录真实失败原因")
-    void recordsRealFailureReason() {
-        happyPath();
+    void recordsRealFailureReason() {        happyPath();
         AtomicReference<ChannelSendService.SendResult> captured = new AtomicReference<>();
         when(sendService.recordOutbound(anyLong(), any(), any())).thenAnswer(inv -> {
             captured.set(inv.getArgument(2));
@@ -280,5 +288,72 @@ class WeChatInboundServiceTest {
         assertFalse(captured.get().ok());
         assertTrue(captured.get().reason().contains("session timeout"),
                 "库里要能查到真原因，实际：" + captured.get().reason());
+    }
+
+    @Test
+    @DisplayName("带图片时走看图分支，不是纯文本对话")
+    void routesImagesToVision() {
+        happyPath();
+        when(commandService.chatOnceWithImages(any(), any(), any(), any(), anyString(), any()))
+                .thenReturn("图里是一个登录页。");
+
+        var h = service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-10",
+                "看图", java.util.List.of("data:image/jpeg;base64,AAA"), TOKEN, baseUrl(), BOT_ID);
+
+        assertTrue(h.sent());
+        assertEquals("图里是一个登录页。", h.reply());
+        // 纯文本分支不能被调用，否则图等于白下载。
+        // 断言的是实际被调用的那个重载（五参），两参的旧签名永远不该再出现在调用链里。
+        verify(commandService, never()).chatOnce(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("只发了图、没打字的纯图片消息也要处理")
+    void handlesImageOnlyMessage() {
+        happyPath();
+        when(commandService.chatOnceWithImages(any(), any(), any(), any(), anyString(), any()))
+                .thenReturn("这是一张架构图。");
+
+        var h = service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-11",
+                "[图片]", java.util.List.of("data:image/jpeg;base64,AAA"), TOKEN, baseUrl(), BOT_ID);
+
+        assertTrue(h.sent(), "发图不打字也要有回复，不能当成空消息丢掉");
+        assertEquals("这是一张架构图。", h.reply());
+    }
+
+    @Test
+    @DisplayName("图片消息不派任务 —— Agent 通道只收文本")
+    void imageMessageDoesNotDispatchTask() {
+        happyPath();
+        when(commandService.chatOnceWithImages(any(), any(), any(), any(), anyString(), any()))
+                .thenReturn("看到了。");
+
+        service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-12",
+                "帮我改一下这个界面", java.util.List.of("data:image/jpeg;base64,AAA"),
+                TOKEN, baseUrl(), BOT_ID);
+
+        // 这句文本本身命中"改一下"，但带了图就必须走对话而不是派活
+        verify(taskRouter, never()).route(any(), any());
+    }
+
+    @Test
+    @DisplayName("聊天要带上项目上下文 —— 否则用户下一句'那它呢'就接不上")
+    void passesProjectContextToChat() {
+        happyPath();
+        var s = session();
+        s.setProjectId(7L);
+        var resolved = mock(ChannelIdentityService.Resolved.class);
+        when(resolved.session()).thenReturn(s);
+        when(resolved.inferred()).thenReturn(false);
+        when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
+        when(taskRouter.route(any(), any()))
+                .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, 7L));
+        when(commandService.chatOnce(any(), any(), any(), any(), any())).thenReturn("嗯。");
+
+        service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-13",
+                "那它的登录模块在哪", TOKEN, baseUrl(), BOT_ID);
+
+        // 三个都要验：会话键照旧、用户键带渠道前缀（记忆分层要用）、项目 id 透传
+        verify(commandService).chatOnce(any(), eq("wx:" + SENDER), eq(7L), any(), any());
     }
 }

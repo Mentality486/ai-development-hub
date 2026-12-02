@@ -43,14 +43,30 @@ class MonitorServiceTest {
         }
 
         private final List<Rule> rules = new ArrayList<>();
+        /** 每次调用的实际入参，供"参数有没有传错位"这类断言使用。 */
+        private final List<java.lang.reflect.Method> methods = new ArrayList<>();
+        private final List<Object[]> args = new ArrayList<>();
 
         StubDb with(String contains, Object value) {
             rules.add(new Rule(contains, value));
             return this;
         }
 
+        /** 所有 queryForObject 调用的入参快照。 */
+        List<Object[]> queryForObjectArgs() {
+            List<Object[]> out = new ArrayList<>();
+            for (int i = 0; i < methods.size(); i++) {
+                if ("queryForObject".equals(methods.get(i).getName())) {
+                    out.add(args.get(i));
+                }
+            }
+            return out;
+        }
+
         JdbcTemplate build() {
             return mock(JdbcTemplate.class, inv -> {
+                methods.add(inv.getMethod());
+                args.add(inv.getArguments());
                 String sql = inv.getArgument(0);
                 Object hit = null;
                 for (Rule r : rules) {
@@ -267,6 +283,33 @@ class MonitorServiceTest {
 
         assertEquals(1, stats.get("total"));
         assertEquals(0, stats.get("dispatchable"), "两个会话位都占满了，不该算成可调度");
+    }
+
+    @Test
+    @DisplayName("count() 的变长参数里不能混进类型参数 —— 那会被当成 SQL 占位符的绑定值")
+    void countCallsNeverPassStrayArguments() {
+        StubDb db = new StubDb().with("hub_memory", new ArrayList<>());
+
+        // 触发所有会走 count() 的统计路径
+        serviceWith(db).overview();
+
+        List<Object[]> calls = db.queryForObjectArgs();
+        assertTrue(!calls.isEmpty(), "overview 应该至少调一次 queryForObject");
+
+        for (Object[] call : calls) {
+            String sql = (String) call[0];
+            assertTrue(call[1] instanceof Class<?>, "第二个参数必须是返回类型：" + sql);
+            if (call.length > 2) {
+                // 变长参数位上不允许出现任何绑定值。
+                // 历史上这里误传过 Integer.class —— 那会被 Spring 当成 SQL 占位符的值，
+                // 真实库立刻报 "Parameter index out of range (1 > number of parameters, which is 0)"，
+                // 而桩库里只是静默返回，测试全绿、线上报警。
+                Object extra = call[2];
+                boolean empty = extra == null
+                        || (extra instanceof Object[] a && a.length == 0);
+                assertTrue(empty, "count() 被传了多余的绑定值，真实库会直接报错：" + sql);
+            }
+        }
     }
 
     @Test

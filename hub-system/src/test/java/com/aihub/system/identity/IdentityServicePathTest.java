@@ -48,9 +48,13 @@ class IdentityServicePathTest {
         }
     }
 
-    // 三个 mapper 与记忆召回器都传 null：这里只测 writablePath() 这个纯路径判断，
+    // 三个 mapper、记忆召回器与项目清单都传 null：这里只测 writablePath() 这个纯路径判断，
     // 不碰数据库也不拼 system prompt。加了新依赖就得同步这里，否则会 NoSuchMethodError。
-    private final IdentityService service = new IdentityService(null, null, null, null);
+    //
+    // 注意这里必须只有一个构造器。曾经为了"不打扰既有调用点"保留了一个四参重载，
+    // 结果 Spring 面对两个构造器又都没有 @Autowired，直接判定"没有默认构造器"启动失败 ——
+    // 编译期全绿、单测全绿，只有真正启动才炸。少一个构造器比少一次启动事故便宜。
+    private final IdentityService service = new IdentityService(null, null, null, null, null);
 
     @Test
     @DisplayName("身份目录下的文件允许写")

@@ -3,6 +3,8 @@ package com.aihub.task.dispatch;
 import com.aihub.agent.entity.AgentCapability;
 import com.aihub.agent.entity.AgentRegistry;
 import com.aihub.agent.entity.AgentStatus;
+import com.aihub.common.SettingKeys;
+import com.aihub.common.SettingReader;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -25,12 +27,48 @@ import java.util.Map;
  */
 public final class DispatchScorer {
 
-    /** 五项权重，合计 100。与前端"调度规则配置"页展示的一致。 */
+    /**
+     * 五项权重的出厂默认值，合计 100。
+     *
+     * <p>这些值现在只是"兜底"，真正生效的权重在 {@code hub_setting} 里，可以在
+     * 后台「调度规则」页改完立即生效。保留常量的意义：迁移没跑、表被清、有人手工
+     * 删了行的时候，调度照样按这套老值工作，不会因为读不到配置就派不出任务。
+     */
     public static final int W_CAPABILITY = 40;
     public static final int W_SUCCESS = 25;
     public static final int W_LOAD = 15;
     public static final int W_PREFERENCE = 12;
     public static final int W_COST = 8;
+
+    /**
+     * 一套权重。
+     *
+     * <p>单独成 record 而不是在打分循环里读五次配置：那样一次调度可能用到
+     * 前后不一致的权重（读到第三个时别人刚改过），算出来的分数无法解释，
+     * 落进 dispatch_reason 的明细也会自相矛盾。
+     */
+    public record Weights(int capability, int success, int load, int preference, int cost) {
+
+        public static final Weights DEFAULT =
+                new Weights(W_CAPABILITY, W_SUCCESS, W_LOAD, W_PREFERENCE, W_COST);
+
+        public int total() {
+            return capability + success + load + preference + cost;
+        }
+
+        /** 从配置读一套权重，缺项按默认值补。 */
+        public static Weights from(SettingReader reader) {
+            if (reader == null) {
+                return DEFAULT;
+            }
+            return new Weights(
+                    reader.intValue(SettingKeys.W_CAPABILITY, W_CAPABILITY),
+                    reader.intValue(SettingKeys.W_SUCCESS, W_SUCCESS),
+                    reader.intValue(SettingKeys.W_LOAD, W_LOAD),
+                    reader.intValue(SettingKeys.W_PREFERENCE, W_PREFERENCE),
+                    reader.intValue(SettingKeys.W_COST, W_COST));
+        }
+    }
 
     /** 执行成本相对值：越大越贵。中转模型统一计 1，保留接口以便未来接不同计费。 */
     private static final Map<String, Integer> COST_WEIGHT = Map.of(
@@ -68,6 +106,16 @@ public final class DispatchScorer {
                                         Map<Long, List<AgentCapability>> capsByAgent,
                                         String taskType,
                                         String preferredKey) {
+        return score(agents, capsByAgent, taskType, preferredKey, Weights.DEFAULT);
+    }
+
+    /** 带权重的版本。调度器走这个，测试与历史调用点走上面那个默认权重重载。 */
+    public static List<Candidate> score(List<AgentRegistry> agents,
+                                        Map<Long, List<AgentCapability>> capsByAgent,
+                                        String taskType,
+                                        String preferredKey,
+                                        Weights w) {
+        Weights weights = w == null ? Weights.DEFAULT : w;
         String primaryCode = com.aihub.task.entity.TaskType.capabilityOf(taskType);
         List<Candidate> out = new ArrayList<>();
         for (AgentRegistry a : agents) {
@@ -98,21 +146,22 @@ public final class DispatchScorer {
             double successRate = successRate(a);
             double loadRatio = (double) cur / Math.max(1, max);
 
-            double capPart = W_CAPABILITY * (capScore / 100.0);
+            double capPart = weights.capability() * (capScore / 100.0);
             // 没有历史数据时给中位数而不是 0 分：新 Agent 不该因为"还没跑过"被判死
-            double successPart = W_SUCCESS * successRate;
-            double loadPart = W_LOAD * (1.0 - loadRatio);
-            double prefPart = preferredKey != null && preferredKey.equals(a.getAgentKey()) ? W_PREFERENCE : 0;
+            double successPart = weights.success() * successRate;
+            double loadPart = weights.load() * (1.0 - loadRatio);
+            double prefPart = preferredKey != null && preferredKey.equals(a.getAgentKey())
+                    ? weights.preference() : 0;
             int cost = COST_WEIGHT.getOrDefault(a.getAgentKey(), 1);
-            double costPart = W_COST * (1.0 / Math.max(1, cost));
+            double costPart = weights.cost() * (1.0 / Math.max(1, cost));
 
             double total = capPart + successPart + loadPart + prefPart + costPart;
 
             String detail = String.format(
                     "能力(%s) %d/100×%d%%=%.1f; 成功率 %.0f%%×%d%%=%.1f; 负载 %d/%d×%d%%=%.1f; 偏好 %.1f; 成本 %.1f",
-                    primaryCode, capScore, W_CAPABILITY, capPart,
-                    successRate * 100, W_SUCCESS, successPart,
-                    cur, max, W_LOAD, loadPart,
+                    primaryCode, capScore, weights.capability(), capPart,
+                    successRate * 100, weights.success(), successPart,
+                    cur, max, weights.load(), loadPart,
                     prefPart, costPart);
 
             out.add(new Candidate(a.getId(), a.getAgentKey(), a.getDisplayName(),
@@ -156,6 +205,13 @@ public final class DispatchScorer {
 
     /** 把候选列表转成调度原因文本，直接落库。 */
     public static String explain(List<Candidate> ranked, Candidate chosen, String preferredKey) {
+        return explain(ranked, chosen, preferredKey, Weights.DEFAULT);
+    }
+
+    /** 带权重的版本：原因文本里要写出本次真正生效的权重，否则复盘时对不上分数。 */
+    public static String explain(List<Candidate> ranked, Candidate chosen, String preferredKey,
+                                 Weights w) {
+        Weights weights = w == null ? Weights.DEFAULT : w;
         StringBuilder sb = new StringBuilder();
         sb.append("选中 ").append(chosen.displayName()).append("（").append(chosen.agentKey())
                 .append("），综合得分 ").append(chosen.score()).append("。\n");
@@ -163,11 +219,11 @@ public final class DispatchScorer {
             sb.append("用户指定偏好：").append(preferredKey).append("\n");
         }
         sb.append("评分依据：").append(chosen.detail()).append("\n");
-        sb.append("权重配置：能力匹配 ").append(W_CAPABILITY)
-                .append("% / 历史成功率 ").append(W_SUCCESS)
-                .append("% / 当前负载 ").append(W_LOAD)
-                .append("% / 用户偏好 ").append(W_PREFERENCE)
-                .append("% / 执行成本 ").append(W_COST).append("%\n");
+        sb.append("权重配置：能力匹配 ").append(weights.capability())
+                .append("% / 历史成功率 ").append(weights.success())
+                .append("% / 当前负载 ").append(weights.load())
+                .append("% / 用户偏好 ").append(weights.preference())
+                .append("% / 执行成本 ").append(weights.cost()).append("%\n");
         sb.append("候选排序：");
         Map<String, String> seen = new LinkedHashMap<>();
         for (Candidate c : ranked) {

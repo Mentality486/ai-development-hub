@@ -96,4 +96,31 @@ class CommandServiceIntentTest {
             assertEquals(true, reason != null && !reason.isBlank(), "缺少原因：" + s);
         }
     }
+
+    @Test
+    @DisplayName("「在 README.md 末尾加一行」这类说法要判建任务 —— 靠文件+动词，不靠穷举词表")
+    void fileAndVerbMeansWork() {
+        for (String s : new String[]{
+                "在 mgiot-pms 的 README.md 末尾加一行：本文档由 AI 研发中枢维护。",
+                "把 application.yml 里的端口换成 18081",
+                "删掉 pom.xml 里那个没用的依赖",
+                "src/main/java 下的 UserService.java 加个方法"
+        }) {
+            assertEquals(CommandService.Intent.CREATE_TASK, service.detect(s).intent(),
+                    "应判为建任务：" + s);
+        }
+    }
+
+    @Test
+    @DisplayName("只提文件名、没有改动意图，仍是聊天 —— 别因为出现 .java 就派活")
+    void fileWithoutVerbStaysChat() {
+        for (String s : new String[]{
+                "README.md 这个文件是干什么的",
+                "你们项目里有没有 application.yml"
+        }) {
+            CommandService.Intent result = service.detect(s).intent();
+            assertEquals(CommandService.Intent.CHAT, result,
+                    "只问文件是什么，不该派活：" + s);
+        }
+    }
 }

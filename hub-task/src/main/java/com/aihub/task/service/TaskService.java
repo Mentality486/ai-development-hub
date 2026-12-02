@@ -6,6 +6,7 @@ import com.aihub.agent.mapper.AgentCapabilityMapper;
 import com.aihub.agent.mapper.AgentRegistryMapper;
 import com.aihub.agent.runtime.AgentExecutionService;
 import com.aihub.common.BusinessException;
+import com.aihub.common.SettingKeys;
 import com.aihub.common.ErrorCode;
 import com.aihub.task.dispatch.DispatchScorer;
 import com.aihub.task.dispatch.TaskPlanner;
@@ -58,13 +59,24 @@ public class TaskService {
      */
     private final AgentExecutionService executionService;
 
+    /**
+     * 调度权重来源。可选：hub-task 不依赖 hub-system，单测里也没有这个 bean。
+     *
+     * <p>拿不到就用 {@link com.aihub.task.dispatch.DispatchScorer.Weights#DEFAULT}，
+     * 也就是权重页面上线前的那套值 —— 读不到配置不能导致任务派不出去。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
+            settingReaderProvider;
+
     public TaskService(HubTaskMapper taskMapper,
                        TaskStepMapper stepMapper,
                        TaskAgentMapper taskAgentMapper,
                        TaskLogMapper logMapper,
                        AgentRegistryMapper agentMapper,
                        AgentCapabilityMapper capabilityMapper,
-                       AgentExecutionService executionService) {
+                       AgentExecutionService executionService,
+                       org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
+                               settingReaderProvider) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -72,6 +84,13 @@ public class TaskService {
         this.agentMapper = agentMapper;
         this.capabilityMapper = capabilityMapper;
         this.executionService = executionService;
+        this.settingReaderProvider = settingReaderProvider;
+    }
+
+    private com.aihub.common.SettingReader settingReader() {
+        com.aihub.common.SettingReader r = settingReaderProvider == null
+                ? null : settingReaderProvider.getIfAvailable();
+        return r == null ? com.aihub.common.SettingReader.NONE : r;
     }
 
     /**
@@ -143,11 +162,24 @@ public class TaskService {
         t.setConversationId(req.conversationId());
         t.setStatus(TaskStatus.CREATED);
         t.setPriority(50);
-        t.setTimeoutSeconds(1800);
+        // 超时与重试次数取自「调度规则」页，读不到才退回原来的 1800 秒 / 2 次。
+        // 写死在代码里的话，页面上改了不生效比没有这个页面更伤。
+        int timeoutMinutes = settingReader().intValue(SettingKeys.TIMEOUT_MINUTES, 30);
+        t.setTimeoutSeconds(Math.max(1, timeoutMinutes) * 60);
         t.setRetryCount(0);
-        t.setMaxRetry(2);
+        t.setMaxRetry(Math.max(0, settingReader().intValue(SettingKeys.RETRY_MAX, 2)));
         t.setRequestId(req.requestId());
         t.setVersion(0);
+        // 队列上限：不是"性能保护"而是"止损"。任务堆到几十个之后，
+        // 用户看到的是一个永远不动的队列，而他其实只需要知道"现在忙不过来"。
+        // 让它立刻失败并说清楚，比排在那里等半小时更诚实。
+        int queueMax = settingReader().intValue(SettingKeys.QUEUE_MAX, 50);
+        int queued = taskMapper.countQueued();
+        if (queueMax > 0 && queued >= queueMax) {
+            throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
+                    "队列已满（排队中 " + queued + " 个，上限 " + queueMax
+                            + "）。等前面的任务跑完再提交，或到「调度规则」调高队列上限");
+        }
         taskMapper.insert(t);
         String taskNo = formatTaskNo(t.getId());
         taskMapper.updateTaskNo(t.getId(), taskNo);
@@ -199,8 +231,9 @@ public class TaskService {
         for (AgentRegistry a : agents) {
             caps.put(a.getId(), capabilityMapper.selectByAgentId(a.getId()));
         }
+        DispatchScorer.Weights weights = DispatchScorer.Weights.from(settingReader());
         List<DispatchScorer.Candidate> ranked =
-                DispatchScorer.score(agents, caps, t.getTaskType(), preferredAgentKey);
+                DispatchScorer.score(agents, caps, t.getTaskType(), preferredAgentKey, weights);
 
         DispatchScorer.Candidate chosen = ranked.stream()
                 .filter(DispatchScorer.Candidate::eligible)
@@ -215,7 +248,8 @@ public class TaskService {
 
         if (chosen == null) {
             String why = DispatchScorer.explain(ranked,
-                    new DispatchScorer.Candidate(null, "-", "无可用 Agent", 0, "", false, ""), preferredAgentKey);
+                    new DispatchScorer.Candidate(null, "-", "无可用 Agent", 0, "", false, ""),
+                    preferredAgentKey, weights);
             String reason = "没有可调度的 Agent，任务未执行。\n" + why;
             t.setDispatchReason(reason);
             t.setErrorMessage("没有可调度的 Agent");
@@ -225,7 +259,7 @@ public class TaskService {
             return t;
         }
 
-        String dispatchReason = DispatchScorer.explain(ranked, chosen, preferredAgentKey);
+        String dispatchReason = DispatchScorer.explain(ranked, chosen, preferredAgentKey, weights);
         t.setDispatchReason(dispatchReason);
         t.setPrimaryAgentId(chosen.agentId());
         t.setWorktreePath(cwd);
@@ -367,8 +401,17 @@ public class TaskService {
         // 不回填的话日志里永远写"第 1 次尝试"，重试三次和重试一次看起来一样。
         t.setRetryCount(t.getRetryCount() == null ? 1 : t.getRetryCount() + 1);
         // 失败的步骤重置为 PENDING，已成功的不动（只重做没成的那几步）
-        for (TaskStep s : stepMapper.selectByTask(t.getId())) {
-            if (!TaskStep.SUCCESS.equals(s.getStatus())) {
+        List<TaskStep> steps = stepMapper.selectByTask(t.getId());
+        boolean allDone = !steps.isEmpty()
+                && steps.stream().allMatch(s -> TaskStep.SUCCESS.equals(s.getStatus()));
+        // 所有步骤都成功却失败了 —— 只可能是卡在验收（mvn compile 挂了）。
+        // 这种情况必须把步骤也重置重做，否则重试会跳过全部步骤直奔验收、
+        // 拿同一份没修过的代码再编译一次，失败得一模一样。
+        // 这不是推测：端到端实测"编译失败→点重试"，21 毫秒内又失败一次，
+        // 自动换将换了个 Agent 却什么都没跑。
+        boolean redoAll = allDone;
+        for (TaskStep s : steps) {
+            if (redoAll || !TaskStep.SUCCESS.equals(s.getStatus())) {
                 stepMapper.updateStatus(s.getId(), TaskStep.PENDING);
             }
         }
@@ -378,8 +421,79 @@ public class TaskService {
         taskMapper.clearError(t.getId());
         t.setErrorMessage(null);
         transition(t, TaskStatus.QUEUED);
-        log(t.getId(), TaskLog.TYPE_STATE, "任务已重新入队（第 " + t.getRetryCount() + " 次尝试）");
+        log(t.getId(), TaskLog.TYPE_STATE, "任务已重新入队（第 " + t.getRetryCount() + " 次尝试）"
+                + (redoAll ? "；上次卡在验收阶段，本次所有步骤重做" : ""));
         return t;
+    }
+
+    /**
+     * 重试前换一个主执行 Agent。
+     *
+     * <p><b>为什么需要这一步</b>：同一个 Agent 在同一个工作区重跑同一个 prompt，
+     * 大概率得到同样的结果 —— 尤其当失败原因是"这个模型搞不定这类任务"时，
+     * 反复重试只是在烧时间。设置项写的也是"失败后自动换一个 Agent 重试"。
+     *
+     * <p>规则：按当前配置重新打一次分，跳过已经试过的 Agent，取次优可用者。
+     * 没有别的候选就保持原 Agent（换不了不能导致任务卡死）。
+     *
+     * @return 换成了哪个 Agent；没换返回 null
+     */
+    @Transactional
+    public AgentRegistry switchToUntriedAgent(HubTask t) {
+        if (t == null || t.getPrimaryAgentId() == null) {
+            return null;
+        }
+        List<AgentRegistry> agents = agentMapper.selectEnabled();
+        Map<Long, List<AgentCapability>> caps = new HashMap<>();
+        for (AgentRegistry a : agents) {
+            caps.put(a.getId(), capabilityMapper.selectByAgentId(a.getId()));
+        }
+        DispatchScorer.Weights weights = DispatchScorer.Weights.from(settingReader());
+        List<DispatchScorer.Candidate> ranked =
+                DispatchScorer.score(agents, caps, t.getTaskType(), null, weights);
+
+        // 已经在这条任务上失败过的 Agent 不再选 —— 判重依据是 hub_task_agent 里
+        // 该任务的参与者记录，而不是"当前主 Agent"一个，否则换过一次之后再换
+        // 可能又换回第一个失败的。
+        java.util.Set<Long> tried = new java.util.HashSet<>();
+        for (TaskAgent ta : taskAgentMapper.selectByTask(t.getId())) {
+            if (TaskAgent.STATUS_FAILED.equals(ta.getStatus())) {
+                tried.add(ta.getAgentId());
+            }
+        }
+        tried.add(t.getPrimaryAgentId());
+
+        DispatchScorer.Candidate next = ranked.stream()
+                .filter(DispatchScorer.Candidate::eligible)
+                .filter(c -> !tried.contains(c.agentId()))
+                .findFirst().orElse(null);
+        if (next == null) {
+            log.info("任务 {} 没有其它可用 Agent，保持原 Agent 重试", t.getTaskNo());
+            return null;
+        }
+
+        AgentRegistry agent = agentMapper.selectById(next.agentId());
+        if (agent == null) {
+            return null;
+        }
+        t.setPrimaryAgentId(agent.getId());
+        // 只改这一个字段。用 updateById 会把内存里的旧状态整行写回，
+        // 覆盖掉刚写入的 FAILED（详见 HubTaskMapper.updatePrimaryAgent 的注释）。
+        taskMapper.updatePrimaryAgent(t.getId(), agent.getId());
+
+        TaskAgent ta = new TaskAgent();
+        ta.setTaskId(t.getId());
+        ta.setAgentId(agent.getId());
+        ta.setRole(TaskAgent.ROLE_PRIMARY);
+        ta.setScore((int) Math.round(next.score()));
+        ta.setScoreDetail(truncate("换将重试：" + next.detail(), 990));
+        ta.setStatus(TaskAgent.STATUS_ASSIGNED);
+        taskAgentMapper.insert(ta);
+
+        log(t.getId(), TaskLog.TYPE_DECISION,
+                "自动重试换将：" + agent.getDisplayName() + "（" + agent.getAgentKey()
+                        + "），得分 " + next.score() + "。原 Agent 本轮已失败，换一个再试");
+        return agent;
     }
 
     /** 状态迁移，非法迁移直接抛错而不是静默改库。 */

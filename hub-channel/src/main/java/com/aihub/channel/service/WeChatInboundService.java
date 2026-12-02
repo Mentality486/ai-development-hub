@@ -11,6 +11,7 @@ import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
 import com.aihub.system.llm.CommandService;
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -79,11 +80,52 @@ public class WeChatInboundService {
      * 路由本身不持有对话历史，也不该替对话决定怎么说。
      */
     private String routeOrChat(ChannelSession session, String text) {
-        ChannelTaskRouter.Routed r = taskRouter.route(session, text);
-        if (r.kind() == ChannelTaskRouter.Kind.CHAT) {
-            return commandService.chatOnce(session.getSessionKey(), text);
+        return routeOrChat(session, text, List.of());
+    }
+
+    /**
+     * 同上，但可能带图。
+     *
+     * <p><b>带图时不派任务，一律走对话</b>。理由：Agent 那边（claude-code /
+     * codex / opencode）的 ACP 通道只接受文本 prompt，没有传图的能力；
+     * 硬把图文消息派成任务，结果是 Agent 拿到一句"用户发了张图"然后什么也做不了，
+     * 还要白占一个 worktree、跑一次编译。带图就让小明先看懂图、和用户说清楚，
+     * 用户需要动手时再单独交代一句（那时是纯文本，派任务没问题）。
+     */
+    private String routeOrChat(ChannelSession session, String text, List<String> imageDataUrls) {
+        boolean hasImages = imageDataUrls != null && !imageDataUrls.isEmpty();
+        if (!hasImages) {
+            ChannelTaskRouter.Routed r = taskRouter.route(session, text);
+            if (r.kind() != ChannelTaskRouter.Kind.CHAT) {
+                return r.reply();
+            }
+            // 聊天也要带上项目上下文：用户刚问过"mgiot-pms 是干什么的"，
+            // 下一句"那它的登录模块呢"，不带 projectId 小明就接不上，
+            // 只能再去问一遍是哪个项目 —— 而这本来就是它该记住的事。
+            return commandService.chatOnce(session.getSessionKey(),
+                    channelUserKey(session), r.projectId(), null, text);
         }
-        return r.reply();
+        // 带图不派任务，但项目照样认：用户发了张报错截图又说"pms 里这个怎么修"，
+        // 认出项目后记下来，下一条纯文字就能直接派活，不用再重复项目名。
+        Long mentioned = taskRouter.mentionProject(session, text);
+        return commandService.chatOnceWithImages(session.getSessionKey(),
+                channelUserKey(session),
+                mentioned != null ? mentioned : session.getProjectId(),
+                null, text, imageDataUrls);
+    }
+
+    /**
+     * 记忆要用的用户标识。
+     *
+     * <p>用渠道前缀而不是裸 externalUserId：同一个人在网页端和微信端是两个
+     * 不同的 userKey，缀上渠道名可以让人看出"这条记忆来自微信"，
+     * 也避免将来接入第二个渠道时两边 id 撞车。
+     */
+    private static String channelUserKey(ChannelSession session) {
+        if (session == null || session.getExternalUserId() == null) {
+            return null;
+        }
+        return "wx:" + session.getExternalUserId();
     }
 
     /** 处理结果。 */
@@ -168,9 +210,29 @@ public class WeChatInboundService {
     public Handled handleWithNative(Long channelId, String fromUserId, String toUserId,
                                     String contextToken, String externalMsgId, String text,
                                     String botToken, String baseUrl, String botId) {
-        if (text == null || text.isBlank()) {
+        return handleWithNative(channelId, fromUserId, toUserId, contextToken, externalMsgId,
+                text, List.of(), botToken, baseUrl, botId);
+    }
+
+    /**
+     * 带图片的版本。
+     *
+     * <p>纯图片消息的 {@code text} 只有 {@code "[图片]"} 这类占位，光看文本无法判断
+     * 用户到底要什么，所以<b>带图时即便文本为空也要处理</b> —— 老实现里空文本直接
+     * 返回"空消息"，用户发了张图就石沉大海。
+     *
+     * @param imageDataUrls 已解密并转码的图片，形如 {@code data:image/jpeg;base64,...}
+     */
+    @Transactional
+    public Handled handleWithNative(Long channelId, String fromUserId, String toUserId,
+                                    String contextToken, String externalMsgId, String text,
+                                    List<String> imageDataUrls,
+                                    String botToken, String baseUrl, String botId) {
+        boolean hasImages = imageDataUrls != null && !imageDataUrls.isEmpty();
+        if ((text == null || text.isBlank()) && !hasImages) {
             return new Handled(false, false, null, null, false, "空消息");
         }
+        String body = text == null ? "" : text;
 
         ChannelIdentityService.Resolved resolved;
         try {
@@ -202,13 +264,13 @@ public class WeChatInboundService {
             return new Handled(true, false, null, session.getSessionKey(), false, null);
         }
 
-        saveInbound(session.getId(), externalMsgId, text, "NATIVE");
+        saveInbound(session.getId(), externalMsgId, body, "NATIVE");
         sessionMapper.bumpMessage(session.getId());
 
         String reply;
         String error = null;
         try {
-            reply = routeOrChat(session, text);
+            reply = routeOrChat(session, body, imageDataUrls);
         } catch (RuntimeException e) {
             error = e.getMessage();
             reply = fallbackReply(e);

@@ -24,6 +24,10 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     @Select("SELECT * FROM hub_task WHERE status = 'QUEUED' ORDER BY priority ASC, created_at ASC LIMIT 1")
     HubTask selectNextQueued();
 
+    /** 排队中的任务数，用于队列上限判断。 */
+    @Select("SELECT COUNT(*) FROM hub_task WHERE status = 'QUEUED'")
+    int countQueued();
+
     @Select("SELECT * FROM hub_task ORDER BY id DESC LIMIT #{limit}")
     List<HubTask> selectRecent(@Param("limit") int limit);
 
@@ -87,10 +91,21 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
             + "WHERE id = #{id} AND status IN ('ANALYZING','RUNNING','VERIFYING')")
     int markInterrupted(@Param("id") Long id, @Param("reason") String reason);
 
+    /**
+     * 只改主执行 Agent，其它列一律不动。
+     *
+     * <p><b>为什么不能在这里用 {@code updateById}</b>：换将发生在任务刚被判失败之后，
+     * 手里的 {@code HubTask} 对象还是失败之前的快照。{@code updateById} 会把整行按内存值
+     * 写回（除 null 列），等于用旧状态覆盖掉刚写入的 FAILED —— 任务退回"运行中"，
+     * 紧接着的 {@code retry()} 因为"不是失败状态"拒绝执行，自动重试静默失效。
+     * 这个坑不是推测：端到端实测踩到过，表现是重试日志已写、任务却停在 FAILED。
+     */
+    @Update("UPDATE hub_task SET primary_agent_id = #{agentId}, updated_at = NOW(3) WHERE id = #{id}")
+    int updatePrimaryAgent(@Param("id") Long id, @Param("agentId") Long agentId);
+
     /** 各状态计数，供 Dashboard 与任务列表页顶部汇总。 */
     @Select("SELECT status, COUNT(*) AS c FROM hub_task GROUP BY status")
     List<java.util.Map<String, Object>> countByStatus();
-
     @Select("SELECT COUNT(*) FROM hub_task WHERE status = 'RUNNING'")
     int countRunning();
 

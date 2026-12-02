@@ -8,6 +8,8 @@ import com.aihub.channel.mapper.ChannelSessionMapper;
 import com.aihub.channel.mapper.HubChannelMapper;
 import com.aihub.channel.service.WeChatInboundService;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +49,7 @@ public class WeChatPoller {
     private final ChannelSessionMapper sessionMapper;
     private final HubChannelMapper channelMapper;
     private final WeChatInboundService inboundService;
+    private final WeChatMediaDownloader downloader;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile Thread worker;
@@ -54,11 +57,13 @@ public class WeChatPoller {
     public WeChatPoller(ChannelCredentialMapper credentialMapper,
                         ChannelSessionMapper sessionMapper,
                         HubChannelMapper channelMapper,
-                        WeChatInboundService inboundService) {
+                        WeChatInboundService inboundService,
+                        WeChatMediaDownloader downloader) {
         this.credentialMapper = credentialMapper;
         this.sessionMapper = sessionMapper;
         this.channelMapper = channelMapper;
         this.inboundService = inboundService;
+        this.downloader = downloader;
     }
 
     /**
@@ -178,6 +183,9 @@ public class WeChatPoller {
                 continue;
             }
             String text = extractText(m);
+            // 纯图片消息的文本只有 "[图片]"；只有连占位都没有才算"没内容"。
+            // 真正判断"这张图能不能读"由 collectImages 在下载失败后给出提示，
+            // 不在这里抢着丢消息。
             if (text == null || text.isBlank()) {
                 log.debug("消息 {} 没有可处理的文本内容，跳过", m.messageId());
             } else {
@@ -211,11 +219,19 @@ public class WeChatPoller {
      */
     private void dispatch(ChannelCredential cred, ILinkTypes.WeixinMessage m, String text) {
         try {
+            // 先把图取下来再进事务：下载和解密要几秒，放在 @Transactional 的
+            // inbound 方法里会一直攥着数据库连接。
+            int declared = countImages(m);
+            List<String> images = collectImages(m);
+            String base = imageOnlyText(text, images);
+            // base 可能是 null（没有文本也没取到图），直接拼字符串会得到 "null"
+            String body = (base == null ? "" : base) + imageHint(declared, images.size());
             // context_token 与 to_user_id 要落到会话上，回复时用
             var handled = inboundService.handleWithNative(cred.getChannelId(),
                     m.fromUserId(), m.toUserId(), m.contextToken(),
                     m.messageId() == null ? null : String.valueOf(m.messageId()),
-                    text, cred.getBotToken(), cred.getBaseUrl(), cred.getBotId());
+                    body, images,
+                    cred.getBotToken(), cred.getBaseUrl(), cred.getBotId());
             if (handled.duplicate()) {
                 log.debug("消息 {} 重复，已忽略", m.messageId());
             }
@@ -224,6 +240,76 @@ public class WeChatPoller {
             // 用户那边会收到 WeChatInboundService 内部的错误回复（如果有）。
             log.warn("处理消息 {} 失败：{}", m.messageId(), e.getMessage());
         }
+    }
+
+    /** 消息里声明了几张图（不含是否取到）。 */
+    private static int countImages(ILinkTypes.WeixinMessage m) {
+        if (m.itemList() == null || m.itemList().isEmpty()) {
+            return 0;
+        }
+        int n = 0;
+        for (ILinkTypes.MessageItem it : m.itemList()) {
+            if (it.type() == ILinkTypes.ITEM_TYPE_IMAGE) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
+     * 有图没取到时，把这件事写进文本告诉模型 —— 否则模型只会看到
+     * "用户发了张图"然后凭空描述，用户还以为看懂了。
+     *
+     * <p>全取到、或压根没图时返回空串，不污染正常文本。
+     */
+    static String imageHint(int declared, int got) {
+        if (declared <= got) {
+            return "";
+        }
+        if (got == 0) {
+            return "\n（注意：用户发了 " + declared + " 张图片，但一张都没取到。"
+                    + "请直接告诉用户这次没收到图片，不要猜测图片内容。）";
+        }
+        return "\n（注意：用户发了 " + declared + " 张图片，只取到 " + got
+                + " 张，其余取不到。回答时只根据取到的这几张，并说明有图没收到。）";
+    }
+
+    /**
+     * 把消息里的图片全部下载并转成 data URL。
+     *
+     * <p>一张失败不影响其他张 —— 用户发三张图，不该因为其中一张 CDN 抖动
+     * 就整条消息作废。取到几张、原本有几张都会如实写进文本（见
+     * {@link #imageHint}），而不是假装都拿到了。
+     */
+    private List<String> collectImages(ILinkTypes.WeixinMessage m) {
+        if (m.itemList() == null || m.itemList().isEmpty()) {
+            return List.of();
+        }
+        List<String> urls = new ArrayList<>();
+        for (ILinkTypes.MessageItem it : m.itemList()) {
+            if (it.type() != ILinkTypes.ITEM_TYPE_IMAGE) {
+                continue;
+            }
+            WeChatMediaDownloader.Image img = downloader.fetch(it.imageItem());
+            if (img != null) {
+                urls.add(img.dataUrl());
+            }
+        }
+        return urls;
+    }
+
+    /**
+     * 给纯图片消息补一句人话，让模型知道"用户发了图但没打字"。
+     *
+     * <p>不能补成"这张图是什么"这种话 —— 模型会顺着它编。只陈述事实。
+     */
+    private static String imageOnlyText(String text, List<String> images) {
+        boolean placeholderOnly = text == null || text.isBlank() || "[图片]".equals(text.trim());
+        if (placeholderOnly && !images.isEmpty()) {
+            return "（用户发来 " + images.size() + " 张图片，没有附文字。请看图并说明你看到了什么，"
+                    + "如果是需要动手的事，问清楚要做什么。）";
+        }
+        return text;
     }
 
     /** 从消息里抽正文。文本直接取；语音用它自带的转文字；媒体给占位描述。 */

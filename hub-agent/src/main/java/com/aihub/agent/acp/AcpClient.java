@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
@@ -259,20 +260,39 @@ public class AcpClient implements AutoCloseable {
         return process == null ? null : process.pid();
     }
 
+    /**
+     * 关闭子进程。
+     *
+     * <p><b>必须连同后代进程一起杀</b>：我们启动的是 {@code /bin/bash -lc "opencode acp"}，
+     * 真正的 Agent 是 bash 的<b>子进程</b>。只 {@code destroy()} bash 的话，node 进程会被 init
+     * 领养后继续跑 —— 实测积累过 68 个残留 {@code codex-acp}，每个几十 MB，最后把内存吃光。
+     * 已建立的后代在 bash 死后无父可依，也无法再被我们管理，只能趁现在一并收掉。
+     */
     @Override
     public void close() {
         closed = true;
         try {
             if (process != null && process.isAlive()) {
+                // 先抓快照再动手：bash 一死，descendants() 就查不到了
+                List<ProcessHandle> kids = process.descendants().toList();
                 process.destroy();
+                for (ProcessHandle kid : kids) {
+                    kid.destroy();
+                }
                 if (!process.waitFor(3, TimeUnit.SECONDS)) {
                     process.destroyForcibly();
+                }
+                for (ProcessHandle kid : kids) {
+                    if (kid.isAlive()) {
+                        kid.destroyForcibly();
+                    }
                 }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             if (process != null) {
                 process.destroyForcibly();
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
             }
         } finally {
             readerThread.shutdownNow();

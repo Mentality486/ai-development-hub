@@ -89,7 +89,10 @@ public class CommandService {
             "修改", "改一下", "新增", "增加", "添加", "加个", "加一个", "实现", "开发", "修复",
             "优化", "重构", "写一个", "写个", "删除", "替换", "升级",
             "检查一下", "分析一下", "跑一下", "编译", "测试", "部署",
-            "找一下", "查找", "定位", "排查"
+            "找一下", "查找", "定位", "排查",
+            // 「在 XX 的 README 末尾加一行」这类是最常见的真实说法，
+            // 但逐个词穷举永远漏 —— 所以下面还有一条按"动词 + 文件"判断的兜底规则。
+            "加一行", "追加", "插入", "改成", "换成", "补上", "去掉", "删掉", "挪到", "移到"
     };
 
     /**
@@ -142,8 +145,38 @@ public class CommandService {
                 return new IntentResult(Intent.QUERY, "命中状态词：" + h, t);
             }
         }
+        // 兜底：提到具体文件 + 有改动意图 → 当建任务。
+        // 只靠关键词表永远会漏（「在 README.md 末尾加一行」这类说法没有穷举的可能），
+        // 所以要满足"两个条件同时成立"才判：单提文件名可能是在问"这文件是干什么的"，
+        // 单有动词又可能是在聊"修改"这个词本身。两个一起出现，才基本可以确定是要落地改动。
+        String file = firstFileMention(t);
+        if (file != null) {
+            for (String v : FILE_WORK_VERBS) {
+                if (t.contains(v)) {
+                    return new IntentResult(Intent.CREATE_TASK, "提到文件 " + file + " 且要" + v, t);
+                }
+            }
+        }
         // 看不出要干活，就当聊天
         return new IntentResult(Intent.CHAT, "没有动作词，按对话处理", t);
+    }
+
+    /** 常见的代码/文档文件后缀。命中即认为用户在指某个具体文件。 */
+    private static final java.util.regex.Pattern FILE_MENTION = java.util.regex.Pattern.compile(
+            "[A-Za-z0-9_\\-./]*[A-Za-z0-9_\\-]\\.(?:java|kt|xml|yml|yaml|properties|sql|md|json|"
+                    + "vue|ts|tsx|js|jsx|css|scss|html|py|sh|go|rs|txt|conf|gradle|toml)");
+
+    /**
+     * 改动类动词。与 {@link #WORK_HINTS} 不共用是刻意的：
+     * 那张表是"单独出现就够"，这张表是"必须配合具体文件名"才算。
+     */
+    private static final String[] FILE_WORK_VERBS = {
+            "加", "改", "删", "换", "插入", "追加", "补", "挪", "移", "重命名", "拆", "合并"
+    };
+
+    private static String firstFileMention(String text) {
+        java.util.regex.Matcher m = FILE_MENTION.matcher(text);
+        return m.find() ? m.group() : null;
     }
 
     /** 普通对话（不带记忆上下文）。保留给只关心会话的调用方。 */
@@ -209,6 +242,38 @@ public class CommandService {
 
         LlmClient.Result r = llmClient.chat(provider, model, messages, null, 0.7);
         history.add(LlmClient.Msg.user(userText));
+        history.add(LlmClient.Msg.assistant(r.content()));
+        return r.content();
+    }
+
+    /**
+     * 非流式对话，带图片（微信发来图片时用）。
+     *
+     * <p><b>历史里只存文本，不存图片</b>：一张图转成 base64 有几十万字符，
+     * 塞进历史后每轮对话都要重发一遍，token 成本立刻失控，而且模型也只需要
+     * 在当轮看到那张图。所以这里是"看图 → 说结果"，后续追问靠文本记忆。
+     *
+     * @param imageDataUrls 每项形如 {@code data:image/jpeg;base64,...}，可为空
+     */
+    public String chatOnceWithImages(String sessionKey, String userKey, Long projectId,
+                                     String agentKey, String userText, List<String> imageDataUrls) {
+        HubIdentity id = identityService.current();
+        String provider = id == null ? null : id.getLlmProvider();
+        String model = id == null ? null : id.getLlmModel();
+
+        List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
+        List<LlmClient.Msg> messages = new ArrayList<>();
+        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt(userKey, projectId, agentKey)));
+        int from = Math.max(0, history.size() - HISTORY_LIMIT);
+        messages.addAll(history.subList(from, history.size()));
+        boolean withImages = imageDataUrls != null && !imageDataUrls.isEmpty();
+        messages.add(withImages
+                ? LlmClient.Msg.userWithImages(userText, imageDataUrls)
+                : LlmClient.Msg.user(userText));
+
+        LlmClient.Result r = llmClient.chat(provider, model, messages, null, 0.7);
+        // 历史只记文本，并注明当时带了图，便于后续追问时模型知道上下文
+        history.add(LlmClient.Msg.user(withImages ? userText + "（附 " + imageDataUrls.size() + " 张图片）" : userText));
         history.add(LlmClient.Msg.assistant(r.content()));
         return r.content();
     }

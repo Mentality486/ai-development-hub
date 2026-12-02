@@ -251,7 +251,7 @@ public class MonitorService {
                         + "AND DATE(i.created_at) = CURDATE() "
                         + "AND NOT EXISTS (SELECT 1 FROM hub_message o WHERE o.direction = 'OUT' "
                         + "  AND o.channel_id = i.channel_id AND o.created_at > i.created_at "
-                        + "  AND o.created_at < DATE_ADD(i.created_at, INTERVAL 5 MINUTE))", Integer.class));
+                        + "  AND o.created_at < DATE_ADD(i.created_at, INTERVAL 5 MINUTE))"));
         m.put("rows", jdbc.queryForList(
                 "SELECT channel_key, display_name, status, transport, last_error, last_heartbeat_at "
                         + "FROM hub_channel ORDER BY id"));

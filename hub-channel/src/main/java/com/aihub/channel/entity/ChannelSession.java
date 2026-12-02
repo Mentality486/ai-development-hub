@@ -38,6 +38,22 @@ public class ChannelSession {
 
     private Long userId;
 
+    /**
+     * 这段对话锚定的项目（hub_project.id），NULL 表示还没确定。
+     *
+     * <p><b>为什么绑在会话上而不是绑在"小明"身上</b>：小明是研发总监，
+     * 同时管多个项目是本职。把它绑死在一个项目，换个项目就得改身份配置。
+     * 会话级绑定才是对的粒度 —— 微信里说一句"在 mgiot-pms 里改个登录"，
+     * 这段对话就锚定在那个项目，后面说"再改一下"不用重复项目名；
+     * 换个人、换个项目，各是各的会话。
+     *
+     * <p><b>为什么允许为空</b>：用户刚开口还没提项目时就该是空的。此时不许猜 ——
+     * {@code ChannelTaskRouter} 会明确反问"你要改哪个项目"，而不是拿第一个
+     * ACTIVE 项目顶上。后者会在另一个仓库里建 worktree 并真的编译，
+     * 最后报一句"改完了"，比明确拒绝更危险。
+     */
+    private Long projectId;
+
     /** ACTIVE / IDLE / CLOSED */
     private String status;
 

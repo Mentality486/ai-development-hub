@@ -86,11 +86,19 @@ public class TaskDispatcher {
     });
     private final AtomicBoolean polling = new AtomicBoolean(false);
 
+    /**
+     * 调度规则配置来源。可选：读不到就用配置文件里的 {@code hub.task.step-timeout-ms}。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
+            settingReaderProvider;
+
     public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
                           TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
                           AgentRunMapper runMapper, AgentExecutionService executionService,
                           TaskService taskService, HubProjectMapper projectMapper,
-                          ApplicationEventPublisher events) {
+                          ApplicationEventPublisher events,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
+                                  settingReaderProvider) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -100,6 +108,39 @@ public class TaskDispatcher {
         this.taskService = taskService;
         this.projectMapper = projectMapper;
         this.events = events;
+        this.settingReaderProvider = settingReaderProvider;
+    }
+
+    /**
+     * 本次执行允许的最长时间。
+     *
+     * <p>优先读「调度规则」页的配置（分钟），读不到退回 {@code hub.task.step-timeout-ms}。
+     * 每次执行都重新读，不缓存到字段：改了配置要立刻对下一个任务生效，
+     * 否则用户改完还得等重启才敢相信它生效了。
+     */
+    private long stepTimeoutMs() {
+        com.aihub.common.SettingReader r = settingReaderProvider == null
+                ? null : settingReaderProvider.getIfAvailable();
+        if (r == null) {
+            return stepTimeoutMs;
+        }
+        int minutes = r.intValue(com.aihub.common.SettingKeys.TIMEOUT_MINUTES, 0);
+        return minutes > 0 ? minutes * 60_000L : stepTimeoutMs;
+    }
+
+    /**
+     * 失败后自动重试的上限。{@code 0} 表示不自动重试。
+     *
+     * <p>每次都重新读配置而不是缓存进字段：运维把次数从 2 调到 0 之后，
+     * 下一个失败的任务就该立刻不再重试，而不是等重启。
+     */
+    private int maxAutoRetry() {
+        com.aihub.common.SettingReader r = settingReaderProvider == null
+                ? null : settingReaderProvider.getIfAvailable();
+        if (r == null) {
+            return 0;
+        }
+        return Math.max(0, r.intValue(com.aihub.common.SettingKeys.RETRY_MAX, 0));
     }
 
     /**
@@ -323,7 +364,7 @@ public class TaskDispatcher {
             AgentRun run = executionService.startRun(sessionKey, step.getDescription());
             lastStepError = null;
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已下发执行：" + run.getRunNo());
-            AgentRun finished = awaitRun(run.getId(), stepTimeoutMs);
+            AgentRun finished = awaitRun(run.getId(), stepTimeoutMs());
             step.setRunId(run.getId());
             if (finished != null && AgentRun.STATUS_SUCCESS.equals(finished.getStatus())) {
                 step.setStatus(TaskStep.SUCCESS);
@@ -598,16 +639,61 @@ public class TaskDispatcher {
                         taskAgentMapper.updateStatus(ta.getId(), TaskAgent.STATUS_FAILED);
                     }
                 });
-                if (fresh.getPrimaryAgentId() != null) {
-                    AgentRegistry a = agentMapper.selectById(fresh.getPrimaryAgentId());
-                    updateAgentStats(a, false);
-                    publishOutcome(fresh, TaskStatus.FAILED, null, reason, a);
-                } else {
-                    publishOutcome(fresh, TaskStatus.FAILED, null, reason, null);
+                AgentRegistry a = fresh.getPrimaryAgentId() == null
+                        ? null : agentMapper.selectById(fresh.getPrimaryAgentId());
+                updateAgentStats(a, false);
+
+                // 先尝试自动重试。重试成功时任务回到队列，就不再广播失败 ——
+                // 否则微信那头先收到"失败了"，几秒后又收到"成功"，用户会以为系统在抽风。
+                if (autoRetry(fresh, reason)) {
+                    return;
                 }
+                publishOutcome(fresh, TaskStatus.FAILED, null, reason, a);
             }
         } catch (RuntimeException e) {
             log.warn("标记任务失败时出错：{}", e.getMessage());
+        }
+    }
+
+    /**
+     * 按 {@code dispatch.retry.max} 自动把失败的任务放回队列。
+     *
+     * <p>只对"再试一次可能会好"的失败生效。Agent 被删、没有可调度 Agent 这类
+     * 原因不会因为多跑两遍而自愈，重试只会白烧两次执行时间和两次编译。
+     *
+     * @return true 表示已重新入队，调用方不要再当作终态处理
+     */
+    private boolean autoRetry(HubTask fresh, String reason) {
+        int max = maxAutoRetry();
+        if (!com.aihub.task.dispatch.AutoRetryPolicy.shouldRetry(max, fresh.getRetryCount(), reason)) {
+            taskService.log(fresh.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                    com.aihub.task.dispatch.AutoRetryPolicy.explain(max, fresh.getRetryCount(), reason));
+            return false;
+        }
+        try {
+            // 换一个没在这个任务上失败过的 Agent。换不了（只有它一个可用）就保持原样，
+            // 换将失败不能导致任务彻底不重试。
+            try {
+                AgentRegistry swapped = taskService.switchToUntriedAgent(fresh);
+                if (swapped != null) {
+                    log.info("任务 {} 重试换将：{}", fresh.getTaskNo(), swapped.getAgentKey());
+                }
+            } catch (RuntimeException e) {
+                log.warn("重试换将失败，用原 Agent 继续：{}", e.getMessage());
+            }
+            // retry() 内部会 bumpRetry、把失败步骤重置为 PENDING、清空上一轮错误、
+            // 迁回 QUEUED 并记日志。复用它而不是在这里手写一遍状态机，
+            // 免得"手动重试"和"自动重试"两条路径逐渐长出差异。
+            HubTask retried = taskService.retry(fresh.getTaskNo());
+            taskService.log(fresh.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                    "已自动重新入队（第 " + retried.getRetryCount() + "/" + max + " 次），"
+                            + "上次失败原因：" + truncate(reason, 500));
+            log.info("任务 {} 失败后自动重试（第 {}/{} 次）", fresh.getTaskNo(), retried.getRetryCount(), max);
+            return true;
+        } catch (RuntimeException e) {
+            // 自动重试失败不能连带把任务卡住 —— 原样当作普通失败收尾。
+            log.warn("自动重试失败，按普通失败处理：{}", e.getMessage());
+            return false;
         }
     }
 

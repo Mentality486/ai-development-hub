@@ -116,10 +116,20 @@ public final class ILinkTypes {
     public record TextItem(String text) {
     }
 
-    /** 媒体引用。自研版目前不处理媒体内容，只保留结构以便如实识别"这是张图"。 */
+    /**
+     * 媒体引用。
+     *
+     * <p>{@code encryptQueryParam} 是下载凭证（拼到 CDN 的 download 接口上），
+     * {@code aesKey} 是解密用的密钥（两种编码都有，见 WeChatMediaDownloader#decodeKey）。
+     */
     public record MediaInfo(String encryptQueryParam, String aesKey, Integer encryptType) {
     }
 
+    /**
+     * 图片。
+     *
+     * <p>{@code aesKey} 是 32 位十六进制直给的那种，优先级高于 {@code media.aesKey()}。
+     */
     public record ImageItem(String url, MediaInfo media, String aesKey, Integer midSize) {
     }
 
