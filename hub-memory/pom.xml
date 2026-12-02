@@ -11,5 +11,12 @@
     <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><optional>true</optional></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-common</artifactId><version>${project.version}</version></dependency>
+    <!-- MyBatis-Plus：BaseMapper 与 @TableName -->
+    <dependency>
+      <groupId>com.baomidou</groupId>
+      <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+    </dependency>
+    <!-- @Transactional 在 spring-tx 里（starter-jdbc 会带，但显式声明更清楚） -->
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId></dependency>
   </dependencies>
 </project>

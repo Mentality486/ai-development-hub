@@ -7,6 +7,25 @@
   <artifactId>hub-server</artifactId>
   <name>hub-server</name>
   <build>
+    <!--
+      把仓库根的 database/flyway 直接打进 classpath，而不是靠人手复制到
+      src/main/resources 下。
+
+      起因：V14__memory_center.sql 写完之后忘了再复制一份，启动时 Flyway
+      扫不到它，hub_memory 表根本没建，应用表面上正常启动、只在访问记忆
+      功能时打一串"表不存在"。这种"文件写好了但没生效"的漏，靠记得做是
+      靠不住的 —— 让构建来保证它。
+    -->
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <resource>
+        <directory>${project.basedir}/../database/flyway</directory>
+        <targetPath>database/flyway</targetPath>
+        <filtering>false</filtering>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.springframework.boot</groupId>

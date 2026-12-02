@@ -1,0 +1,210 @@
+package com.aihub.approval.service;
+
+import com.aihub.approval.entity.Approval;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.aihub.agent.runtime.PermissionPolicy;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 审批闸门的三层策略。
+ *
+ * <p>核心要钉住一件事：<b>路径越界绝不能靠审批突破</b>。
+ * 如果"批一下就能写到工作目录之外"，那工作区隔离形同虚设 ——
+ * 审批是给"危险但合法"的操作开的口子，不是给越权开的口子。
+ */
+class ApprovalGateTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String ROOT = "/home/wangchong/ai-hub/worktrees/task-1";
+
+    private JsonNode req(String json) throws Exception {
+        return MAPPER.readTree(json);
+    }
+
+    private ApprovalGate gate(ApprovalService svc) {
+        return new ApprovalGate(svc, new PermissionPolicy());
+    }
+
+    @Test
+    @DisplayName("工作区内编辑直接放行，不产生审批单")
+    void allowsNormalEdit() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        JsonNode params = req("""
+                {"toolCall":{"kind":"edit","locations":[{"path":"%s/Calc.java"}]}}
+                """.formatted(ROOT));
+
+        var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "claude-code");
+        assertTrue(v.allowed());
+        assertFalse(v.hardDenied());
+        // 普通编辑不该建单 —— 建了就等于每个改动都要人批，根本没法用
+        verify(svc, never()).request(anyString(), anyString(), any(), anyString(), any(),
+                anyString(), any(), anyLong(), any(), anyLong(), any(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("路径越界是硬拒绝，连审批单都不给建")
+    void boundaryViolationIsHardDenied() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        JsonNode params = req("""
+                {"toolCall":{"kind":"edit","locations":[{"path":"/etc/passwd"}]}}
+                """);
+
+        var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
+        assertFalse(v.allowed());
+        assertTrue(v.hardDenied(), "路径越界必须是硬拒绝");
+        assertTrue(v.reason().contains("工作目录之外"), v.reason());
+        // 这条最关键：越界不能走审批流程，否则"批一下就允许写外面"，
+        // 工作区隔离就白做了。
+        verify(svc, never()).request(anyString(), anyString(), any(), anyString(), any(),
+                anyString(), any(), anyLong(), any(), anyLong(), any(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("git push 会建审批单并挂起，不是直接拒")
+    void dangerousCommandNeedsApproval() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        Approval pending = new Approval();
+        pending.setApprovalNo("APR-10001");
+        pending.setStatus(Approval.STATUS_PENDING);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(pending);
+
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"git push origin main"}}}
+                """);
+
+        var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
+        assertFalse(v.allowed());
+        assertFalse(v.hardDenied(), "这不是硬拒绝，是可以走审批的");
+        assertTrue(v.reason().contains("APR-10001"), v.reason());
+        assertTrue(v.approval() != null);
+        // 类型要判对：push 与普通危险命令在页面上分组不同
+        verify(svc).request(eq(Approval.TYPE_PUSH), anyString(), any(), anyString(), any(),
+                eq(Approval.REQUESTER_AGENT), eq("codex"), eq(100L), eq("TASK-1"),
+                eq(1L), isNull(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("同一张单之前批过了，重试时直接放行 —— 不让 Agent 白等一轮")
+    void approvedBeforeMeansAllow() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        Approval approved = new Approval();
+        approved.setApprovalNo("APR-10002");
+        approved.setStatus(Approval.STATUS_APPROVED);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(approved);
+
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"git push origin task/1"}}}
+                """);
+
+        var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
+        assertTrue(v.allowed());
+        assertTrue(v.reason().contains("已获批准"), v.reason());
+    }
+
+    @Test
+    @DisplayName("同一张单之前被驳回过，重试时仍然拒绝并说明")
+    void rejectedBeforeMeansDeny() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        Approval rejected = new Approval();
+        rejected.setApprovalNo("APR-10003");
+        rejected.setStatus(Approval.STATUS_REJECTED);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(rejected);
+
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"mvn deploy"}}}
+                """);
+
+        var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
+        assertFalse(v.allowed());
+        assertTrue(v.reason().contains("已驳回"), v.reason());
+    }
+
+    @Test
+    @DisplayName("生产库操作归为 DB_WRITE，风险等级 HIGH 以上")
+    void classifiesDbWrite() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        Approval pending = new Approval();
+        pending.setStatus(Approval.STATUS_PENDING);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(pending);
+
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"mysql -h 10.7.0.185 -u root -p pms_db"}}}
+                """);
+        gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
+
+        verify(svc).request(eq(Approval.TYPE_DB_WRITE), anyString(), any(),
+                eq(Approval.RISK_HIGH), any(), anyString(), any(), anyLong(), any(),
+                anyLong(), any(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("强制推送 / flushall 归为 CRITICAL —— 不可逆的操作要最高级告警")
+    void criticalRiskForIrreversible() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        Approval pending = new Approval();
+        pending.setStatus(Approval.STATUS_PENDING);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(pending);
+
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"git push -f origin main"}}}
+                """);
+        gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
+
+        verify(svc).request(anyString(), anyString(), any(), eq(Approval.RISK_CRITICAL),
+                any(), anyString(), any(), anyLong(), any(), anyLong(), any(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("isBoundaryViolation 只认越界类措辞，不把普通拒绝也当硬拒绝")
+    void boundaryDetection() {
+        assertTrue(ApprovalGate.isBoundaryViolation("拒绝：目标路径在工作目录之外 /etc/passwd"));
+        assertTrue(ApprovalGate.isBoundaryViolation("拒绝：删除/移动未提供可校验的路径"));
+        assertFalse(ApprovalGate.isBoundaryViolation(
+                "拒绝危险命令（命中规则 \"git push\"）：git push origin main"));
+        assertFalse(ApprovalGate.isBoundaryViolation(null));
+    }
+
+    @Test
+    @DisplayName("幂等键对同一执行+同一命令稳定，换执行会变")
+    void dedupKeyStable() {
+        String k1 = ApprovalService.dedupKey(1L, "git push origin main");
+        String k2 = ApprovalService.dedupKey(1L, "git push origin main");
+        org.junit.jupiter.api.Assertions.assertEquals(k1, k2, "同输入必须稳定，否则每次重试都建新单");
+        org.junit.jupiter.api.Assertions.assertNotEquals(k1,
+                ApprovalService.dedupKey(2L, "git push origin main"),
+                "换一次执行应能重新申请");
+        org.junit.jupiter.api.Assertions.assertNotEquals(k1,
+                ApprovalService.dedupKey(1L, "git push origin other"),
+                "不同命令不能撞键");
+    }
+
+    @Test
+    @DisplayName("状态中文名齐全，不出现「null」")
+    void statusLabels() {
+        org.junit.jupiter.api.Assertions.assertEquals("待审批", ApprovalService.label(Approval.STATUS_PENDING));
+        org.junit.jupiter.api.Assertions.assertEquals("已批准", ApprovalService.label(Approval.STATUS_APPROVED));
+        org.junit.jupiter.api.Assertions.assertEquals("已驳回", ApprovalService.label(Approval.STATUS_REJECTED));
+        org.junit.jupiter.api.Assertions.assertEquals("已过期", ApprovalService.label(Approval.STATUS_EXPIRED));
+        org.junit.jupiter.api.Assertions.assertEquals("已撤销", ApprovalService.label(Approval.STATUS_CANCELLED));
+    }
+}

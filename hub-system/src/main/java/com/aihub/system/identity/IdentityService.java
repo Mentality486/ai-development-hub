@@ -10,6 +10,8 @@ import com.aihub.system.mapper.LlmModelOptionMapper;
 import com.aihub.system.mapper.LlmProviderMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.aihub.common.MemoryRecaller;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -45,12 +47,22 @@ public class IdentityService {
     private final LlmModelOptionMapper modelOptionMapper;
     private final LlmProviderMapper providerMapper;
 
+    /**
+     * 记忆召回器。
+     *
+     * <p>用 {@code ObjectProvider} 而不是直接注入：hub-memory 是可选模块，
+     * 只用 hub-system 的单元测试里没有这个 bean，硬注入会让测试起不来。
+     */
+    private final ObjectProvider<MemoryRecaller> memoryRecaller;
+
     public IdentityService(HubIdentityMapper identityMapper,
                            LlmModelOptionMapper modelOptionMapper,
-                           LlmProviderMapper providerMapper) {
+                           LlmProviderMapper providerMapper,
+                           ObjectProvider<MemoryRecaller> memoryRecaller) {
         this.identityMapper = identityMapper;
         this.modelOptionMapper = modelOptionMapper;
         this.providerMapper = providerMapper;
+        this.memoryRecaller = memoryRecaller;
     }
 
     /** 当前在用的身份。库还没初始化时返回 null，调用方要判空。 */
@@ -284,6 +296,23 @@ public class IdentityService {
      * 沟通风格当成最高指令，一上来就说"好的老板"而忽略了规则约束。
      */
     public String buildSystemPrompt() {
+        return buildSystemPrompt(null, null, null);
+    }
+
+    /**
+     * 组装 system prompt（带记忆召回）。
+     *
+     * <p>顺序有讲究：先在 system 里给身份和规则，再给"说话方式"。逆过来模型容易把
+     * 沟通风格当成最高指令，一上来就说"好的老板"而忽略了规则约束。
+     *
+     * <p>记忆放在<b>规则之后、Agent 清单之前</b>：规则是硬约束，不能被记忆覆盖；
+     * 而记忆来自长期积累，比 Agent 能力描述更贴近"这个团队怎么做事"。
+     *
+     * @param userKey   当前用户标识，用于取用户层记忆
+     * @param projectId 当前项目 id，用于取项目层记忆
+     * @param agentKey  当前 Agent，用于取 Agent 层记忆
+     */
+    public String buildSystemPrompt(String userKey, Long projectId, String agentKey) {
         HubIdentity id = current();
         StringBuilder sb = new StringBuilder();
 
@@ -299,6 +328,16 @@ public class IdentityService {
         appendFile(sb, "【你的性格】", id == null ? null : id.getPersonalityPath());
         appendFile(sb, "【必须遵守的规则】", id == null ? null : id.getRulesPath());
 
+        // 记忆：召回失败或没有记忆时不加这一段，不占上下文也不留空标题
+        String memory = recallMemory(userKey, projectId, agentKey);
+        if (!memory.isBlank()) {
+            sb.append("\n【你记得的事】\n");
+            sb.append("下面是从过往工作中积累的记忆，是你的经验来源。");
+            sb.append("它们来自真人确认或真实执行，比你的猜测可靠；");
+            sb.append("但如果与当前实际情况冲突，以实际看到的为准，并说明记忆已过时。\n");
+            sb.append(memory);
+        }
+
         sb.append("\n【当前可用的执行 Agent】\n");
         sb.append("你可以把活派给下面的执行 Agent，它们的真实能力以系统给出的状态为准：\n");
         sb.append("- Claude Code：Java / Spring Boot 开发、复杂重构、代码阅读、架构分析\n");
@@ -312,6 +351,29 @@ public class IdentityService {
         sb.append("4. 不确定的技术细节先说不确定，不要猜一个听起来合理的答案。\n");
 
         return sb.toString();
+    }
+
+    /**
+     * 召回记忆。用 {@code ObjectProvider} 而不是构造注入：
+     * hub-memory 是可选模块，没装时（或单测里）不能因此启动失败。
+     */
+    private String recallMemory(String userKey, Long projectId, String agentKey) {
+        if (memoryRecaller == null) {
+            // 测试里直接 new 出来的实例没有这个依赖，正常情形
+            return "";
+        }
+        try {
+            MemoryRecaller r = memoryRecaller.getIfAvailable();
+            if (r == null || !r.available()) {
+                return "";
+            }
+            String s = r.recall(userKey, projectId, agentKey);
+            return s == null ? "" : s;
+        } catch (Exception e) {
+            // 记忆读失败绝不能让对话挂掉 —— 它是增强项，不是主流程
+            log.warn("召回记忆失败，本次不带记忆：{}", e.getMessage());
+            return "";
+        }
     }
 
     private void appendFile(StringBuilder sb, String header, String pathText) {

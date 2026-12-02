@@ -13,5 +13,8 @@
     <dependency><groupId>com.aihub</groupId><artifactId>hub-common</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-agent</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-task</artifactId><version>${project.version}</version></dependency>
+    <!-- 监控只读 SQL：用 JdbcTemplate 而不是各模块的 Service，
+         否则 hub-monitor 要依赖全部业务模块，模块图会缠成一团。 -->
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-jdbc</artifactId></dependency>
   </dependencies>
 </project>

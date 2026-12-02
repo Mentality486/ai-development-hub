@@ -66,6 +66,20 @@ public class AgentExecutionService {
     /** ACP 权限请求的审批策略：路径越界即拒，危险命令即拒，工作区内编辑放行。 */
     private final PermissionPolicy permissionPolicy;
 
+    /**
+     * 审批裁决者（可选）。
+     *
+     * <p>没有实现时（例如单独跑 hub-agent 的测试）走纯 {@link PermissionPolicy}，
+     * 危险命令一律拒绝 —— 缺省必须是拒绝而不是放行。
+     * 有实现时（hub-server 里注入 ApprovalGate），危险命令会挂起等人工批准。
+     *
+     * <p>用 {@code ObjectProvider} 注入而不是构造器必填：审批模块是上层，
+     * 让下层强依赖上层会形成循环依赖（hub-approval → hub-agent → hub-approval）。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private org.springframework.beans.factory.ObjectProvider<PermissionApprover> approverProvider;
+
     /** 单次执行超时。超过即发 session/cancel，仍不返回则判 TIMEOUT。 */
     @Value("${hub.agent.run-timeout-ms:1800000}")
     private long runTimeoutMs;
@@ -501,25 +515,50 @@ public class AgentExecutionService {
                     }
                     case "session/request_permission" -> {
                         // 实测：Codex 改文件前必定先问；一律回 cancelled 会让它"想改但没人批"，
-                        // 任务表面成功、实际零改动。这里交给策略类按路径与动作类型判定。
-                        PermissionPolicy.Decision d = permissionPolicy.decide(params, root);
-                        permissionPolicy.auditLog(root, "request_permission", d);
+                        // 任务表面成功、实际零改动。
+                        //
+                        // 两级裁决：
+                        //   有 ApprovalGate 时 → 危险命令建审批单并挂起（等人在后台点同意）；
+                        //   没有时（单测/独立运行）→ 退回 PermissionPolicy，危险命令一律拒绝。
+                        PermissionApprover approver = approverProvider == null
+                                ? null : approverProvider.getIfAvailable();
+                        boolean allowed;
+                        String reason;
+                        String pendingRef = null;
+
+                        if (approver != null) {
+                            var v = approver.decide(params, root,
+                                    ctx == null || ctx.run == null ? null : ctx.run.getId(),
+                                    ctx == null || ctx.session == null ? null : ctx.session.getAgentKey());
+                            allowed = v.allowed();
+                            reason = v.reason();
+                            pendingRef = v.pending();
+                        } else {
+                            PermissionPolicy.Decision d = permissionPolicy.decide(params, root);
+                            permissionPolicy.auditLog(root, "request_permission", d);
+                            allowed = d.allowed();
+                            reason = d.reason();
+                        }
+
                         ObjectNode result = MAPPER.createObjectNode();
                         JsonNode options = params.path("options");
-                        String optionId = permissionPolicy.pickOptionId(options, d.allowed());
-                        if (d.allowed() && optionId != null) {
+                        String optionId = permissionPolicy.pickOptionId(options, allowed);
+                        if (allowed && optionId != null) {
                             result.putObject("outcome")
                                     .put("outcome", "selected")
                                     .put("optionId", optionId);
                             if (ctx != null) {
                                 ctx.log(AgentRunLog.KIND_PERMISSION,
-                                        "已批准：" + d.reason() + "（optionId=" + optionId + "）");
+                                        "已批准：" + reason + "（optionId=" + optionId + "）");
                             }
                         } else {
                             result.putObject("outcome").put("outcome", "cancelled");
                             if (ctx != null) {
-                                ctx.log(AgentRunLog.KIND_PERMISSION,
-                                        "已拒绝：" + d.reason() + (d.risky() ? " ⚠ 高危" : ""));
+                                // 挂起等审批与"被拒绝"是两件事，日志里必须区分 ——
+                                // 都写"已拒绝"的话，人会以为操作被系统否了，
+                                // 而不是"还在等他点同意"。
+                                String prefix = pendingRef != null ? "等待审批（" + pendingRef + "）：" : "已拒绝：";
+                                ctx.log(AgentRunLog.KIND_PERMISSION, prefix + reason);
                             }
                         }
                         pooled.client().reply(id, result);

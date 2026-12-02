@@ -122,15 +122,27 @@ public class CommandService {
         return new IntentResult(Intent.CHAT, "没有动作词，按对话处理", t);
     }
 
-    /** 普通对话：带身份与历史上下文，流式返回。 */
+    /** 普通对话（不带记忆上下文）。保留给只关心会话的调用方。 */
     public String chat(String sessionKey, String userText, java.util.function.Consumer<String> onDelta) {
+        return chat(sessionKey, null, null, null, userText, onDelta);
+    }
+
+    /**
+     * 普通对话：带身份、记忆与历史上下文，流式返回。
+     *
+     * @param userKey   用户标识（系统用户 id 或渠道标识），用于取用户层记忆
+     * @param projectId 项目 id，用于取项目层记忆
+     * @param agentKey  Agent，用于取 Agent 层记忆
+     */
+    public String chat(String sessionKey, String userKey, Long projectId, String agentKey,
+                       String userText, java.util.function.Consumer<String> onDelta) {
         HubIdentity id = identityService.current();
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
 
         List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
         List<LlmClient.Msg> messages = new ArrayList<>();
-        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt()));
+        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt(userKey, projectId, agentKey)));
         // 只取最近 HISTORY_LIMIT 条，且必须成对（user/assistant 交替），
         // 否则部分网关会因为"连续两条 user"报 400。
         int from = Math.max(0, history.size() - HISTORY_LIMIT);
@@ -147,15 +159,26 @@ public class CommandService {
         return reply;
     }
 
-    /** 非流式对话，给微信这类不支持 SSE 的通道用。 */
+    /** 非流式对话（不带记忆上下文）。 */
     public String chatOnce(String sessionKey, String userText) {
+        return chatOnce(sessionKey, null, null, null, userText);
+    }
+
+    /**
+     * 非流式对话，给微信这类不支持 SSE 的通道用。
+     *
+     * <p>带记忆上下文的重载：微信侧要按「这个微信号 / 这个项目」取记忆，
+     * 否则小明永远记不住同一个人之前交代过什么。
+     */
+    public String chatOnce(String sessionKey, String userKey, Long projectId, String agentKey,
+                           String userText) {
         HubIdentity id = identityService.current();
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
 
         List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
         List<LlmClient.Msg> messages = new ArrayList<>();
-        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt()));
+        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt(userKey, projectId, agentKey)));
         int from = Math.max(0, history.size() - HISTORY_LIMIT);
         messages.addAll(history.subList(from, history.size()));
         messages.add(LlmClient.Msg.user(userText));

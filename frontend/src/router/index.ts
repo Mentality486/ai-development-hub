@@ -18,7 +18,10 @@ const routes: RouteRecordRaw[] = [
       { path: 'tasks', name: 'tasks', component: () => import('@/views/task/TaskList.vue'), meta: { title: '任务管理' } },
       { path: 'tasks/:taskNo', name: 'task-detail', component: () => import('@/views/task/TaskDetail.vue'), meta: { title: '任务详情' } },
       { path: 'projects', name: 'projects', component: () => import('@/views/project/ProjectList.vue'), meta: { title: '项目管理' } },
-      { path: 'wechat', name: 'wechat', component: () => import('@/views/channel/WeChat.vue'), meta: { title: '微信连接' } }
+      { path: 'wechat', name: 'wechat', component: () => import('@/views/channel/WeChat.vue'), meta: { title: '微信连接' } },
+      { path: 'approvals', name: 'approvals', component: () => import('@/views/approval/ApprovalList.vue'), meta: { title: '审批中心' } },
+      { path: 'memories', name: 'memories', component: () => import('@/views/memory/MemoryList.vue'), meta: { title: '记忆管理' } },
+      { path: 'monitor', name: 'monitor', component: () => import('@/views/monitor/Monitor.vue'), meta: { title: '运行监控' } }
     ]
   }
 ]

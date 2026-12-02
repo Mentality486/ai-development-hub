@@ -1,0 +1,355 @@
+package com.aihub.memory.service;
+
+import com.aihub.common.BusinessException;
+import com.aihub.common.ErrorCode;
+import com.aihub.memory.entity.Memory;
+import com.aihub.memory.mapper.MemoryMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 记忆中心。
+ *
+ * <p>两类用途：
+ * <ol>
+ *   <li><b>注入</b> —— {@link #recall} 把相关记忆拼成一段文本给系统提示词用</li>
+ *   <li><b>管理</b> —— 增删改查、归档、导出 Markdown，供人在后台 review</li>
+ * </ol>
+ *
+ * <p><b>为什么注入要分预算而不是全塞</b>：记忆只增不减，全量注入会撑爆上下文，
+ * 而且大部分与当前任务无关。这里按层分配条数（系统 > 用户 > 项目 > Agent），
+ * 每层内部按重要度取。这样总量可控，且"越共通的记忆越优先"。
+ */
+@Service
+public class MemoryService {
+
+    private static final Logger log = LoggerFactory.getLogger(MemoryService.class);
+
+    /** 每层注入的默认条数上限。可由配置覆盖。 */
+    private static final int PER_SCOPE_LIMIT = 8;
+
+    /** 单条记忆注入时的截断长度 —— 有人会把整篇文档贴进 content。 */
+    private static final int PER_ITEM_CHARS = 500;
+
+    /** 注入文本总长度上限，超出就截断并注明。 */
+    private static final int TOTAL_CHARS = 3000;
+
+    private final MemoryMapper mapper;
+
+    public MemoryService(MemoryMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    // ------------------------------------------------------------------ 注入
+
+    /**
+     * 召回并拼装记忆文本，供系统提示词使用。
+     *
+     * @param userKey   当前用户标识（可空）。系统用户传 id，微信用户传 "wx:xxx"
+     * @param projectId 当前项目 id（可空）
+     * @param agentKey  当前 Agent key（可空）
+     * @return 拼好的文本；没有任何记忆时返回空串（调用方据此决定不加这一段）
+     */
+    public String recall(String userKey, Long projectId, String agentKey) {
+        List<Memory> picked = new ArrayList<>();
+
+        // 顺序即优先级：系统层最通用，排最前；任务层太具体，不参与通用召回
+        picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_SYSTEM, Memory.GLOBAL_KEY, PER_SCOPE_LIMIT)));
+        picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_SYSTEM, PER_SCOPE_LIMIT)));
+
+        if (userKey != null && !userKey.isBlank()) {
+            picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_USER, userKey, PER_SCOPE_LIMIT)));
+        }
+        picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_USER, PER_SCOPE_LIMIT)));
+
+        if (projectId != null) {
+            picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_PROJECT, String.valueOf(projectId), PER_SCOPE_LIMIT)));
+        }
+        picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_PROJECT, PER_SCOPE_LIMIT)));
+
+        if (agentKey != null && !agentKey.isBlank()) {
+            picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_AGENT, agentKey, PER_SCOPE_LIMIT)));
+        }
+
+        if (picked.isEmpty()) {
+            return "";
+        }
+
+        // 同一 id 可能被 selectActive 和 selectGeneric 各取一次（scope_key 为空串时不会，
+        // 但防御性地去重，避免 prompt 里出现两条一模一样的记忆）
+        Map<Long, Memory> uniq = new LinkedHashMap<>();
+        for (Memory m : picked) {
+            uniq.putIfAbsent(m.getId(), m);
+        }
+        List<Memory> list = new ArrayList<>(uniq.values());
+
+        StringBuilder sb = new StringBuilder();
+        List<Long> hitIds = new ArrayList<>();
+        for (Memory m : list) {
+            String line = "- " + m.getTitle() + "：" + shrink(m.getContent());
+            if (sb.length() + line.length() > TOTAL_CHARS) {
+                sb.append("- （还有 ").append(list.size() - hitIds.size())
+                        .append(" 条记忆因篇幅未列出，可在「记忆」页查看）\n");
+                break;
+            }
+            sb.append(line).append('\n');
+            hitIds.add(m.getId());
+        }
+
+        // 记录命中：这是"这条记忆到底有用吗"的唯一依据
+        if (!hitIds.isEmpty()) {
+            try {
+                mapper.markHits(hitIds);
+            } catch (Exception e) {
+                // 计数失败不该影响对话本身 —— 记忆注入是增强，不是主流程
+                log.warn("记忆命中计数失败：{}", e.getMessage());
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 单条过长时截断并注明，让人知道原文还有更多。 */
+    private String shrink(String content) {
+        if (content == null) {
+            return "";
+        }
+        String oneLine = content.replace('\n', ' ').trim();
+        if (oneLine.length() <= PER_ITEM_CHARS) {
+            return oneLine;
+        }
+        return oneLine.substring(0, PER_ITEM_CHARS) + "…（原文更长）";
+    }
+
+    /** 某一层查询失败不该让整个对话挂掉。 */
+    private List<Memory> safe(java.util.function.Supplier<List<Memory>> q) {
+        try {
+            return q.get();
+        } catch (Exception e) {
+            log.warn("查询记忆失败，已跳过该层：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    // ------------------------------------------------------------------ 管理
+
+    public List<Memory> page(String scope, String scopeKey, String status, String keyword, int page, int size) {
+        int p = Math.max(1, page);
+        int s = Math.min(Math.max(1, size), 200);
+        return mapper.selectPage(blankToNull(scope), blankToNull(scopeKey), blankToNull(status),
+                blankToNull(keyword), (p - 1) * s, s);
+    }
+
+    public long count(String scope, String scopeKey, String status, String keyword) {
+        return mapper.countPage(blankToNull(scope), blankToNull(scopeKey), blankToNull(status),
+                blankToNull(keyword));
+    }
+
+    public Memory get(Long id) {
+        Memory m = mapper.selectById(id);
+        if (m == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "记忆不存在");
+        }
+        return m;
+    }
+
+    /**
+     * 新建记忆。
+     *
+     * <p>{@code MemoryGuard.assertClean} 在写库之前 —— 校验放在这里而不是前端，
+     * 是因为接口也能被直接调（微信侧、脚本侧），前端的校验挡不住它们。
+     */
+    @Transactional
+    public Memory create(Memory m, String operator) {
+        validate(m);
+        MemoryGuard.assertClean(m.getTitle(), m.getContent());
+
+        m.setId(null);
+        m.setScope(normalizeScope(m.getScope()));
+        m.setScopeKey(m.getScopeKey() == null ? "" : m.getScopeKey().trim());
+        m.setSource(m.getSource() == null ? Memory.SOURCE_MANUAL : m.getSource());
+        m.setImportance(clampImportance(m.getImportance()));
+        m.setStatus(m.getStatus() == null ? Memory.STATUS_ACTIVE : m.getStatus());
+        m.setHitCount(0);
+        m.setCreatedBy(operator);
+        mapper.insert(m);
+        log.info("新增记忆 #{} [{}:{}] {}", m.getId(), m.getScope(), m.getScopeKey(), m.getTitle());
+        return m;
+    }
+
+    @Transactional
+    public Memory update(Long id, Memory patch, String operator) {
+        Memory old = get(id);
+        // 只覆盖显式给了的字段：null 代表"这次不打算改这个字段"，
+        // 直接整体覆盖会把没传的字段清空
+        if (patch.getTitle() != null) {
+            old.setTitle(patch.getTitle());
+        }
+        if (patch.getContent() != null) {
+            old.setContent(patch.getContent());
+        }
+        if (patch.getTags() != null) {
+            old.setTags(patch.getTags());
+        }
+        if (patch.getImportance() != null) {
+            old.setImportance(clampImportance(patch.getImportance()));
+        }
+        if (patch.getStatus() != null) {
+            old.setStatus(patch.getStatus());
+        }
+        if (patch.getScopeKey() != null) {
+            old.setScopeKey(patch.getScopeKey().trim());
+        }
+        validate(old);
+        // 修改也要过一遍：可以绕过新增校验的话，那层拦截等于没有
+        MemoryGuard.assertClean(old.getTitle(), old.getContent());
+
+        mapper.updateById(old);
+        log.info("修改记忆 #{}（操作人 {}）", id, operator);
+        return old;
+    }
+
+    /** 归档。不物理删除 —— 记忆是经验，删了就找不回来了。 */
+    @Transactional
+    public void archive(Long id, String operator) {
+        Memory m = get(id);
+        m.setStatus(Memory.STATUS_ARCHIVED);
+        mapper.updateById(m);
+        log.info("归档记忆 #{}（操作人 {}）", id, operator);
+    }
+
+    /** 恢复。 */
+    @Transactional
+    public void restore(Long id, String operator) {
+        Memory m = get(id);
+        m.setStatus(Memory.STATUS_ACTIVE);
+        mapper.updateById(m);
+        log.info("恢复记忆 #{}（操作人 {}）", id, operator);
+    }
+
+    /**
+     * 物理删除。
+     *
+     * <p>只在"确实要抹掉"时用（比如误把敏感信息写了进去 —— 归档还留着原文）。
+     * 界面上默认给的是「归档」，删除要额外确认。
+     */
+    @Transactional
+    public void delete(Long id, String operator) {
+        get(id);
+        mapper.deleteById(id);
+        log.warn("物理删除记忆 #{}（操作人 {}）—— 此操作不可恢复", id, operator);
+    }
+
+    /** 各层条数，给页面上的分布用。 */
+    public Map<String, Long> distribution() {
+        Map<String, Long> m = new LinkedHashMap<>();
+        // 固定顺序，前端不用自己排
+        for (String s : List.of(Memory.SCOPE_SYSTEM, Memory.SCOPE_USER, Memory.SCOPE_PROJECT,
+                Memory.SCOPE_AGENT, Memory.SCOPE_TASK)) {
+            m.put(s, 0L);
+        }
+        try {
+            for (Map<String, Object> row : mapper.countByScope()) {
+                Object k = row.get("k");
+                Object v = row.get("v");
+                if (k != null) {
+                    m.put(String.valueOf(k), v == null ? 0L : ((Number) v).longValue());
+                }
+            }
+        } catch (Exception e) {
+            log.warn("统计记忆分布失败：{}", e.getMessage());
+        }
+        return m;
+    }
+
+    /**
+     * 导出为 Markdown，供人 review 与存档。
+     *
+     * <p>需求要求"Markdown + MySQL"，这里的定位是：DB 是唯一真源，
+     * Markdown 是只读镜像。反过来的话要自己实现并发写与索引，等于重造数据库。
+     */
+    public String exportMarkdown() {
+        List<Memory> all = mapper.selectPage(null, null, Memory.STATUS_ACTIVE, null, 0, 2000);
+        StringBuilder sb = new StringBuilder();
+        sb.append("# 小明的工作记忆\n\n");
+        sb.append("> 由系统从数据库导出，请勿手工修改本文件后再导入 ——");
+        sb.append("页面上的修改是唯一入口。\n\n");
+
+        Map<String, List<Memory>> byScope = new LinkedHashMap<>();
+        for (Memory m : all) {
+            byScope.computeIfAbsent(m.getScope(), k -> new ArrayList<>()).add(m);
+        }
+        String[] titles = {"SYSTEM", "USER", "PROJECT", "AGENT", "TASK"};
+        String[] heads = {"系统记忆", "用户记忆", "项目记忆", "Agent 记忆", "任务记忆"};
+        for (int i = 0; i < titles.length; i++) {
+            List<Memory> list = byScope.get(titles[i]);
+            if (list == null || list.isEmpty()) {
+                continue;
+            }
+            sb.append("## ").append(heads[i]).append("\n\n");
+            for (Memory m : list) {
+                sb.append("### ").append(m.getTitle());
+                if (m.getImportance() != null) {
+                    sb.append("  `重要度 ").append(m.getImportance()).append("`");
+                }
+                sb.append("\n\n").append(m.getContent()).append("\n\n");
+                if (m.getTags() != null && !m.getTags().isBlank()) {
+                    sb.append("标签：").append(m.getTags()).append("\n\n");
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ 校验
+
+    private void validate(Memory m) {
+        if (m.getScope() == null || m.getScope().isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "必须指定记忆层级（scope）");
+        }
+        if (m.getTitle() == null || m.getTitle().isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "记忆必须有标题");
+        }
+        if (m.getTitle().length() > 200) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "标题不能超过 200 字");
+        }
+        if (m.getContent() == null || m.getContent().isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "记忆内容不能为空");
+        }
+        // SYSTEM 层的归属键必须是 global —— 允许别的值会让系统层被拆散，
+        // 而注入时只查 global，那些记忆就永远不会生效
+        if (Memory.SCOPE_SYSTEM.equals(m.getScope())
+                && m.getScopeKey() != null && !m.getScopeKey().isBlank()
+                && !Memory.GLOBAL_KEY.equals(m.getScopeKey())) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "系统层记忆的归属键只能是 global");
+        }
+    }
+
+    private String normalizeScope(String scope) {
+        String s = scope == null ? "" : scope.trim().toUpperCase();
+        return switch (s) {
+            case Memory.SCOPE_USER, Memory.SCOPE_PROJECT, Memory.SCOPE_AGENT,
+                 Memory.SCOPE_TASK, Memory.SCOPE_SYSTEM -> s;
+            default -> throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "未知的记忆层级：" + scope + "（可选 USER / PROJECT / AGENT / TASK / SYSTEM）");
+        };
+    }
+
+    private int clampImportance(Integer v) {
+        if (v == null) {
+            return 3;
+        }
+        return Math.min(5, Math.max(1, v));
+    }
+
+    private String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+}

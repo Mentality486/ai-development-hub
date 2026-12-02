@@ -188,6 +188,7 @@ public class WeChatLoginService {
 
         // 同一个 bot 重复登录时更新而不是新建：否则 unique(bot_id) 会撞
         ChannelCredential exist = credentialMapper.selectByBotId(r.ilinkBotId());
+        Long keepId;
         if (exist == null) {
             ChannelCredential c = new ChannelCredential();
             c.setChannelId(channel.getId());
@@ -198,6 +199,7 @@ public class WeChatLoginService {
             c.setStatus(ChannelCredential.STATUS_ACTIVE);
             c.setEnabled(1);
             credentialMapper.insert(c);
+            keepId = c.getId();
             log.info("微信登录成功，凭据已保存：{}", c.safeSummary());
         } else {
             // 重登要重置游标：换了 token 之后旧游标可能失效
@@ -211,7 +213,16 @@ public class WeChatLoginService {
             credentialMapper.updateById(exist);
             // updateById 跳过 null，游标清空必须走显式 SQL
             credentialMapper.updatePollProgress(exist.getId(), null, null);
+            keepId = exist.getId();
             log.info("微信重新登录成功，凭据已更新，游标已重置：{}", exist.safeSummary());
+        }
+
+        // 关键：同一渠道的旧凭据必须停用。换号重扫会新增一条 bot_id 不同的记录，
+        // 如果不停用旧的，库里就有两条 enabled，轮询器只取一条，很容易一直在问旧机器人 ——
+        // 用户发的消息进了新机器人，系统却毫无反应。
+        int disabled = credentialMapper.disableOthers(channel.getId(), keepId);
+        if (disabled > 0) {
+            log.info("已停用 {} 条旧的微信凭据（同一渠道只保留最新一个机器人）", disabled);
         }
 
         channelMapper.updateStatus(channel.getId(), HubChannel.STATUS_CONNECTED, null);

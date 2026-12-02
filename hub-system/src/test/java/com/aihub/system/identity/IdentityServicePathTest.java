@@ -48,9 +48,9 @@ class IdentityServicePathTest {
         }
     }
 
-    // 三个 mapper 都传 null：这里只测 writablePath() 这个纯路径判断，
-    // 不碰数据库。加了新依赖就得同步这里，否则会 NoSuchMethodError。
-    private final IdentityService service = new IdentityService(null, null, null);
+    // 三个 mapper 与记忆召回器都传 null：这里只测 writablePath() 这个纯路径判断，
+    // 不碰数据库也不拼 system prompt。加了新依赖就得同步这里，否则会 NoSuchMethodError。
+    private final IdentityService service = new IdentityService(null, null, null, null);
 
     @Test
     @DisplayName("身份目录下的文件允许写")
