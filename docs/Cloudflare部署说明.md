@@ -40,9 +40,11 @@
 
 ## 二、实际部署了什么
 
+**线上地址：<https://ai-development-hub.wangchong-aihub.workers.dev>**
+
 ```
 浏览器
-  │  https://<worker>.workers.dev
+  │  https://ai-development-hub.wangchong-aihub.workers.dev
   ▼
 Cloudflare Worker ──静态资源──► Vue 3 打包产物（在 Cloudflare 边缘）
   │
@@ -210,6 +212,61 @@ $ bash deploy/cloudflare/deploy.sh
 | `GET /api/agents` 未带 token | 200 + `{"code":401,"message":"未登录或登录已失效"}`（鉴权生效） |
 
 界面截图：`docs/shots/11-cf-local-login.png`。
+
+### 正式部署到自己的账号（已成功）
+
+`wrangler whoami` 显示已用 OAuth Token 登录（`17638357663@163.com`，Account ID
+`ada6547935ccef44613bacc3ec25b625`，含 `workers:write` / `workers_scripts:write`）。
+
+首次 `wrangler deploy` 报错：
+
+```
+You need to register a workers.dev subdomain before publishing to workers.dev
+```
+
+这是因为账号从没打开过 Workers & Pages。用 API 注册子域名后部署成功：
+
+```bash
+TOKEN=$(grep -oP 'oauth_token\s*=\s*"\K[^"]+' ~/.config/.wrangler/config/default.toml)
+AID=ada6547935ccef44613bacc3ec25b625
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"subdomain":"wangchong-aihub"}' \
+  "https://api.cloudflare.com/client/v4/accounts/$AID/workers/subdomain"
+```
+
+**线上地址：<https://ai-development-hub.wangchong-aihub.workers.dev>**
+
+```
+✨ Success! Uploaded 23 files (1.75 sec)
+Uploaded ai-development-hub (5.78 sec)
+Deployed ai-development-hub triggers (1.01 sec)
+  https://ai-development-hub.wangchong-aihub.workers.dev
+Current Version ID: ad74ee38-181e-4a2c-b731-3125bb2a5e36
+```
+
+功能验证（从 Windows 宿主机，全部通过）：
+
+| 验证项 | 结果 |
+|---|---|
+| `GET /` 静态首页 | 200，`AI 研发中枢 · 管理后台` |
+| 登录页残留凭据检查 | clean（无 `Admin@123456` / "默认账号"） |
+| `GET /tasks/TASK-10006` SPA 深链 | 200，`id="app"` 存在 |
+| `POST /api/auth/login`（admin123） | `code=0`，拿到真实 JWT |
+| `POST /api/auth/login`（旧密码） | `code=20003 用户名或密码错误` |
+| `GET /api/health` 反代 | 200，`"database":"UP","status":"UP"` |
+
+界面截图：`docs/shots/13-cf-live-login.png`。
+
+> ⚠️ **本次发现的第三个网络坑：WSL 里访问不了 `workers.dev`**。
+> - 本地 DNS 被污染：`ai-development-hub.wangchong-aihub.workers.dev` 解析成
+>   `2a03:2880:f134:183:face:b00c:0:25de`（Facebook 的 IPv6 段）。
+> - 用 DoH 查真实 IP（`104.21.69.84` / `172.67.206.134`）后 `--resolve` 直连，
+>   TLS 握手阶段被 `Connection reset by peer`。
+> - 走代理 `http://127.0.0.1:7897` 也是 000；连 `https://workers.dev/` 根域都 000。
+>
+> **但 Windows 宿主机访问完全正常**（`Invoke-WebRequest` 200），部署本身没问题。
+> 结论：这是 WSL 内的 DNS + TLS 双向拦截，属于本机网络环境。
+> 需要在 WSL 里测试线上站点时，用 Windows 浏览器访问，或给 WSL 换 DNS。
 
 ### 失败的部分（`--temporary` 临时账号）
 
