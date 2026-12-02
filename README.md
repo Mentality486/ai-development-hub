@@ -186,6 +186,8 @@ ai-development-hub/
 | [第三阶段验收报告](docs/第三阶段验收报告.md) | 阶段三 ACP 执行链路与"Agent 说的不能信" |
 | [第四阶段验收报告](docs/第四阶段验收报告.md) | 任务调度中心的实现与缺陷记录 |
 | [第五阶段验收报告](docs/第五阶段验收报告.md) | 小明上线、Agent 切模型、三个缺陷根因 |
+| [模型中转接入说明](docs/模型中转接入说明.md) | 三个 Agent 怎么走 DeepSeek 中转 |
+| [大模型供应商切换说明](docs/大模型供应商切换说明.md) | 接任意 OpenAI 兼容中转，含 WorkBuddy 实测结论 |
 | [Cloudflare 部署说明](docs/Cloudflare部署说明.md) | 前端托管到 CF、后端留在 WSL 的实测边界 |
 | [原型产品图](docs/prototype/index.html) | 15 个后台页面 + 微信端可视化原型 |
 
