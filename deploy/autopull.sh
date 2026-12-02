@@ -92,6 +92,9 @@ one_round() {
     need_backend=1
   fi
 
+  # 注意：这里的重启方式必须与 install-service.sh 是否装过保持一致。
+  # 两套机制并存时（service 装了、这里却 setsid 手动起），会出现
+  # "autopull 起了进程 / systemd 认为服务挂了" 的僵局。
   if [ "$need_backend" = "1" ]; then
     say "重新构建后端…"
     if ! mvn -q -DskipTests package >/tmp/autopull-mvn.log 2>&1; then
