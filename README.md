@@ -189,6 +189,8 @@ ai-development-hub/
 | [模型中转接入说明](docs/模型中转接入说明.md) | 三个 Agent 怎么走 DeepSeek 中转 |
 | [大模型供应商切换说明](docs/大模型供应商切换说明.md) | 接任意 OpenAI 兼容中转，含 WorkBuddy 实测结论 |
 | [magpie 中转接入说明](docs/magpie中转接入说明.md) | 用 magpie 让三个 Agent 跑 workbuddy 的 DeepSeek，6 条通路实测 |
+| [WeClaw 协议核实报告](docs/WeClaw协议核实报告.md) | 读源码核实 HTTP/ACP/CLI 三种模式，确认 R1 缺陷 |
+| [WeClaw 部署说明](docs/WeClaw部署说明.md) | 微信接入的完整操作手册与已知限制 |
 | [Cloudflare 部署说明](docs/Cloudflare部署说明.md) | 前端托管到 CF、后端留在 WSL 的实测边界 |
 | [原型产品图](docs/prototype/index.html) | 15 个后台页面 + 微信端可视化原型 |
 
@@ -213,7 +215,7 @@ ai-development-hub/
 | 15173 | 前端 Vite dev |
 | 13306 | MySQL（宿主映射）|
 | 16379 | Redis（宿主映射）|
-| 18011 | WeClaw 本地出站 API（阶段六）|
+| 18011 | WeClaw 本地出站 API（已接入）|
 
 ---
 
@@ -283,7 +285,7 @@ ai-development-hub/
 | 三 | ACP 通信与单 Agent 执行（执行台可真实调用 Agent）| ✅ 已完成 |
 | 四 | 任务调度中心（创建、拆解、能力匹配、队列、状态机、重试）| ✅ 已完成 |
 | 五 | 项目管理与 Native Runner + 小明上线 | ✅ |
-| 六 | WeClaw 微信接入 | ⬜ 下一步 |
+| 六 | WeClaw 微信接入 | 🟡 后端已就绪，待装 WeClaw 扫码 |
 | 七 | Web 后台完善（15 个页面）| ⬜ |
 | 八 | 稳定性与扩展 | ⬜ |
 
