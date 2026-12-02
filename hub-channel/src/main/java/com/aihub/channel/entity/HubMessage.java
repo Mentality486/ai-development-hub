@@ -44,6 +44,14 @@ public class HubMessage {
 
     private String sendError;
 
+    /**
+     * 走的是哪条通道：{@code WECLAW} 或 {@code NATIVE}（自研 iLink）。
+     *
+     * <p>排障时这个字段很关键 —— 两条链路的失败原因完全不同
+     * （一条是外部网关，一条是我们自己的协议实现）。
+     */
+    private String transport;
+
     private LocalDateTime createdAt;
 
     public static final String DIR_IN = "IN";

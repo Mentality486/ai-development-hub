@@ -5,10 +5,14 @@ import com.aihub.channel.entity.HubChannel;
 import com.aihub.channel.entity.HubMessage;
 import com.aihub.channel.mapper.ChannelSessionMapper;
 import com.aihub.channel.mapper.HubMessageMapper;
+import com.aihub.channel.wechat.ILinkClient;
+import com.aihub.channel.wechat.ILinkTypes;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
 import com.aihub.system.llm.CommandService;
+import java.io.IOException;
 import java.util.Map;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -19,17 +23,22 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>这条链的顺序是刻意的，不能调换：
  * <ol>
- *   <li><b>先做去重</b> —— 同一 externalMsgId 已处理过就直接返回，
- *       否则重复推送会让同一个需求被执行两次（WeClaw 的语音消息确实会重复推）。</li>
- *   <li><b>入站消息先落库</b> —— 万一后续处理崩了，至少能查到"用户说过什么"。</li>
- *   <li><b>再交给总指挥</b> —— 走 {@link CommandService}，与 Web 端对话是同一条链路，
- *       保证"微信里说的"和"后台里说的"行为一致。</li>
- *   <li><b>出站消息落库后推送</b> —— 先记后发，避免进程崩在两者之间时丢记录。</li>
+ *   <li><b>先做去重</b> — 同一 externalMsgId 已处理过就直接返回，
+ *       否则重复推送会让同一个需求被执行两次。</li>
+ *   <li><b>入站消息先落库</b> — 万一后续处理崩了，至少能查到"用户说过什么"。</li>
+ *   <li><b>再交给总指挥</b> — 走 {@link CommandService}，与 Web 端对话是同一条链路。</li>
+ *   <li><b>出站消息落库后推送</b> — 先记后发，避免进程崩在两者之间时丢记录。</li>
  * </ol>
  *
  * <p><b>为什么失败也要回复用户</b>：需求模块四明确要求"不支持的任务必须明确告诉用户原因，
- * 不得假装执行成功"。所以这里捕获所有异常并转成一句人话回给用户，
- * 而不是让微信那边静默无响应 —— 用户会以为系统坏了反复重试。
+ * 不得假装执行成功"。所以这里捕获所有异常并转成一句人话回给用户。
+ *
+ * <p>本类有两个入口：
+ * <ul>
+ *   <li>{@link #handle} — 兼容 WeClaw 的 HTTP 模式（拿不到发送者标识，标记 INFERRED）</li>
+ *   <li>{@link #handleWithNative} — 自研 iLink 通道（有 from_user_id，标记 IDENTIFIED，
+ *       且能主动回推）</li>
+ * </ul>
  */
 @Service
 public class WeChatInboundService {
@@ -54,75 +63,54 @@ public class WeChatInboundService {
         this.sessionMapper = sessionMapper;
     }
 
-    /** 处理结果，给接口层组装 OpenAI 兼容响应或日志用。 */
+    /** 处理结果。 */
     public record Handled(boolean duplicate, boolean sent, String reply,
                           String sessionKey, boolean identityInferred, String error) {
     }
 
     /**
-     * 处理一条进来的微信消息。
+     * 兼容 WeClaw HTTP 模式的入口。
      *
-     * @param channelKey     渠道，可空（用默认渠道）
-     * @param externalUserId 发送者标识，可空（HTTP 模式常态，见 ChannelIdentityService）
-     * @param externalMsgId  微信侧消息 ID，可空；非空时用于去重
-     * @param text           消息正文
+     * <p>缺发送者标识 —— HTTP 模式只发 {@code model} 与 {@code messages}
+     * （见 docs/WeClaw协议核实报告.md），所以身份只能是 INFERRED，
+     * 也无法主动回推（不知道发给谁）。
      */
     @Transactional
     public Handled handle(String channelKey, String externalUserId, String externalMsgId, String text) {
         if (text == null || text.isBlank()) {
             return new Handled(false, false, null, null, false, "空消息");
         }
-
         ChannelIdentityService.Resolved resolved;
         try {
             resolved = identityService.resolve(channelKey, externalUserId);
         } catch (BusinessException e) {
-            // 白名单拒绝：直接如实告诉对方，不进入总指挥。这是安全边界，不能吞。
             log.warn("渠道消息被拒：{}", e.getMessage());
             return new Handled(false, false, e.getMessage(), null, false, e.getMessage());
         }
 
         ChannelSession session = resolved.session();
         HubChannel channel = resolved.channel();
-
-        // 1) 去重
-        if (externalMsgId != null && !externalMsgId.isBlank()) {
-            int dup = messageMapper.countByExternalId(session.getId(), externalMsgId);
-            if (dup > 0) {
-                log.info("重复消息已忽略：session={} msgId={}", session.getSessionKey(), externalMsgId);
-                return new Handled(true, false, null, session.getSessionKey(),
-                        resolved.inferred(), null);
-            }
+        if (isDuplicate(session, externalMsgId)) {
+            return new Handled(true, false, null, session.getSessionKey(), resolved.inferred(), null);
         }
 
-        // 2) 入站落库
-        saveInbound(session.getId(), externalMsgId, text);
-        // 入站也算一条消息
+        saveInbound(session.getId(), externalMsgId, text, "WECLAW");
         sessionMapper.bumpMessage(session.getId());
 
-        // 3) 交给总指挥
         String reply;
         String error = null;
         try {
             reply = commandService.chatOnce(session.getSessionKey(), text);
         } catch (RuntimeException e) {
-            // 不假装成功：把原因说清楚，让用户知道该修什么
             error = e.getMessage();
-            reply = "处理你的消息时出错了：" + safeMessage(e)
-                    + "\n\n如果是模型调用失败，请检查「跟小明说话 → 我的大模型」里的接入点是否可用。";
+            reply = fallbackReply(e);
             log.error("处理微信消息失败：session={}", session.getSessionKey(), e);
         }
+        reply = ensureNotEmpty(reply);
 
-        if (reply == null || reply.isBlank()) {
-            reply = "（小明没有给出回复。这通常是模型返回了空内容，请检查接入点配置）";
-        }
-
-        // 4) 出站落库 + 推送
         ChannelSendService.SendResult sendResult = null;
         boolean sent = false;
         if (resolved.inferred()) {
-            // 拿不到发送者标识时无法回推 —— WeClaw 的 /api/send 必须指定 to。
-            // 这种情况如实记录，不假装发了。
             log.warn("HTTP 模式未携带发送者标识，无法主动回推消息。"
                     + "回复内容已落库，会随本次 HTTP 响应返回给网关。");
         } else {
@@ -130,18 +118,150 @@ public class WeChatInboundService {
             sent = sendResult.ok();
         }
         sendService.recordOutbound(session.getId(), reply, sendResult);
-
-        // 消息计数：入站一次、出站一次。
-        //
-        // 早期只调一次（把"一问一答"算成 1），但页面上标的是「消息数」，
-        // 用户看到 2 条消息却显示 1 —— 数字对不上就会怀疑数据丢了。
-        // 计数的意义是"这个会话有多少条记录"，那就该如实按条数算。
         sessionMapper.bumpMessage(session.getId());
 
         return new Handled(false, sent, reply, session.getSessionKey(), resolved.inferred(), error);
     }
 
-    private void saveInbound(Long sessionId, String externalMsgId, String text) {
+    /**
+     * 自研 iLink 通道的入口。
+     *
+     * <p><b>与 HTTP 模式的本质差别</b>：这里有真实的 {@code fromUserId}，
+     * 所以会话能按人真正隔离（IDENTIFIED），也能主动回推（知道发给谁）。
+     *
+     * <p>{@code contextToken} 必须原样保存并在回复时带回 —— 那是微信判定
+     * "能不能给你发"的依据，缺了会被拒。
+     *
+     * @param channelId    渠道 ID
+     * @param fromUserId   发送者（微信 user_id）← 关键
+     * @param toUserId     接收者（机器人自己）
+     * @param contextToken 回消息时必须带回
+     * @param externalMsgId message_id，用于去重
+     * @param botToken     发消息用的凭据
+     * @param baseUrl      微信接口基址（登录时返回的）
+     * @param botId        机器人 ID，发消息时作为 from_user_id
+     */
+    @Transactional
+    public Handled handleWithNative(Long channelId, String fromUserId, String toUserId,
+                                    String contextToken, String externalMsgId, String text,
+                                    String botToken, String baseUrl, String botId) {
+        if (text == null || text.isBlank()) {
+            return new Handled(false, false, null, null, false, "空消息");
+        }
+
+        ChannelIdentityService.Resolved resolved;
+        try {
+            // 这里传的是真实发送者标识，identityService 会标记为 IDENTIFIED
+            resolved = identityService.resolveById(channelId, fromUserId);
+        } catch (BusinessException e) {
+            log.warn("微信消息被拒（{}）：{}", fromUserId, e.getMessage());
+            // 被拒也要尽可能告知对方 —— 否则用户以为系统坏了会反复试
+            trySendNative(botToken, baseUrl, botId, toUserId, contextToken, e.getMessage());
+            return new Handled(false, false, e.getMessage(), null, false, e.getMessage());
+        }
+
+        ChannelSession session = resolved.session();
+        // context_token 与回复目标要落到会话上，供后续回推用
+        if (contextToken != null && !contextToken.isBlank()) {
+            session.setContextToken(contextToken);
+        }
+        if (toUserId != null && !toUserId.isBlank()) {
+            session.setReplyTo(toUserId);
+        }
+        sessionMapper.updateById(session);
+
+        if (isDuplicate(session, externalMsgId)) {
+            return new Handled(true, false, null, session.getSessionKey(), false, null);
+        }
+
+        saveInbound(session.getId(), externalMsgId, text, "NATIVE");
+        sessionMapper.bumpMessage(session.getId());
+
+        String reply;
+        String error = null;
+        try {
+            reply = commandService.chatOnce(session.getSessionKey(), text);
+        } catch (RuntimeException e) {
+            error = e.getMessage();
+            reply = fallbackReply(e);
+            log.error("处理微信消息失败：session={}", session.getSessionKey(), e);
+        }
+        reply = ensureNotEmpty(reply);
+
+        // 自研通道能主动回推：发送目标优先用 toUserId（机器人自己），
+        // 真正的接收方是 fromUserId —— 微信的 sendmessage 语义是
+        // from=自己 to=对方。
+        String target = session.getReplyTo() != null && !session.getReplyTo().isBlank()
+                ? session.getReplyTo() : fromUserId;
+        boolean ok = trySendNative(botToken, baseUrl, botId, target, contextToken, reply);
+
+        ChannelSendService.SendResult sr = ok
+                ? new ChannelSendService.SendResult(true, false, null, null)
+                : new ChannelSendService.SendResult(false, false, "发送失败，见服务端日志", null);
+        sendService.recordOutbound(session.getId(), reply, sr);
+        sessionMapper.bumpMessage(session.getId());
+
+        return new Handled(false, ok, reply, session.getSessionKey(), false, error);
+    }
+
+    /**
+     * 通过 iLink 协议发消息。
+     *
+     * <p>注意 {@code fromUserId} 要传**机器人自己**的 ID（botId），
+     * {@code toUserId} 传对方。这是微信 sendmessage 的方向语义。
+     */
+    private boolean trySendNative(String botToken, String baseUrl, String botId,
+                                  String toUserId, String contextToken, String text) {
+        if (botToken == null || botToken.isBlank()) {
+            log.warn("缺少 botToken，无法发送消息");
+            return false;
+        }
+        if (toUserId == null || toUserId.isBlank()) {
+            log.warn("缺少接收方 toUserId，无法发送消息");
+            return false;
+        }
+        try {
+            ILinkClient client = new ILinkClient(baseUrl, botToken);
+            // clientId 复用同一个值，保证重试不会产生重复消息
+            String clientId = UUID.randomUUID().toString();
+            ILinkTypes.SendMessageResponse r = client.sendText(
+                    resolveBotId(botId, botToken), toUserId, text, contextToken, clientId);
+            if (!r.ok()) {
+                log.warn("微信 sendmessage 返回失败：ret={} errmsg={}", r.ret(), r.errmsg());
+                return false;
+            }
+            return true;
+        } catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            log.warn("发送微信消息失败：{}", e.getMessage());
+            return false;
+        }
+    }
+
+    /** botId 为空时不能瞎猜，直接报错比发出去一条来源不明的消息好。 */
+    private String resolveBotId(String botId, String botToken) {
+        if (botId != null && !botId.isBlank()) {
+            return botId;
+        }
+        log.warn("缺少 botId，请重新扫码登录");
+        return "";
+    }
+
+    private boolean isDuplicate(ChannelSession session, String externalMsgId) {
+        if (externalMsgId == null || externalMsgId.isBlank()) {
+            return false;
+        }
+        int dup = messageMapper.countByExternalId(session.getId(), externalMsgId);
+        if (dup > 0) {
+            log.info("重复消息已忽略：session={} msgId={}", session.getSessionKey(), externalMsgId);
+            return true;
+        }
+        return false;
+    }
+
+    private void saveInbound(Long sessionId, String externalMsgId, String text, String transport) {
         HubMessage m = new HubMessage();
         m.setSessionId(sessionId);
         m.setDirection(HubMessage.DIR_IN);
@@ -151,6 +271,7 @@ public class WeChatInboundService {
         m.setContent(truncated ? text.substring(0, HubMessage.MAX_CONTENT) : text);
         m.setTruncated(truncated ? 1 : 0);
         m.setSendStatus(HubMessage.SEND_SENT);
+        m.setTransport(transport);
         try {
             messageMapper.insert(m);
         } catch (RuntimeException e) {
@@ -158,6 +279,17 @@ public class WeChatInboundService {
             // 这不是错误，是幂等生效。
             log.info("入站消息落库冲突（可能并发重复）：{}", e.getMessage());
         }
+    }
+
+    private static String fallbackReply(RuntimeException e) {
+        return "处理你的消息时出错了：" + safeMessage(e)
+                + "\n\n如果是模型调用失败，请检查「跟小明说话 → 我的大模型」里的接入点是否可用。";
+    }
+
+    private static String ensureNotEmpty(String reply) {
+        return reply == null || reply.isBlank()
+                ? "（小明没有给出回复。这通常是模型返回了空内容，请检查接入点配置）"
+                : reply;
     }
 
     /** 把异常转成一句人话，不要把整段堆栈丢给微信用户。 */

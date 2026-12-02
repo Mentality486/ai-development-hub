@@ -1,5 +1,76 @@
 <template>
   <div>
+    <!-- 扫码登录：自研 iLink 通道，不需要装任何外部软件 -->
+    <div class="card" style="margin-bottom: 16px">
+      <div class="card-hd">
+        <span>微信登录</span>
+        <div>
+          <el-tag v-if="login.loggedIn" type="success" size="small" effect="plain">已登录</el-tag>
+          <el-tag v-else type="info" size="small" effect="plain">未登录</el-tag>
+          <el-tag
+            :type="poller.running ? 'success' : 'info'"
+            size="small"
+            effect="plain"
+            style="margin-left: 6px"
+          >
+            轮询{{ poller.running ? '运行中' : '已停止' }}
+          </el-tag>
+        </div>
+      </div>
+      <div class="card-bd">
+        <div v-if="login.loggedIn" class="login-row">
+          <div class="login-info">
+            <div class="kv"><span>机器人 ID</span><code>{{ login.botId || '—' }}</code></div>
+            <div class="kv"><span>接口基址</span><code>{{ login.baseUrl || '默认' }}</code></div>
+            <div class="kv">
+              <span>最近拉取</span><span>{{ login.lastPollAt || '—' }}</span>
+            </div>
+            <div v-if="login.lastError" class="kv">
+              <span>最近错误</span><span class="bad">{{ login.lastError }}</span>
+            </div>
+          </div>
+          <div class="login-actions">
+            <el-button size="small" @click="onTogglePoller">
+              {{ poller.running ? '暂停轮询' : '启动轮询' }}
+            </el-button>
+            <el-button size="small" type="danger" plain @click="onLogout">退出登录</el-button>
+          </div>
+        </div>
+
+        <div v-else class="login-row">
+          <div class="login-info">
+            <div v-if="!qrcode">
+              <p class="muted">
+                点「扫码登录」后，用微信扫描弹出的二维码即可接入。
+                <b>不需要安装 Go、不需要编译任何程序</b> —— 协议已内置在系统里。
+              </p>
+            </div>
+            <div v-else class="qr-wrap">
+              <img v-if="qrImageSrc" :src="qrImageSrc" alt="微信登录二维码" class="qr" />
+              <div v-else class="qr-fallback">
+                <p class="muted">二维码内容：</p>
+                <code class="qr-code">{{ qrcode }}</code>
+              </div>
+              <div class="qr-state">
+                <el-tag :type="qrTagType" size="small">{{ qrLabel }}</el-tag>
+                <span v-if="qrError" class="tiny bad">{{ qrError }}</span>
+              </div>
+            </div>
+          </div>
+          <div class="login-actions">
+            <el-button
+              size="small"
+              type="primary"
+              :loading="loginStarting"
+              @click="onStartLogin"
+            >
+              {{ qrcode ? '重新获取' : '扫码登录' }}
+            </el-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="bar">
       <div class="bar-left">
         <el-tag v-if="ov.configured" :type="statusType" effect="light" round>
@@ -181,13 +252,141 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getChannelOverview, checkChannel, updateChannel, addWhitelist,
   setWhitelistAllowed, deleteWhitelist, listChannelMessages,
   type ChannelOverview, type ChannelSession, type ChannelUser, type ChannelMessage
 } from '@/api/channel'
+import {
+  getLoginStatus, startLogin, pollLogin, logoutWeChat, getPollerStatus, togglePoller,
+  type LoginStatus, type PollerStatus
+} from '@/api/channelLogin'
+
+// ---- 扫码登录状态 ----
+const login = ref<LoginStatus>({ loggedIn: false })
+const poller = ref<PollerStatus>({ running: false, credentialCount: 0 })
+const loginStarting = ref(false)
+const qrcode = ref('')
+const qrImage = ref<string | null>(null)
+const qrStatus = ref('wait')
+const qrError = ref<string | null>(null)
+let loginId = ''
+let pollTimer: number | null = null
+
+const qrLabel = computed(() => {
+  return (
+    {
+      wait: '等待扫码',
+      scaned: '已扫码，请在手机上确认',
+      confirmed: '登录成功',
+      expired: '二维码已过期，请重新获取',
+      error: '登录失败'
+    }[qrStatus.value] ?? qrStatus.value
+  )
+})
+const qrTagType = computed(() => {
+  if (qrStatus.value === 'confirmed') return 'success'
+  if (qrStatus.value === 'expired' || qrStatus.value === 'error') return 'danger'
+  return 'warning'
+})
+/**
+ * 二维码图片源。
+ *
+ * 微信返回的 qrcode_img_content 可能是 data URI、也可能是纯 base64、也可能是 URL。
+ * 三种都试一下，避免因为格式判断错而显示不出图。
+ */
+const qrImageSrc = computed(() => {
+  const v = qrImage.value
+  if (!v) return ''
+  if (v.startsWith('data:') || v.startsWith('http://') || v.startsWith('https://')) return v
+  return `data:image/png;base64,${v}`
+})
+
+async function loadLogin() {
+  try {
+    login.value = await getLoginStatus()
+    poller.value = await getPollerStatus()
+  } catch {
+    // 登录状态拿不到不影响其它区块
+  }
+}
+
+function stopPoll() {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+async function onStartLogin() {
+  loginStarting.value = true
+  qrError.value = null
+  try {
+    const r = await startLogin()
+    loginId = r.loginId
+    qrcode.value = r.qrcode
+    qrImage.value = r.qrcodeImage
+    qrStatus.value = r.status || 'wait'
+    // 每 2 秒查一次。服务端做的是单次查询，不用长轮询堆连接。
+    stopPoll()
+    pollTimer = window.setInterval(async () => {
+      try {
+        const p = await pollLogin(loginId)
+        qrStatus.value = p.status
+        if (p.error) qrError.value = p.error
+        if (p.status === 'confirmed') {
+          stopPoll()
+          ElMessage.success('登录成功')
+          await loadLogin()
+          await load()
+          qrcode.value = ''
+          qrImage.value = null
+        } else if (p.status === 'expired') {
+          stopPoll()
+        }
+      } catch (e) {
+        qrError.value = (e as Error).message
+        stopPoll()
+      }
+    }, 2000)
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    loginStarting.value = false
+  }
+}
+
+async function onLogout() {
+  try {
+    await ElMessageBox.confirm(
+      '退出登录后，这个微信号将不再接收与回复消息。\n\n随时可以重新扫码登录。',
+      '确认退出',
+      { type: 'warning', confirmButtonText: '退出', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await logoutWeChat()
+    ElMessage.success('已退出登录')
+    await loadLogin()
+    await load()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
+}
+
+async function onTogglePoller() {
+  try {
+    const r = await togglePoller(!poller.value.running)
+    poller.value = { ...poller.value, running: r.running }
+    ElMessage.success(r.running ? '轮询已启动' : '轮询已暂停')
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
+}
 
 const ov = ref<ChannelOverview>({ configured: false })
 const checking = ref(false)
@@ -317,7 +516,13 @@ async function onOpenSession(row: ChannelSession) {
   }
 }
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  await loadLogin()
+})
+
+// 离开页面必须清掉定时器，否则轮询会一直跑（切到别的页仍在请求）
+onUnmounted(stopPoll)
 </script>
 
 <style scoped>
@@ -420,5 +625,51 @@ onMounted(load)
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.login-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+}
+.login-info {
+  flex: 1;
+  min-width: 0;
+}
+.login-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.qr-wrap {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+}
+.qr {
+  width: 180px;
+  height: 180px;
+  object-fit: contain;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  background: #fff;
+}
+.qr-fallback {
+  max-width: 320px;
+}
+.qr-code {
+  display: block;
+  word-break: break-all;
+  font-size: 11px;
+  color: #606266;
+  background: #f5f7fa;
+  padding: 6px 8px;
+  border-radius: 4px;
+}
+.qr-state {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 </style>

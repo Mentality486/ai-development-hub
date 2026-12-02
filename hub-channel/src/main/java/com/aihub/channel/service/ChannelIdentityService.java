@@ -134,6 +134,48 @@ public class ChannelIdentityService {
         return new Resolved(session, channel, effectiveId, inferred);
     }
 
+    /**
+     * 按渠道 ID 解析身份。自研 iLink 通道用这个 —— 它手里有真实的 from_user_id。
+     *
+     * <p>与 {@link #resolve(String, String)} 的差别：那条是 WeClaw 的 HTTP 模式，
+     * 拿不到标识只能推断；这条标识是真的，所以会话会标成 IDENTIFIED。
+     *
+     * @param channelId      渠道 ID（不是 key，因为轮询器手里只有 ID）
+     * @param externalUserId 发送者标识，必须非空
+     */
+    @Transactional
+    public Resolved resolveById(Long channelId, String externalUserId) {
+        HubChannel channel = channelMapper.selectById(channelId);
+        if (channel == null) {
+            throw new BusinessException(ErrorCode.CHANNEL_NOT_READY,
+                    "渠道不存在（id=" + channelId + "），可能已被删除");
+        }
+        String extId = externalUserId == null ? "" : externalUserId.trim();
+        if (extId.isEmpty()) {
+            // 自研通道不应该走到这里；真走到了说明协议层解析出了问题，
+            // 不能当成"拿不到标识"悄悄降级，那会把缺陷掩盖掉。
+            throw new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED,
+                    "自研通道必须提供发送者标识，但收到的是空值");
+        }
+
+        ChannelUser member = userMapper.selectByExternalId(channel.getId(), extId);
+        if (member == null) {
+            if (!channel.allowUnknownSender()) {
+                throw new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED,
+                        "这个微信用户还没有被授权使用（" + extId + "）。"
+                                + "请联系管理员在「微信连接 → 白名单」里添加");
+            }
+            log.warn("渠道 {} 允许未知用户，放行 {}", channel.getChannelKey(), extId);
+        } else if (!member.allowedFlag()) {
+            throw new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED,
+                    "这个微信用户的权限已被停用（" + extId + "）");
+        }
+
+        ChannelSession session = getOrCreateSession(channel, extId, member,
+                ChannelSession.SOURCE_IDENTIFIED);
+        return new Resolved(session, channel, extId, false);
+    }
+
     private HubChannel findChannel(String channelKey) {
         if (channelKey != null && !channelKey.isBlank()) {
             return channelMapper.selectByKey(channelKey.trim());

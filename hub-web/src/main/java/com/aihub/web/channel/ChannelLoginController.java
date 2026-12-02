@@ -1,0 +1,105 @@
+package com.aihub.web.channel;
+
+import com.aihub.channel.mapper.ChannelCredentialMapper;
+import com.aihub.channel.wechat.WeChatLoginService;
+import com.aihub.channel.wechat.WeChatPoller;
+import com.aihub.common.R;
+import java.util.Map;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 微信登录（自研 iLink 通道）。
+ *
+ * <p>与 {@link ChannelController} 分开是因为职责不同：那个管渠道配置与消息回放，
+ * 这个只管"扫码登录"这一件事。合在一起会让单类过长，也不便于按功能权限控制。
+ *
+ * <p>接口设计要点：
+ * <ul>
+ *   <li>{@code POST /api/channel/login/start} 返回 loginId + 二维码，前端展示；</li>
+ *   <li>{@code GET /api/channel/login/poll?loginId=} 前端轮询状态，
+ *       长轮询在服务端，前端每 2 秒调一次即可；</li>
+ *   <li>凭据（bot_token）**绝不出现在任何响应里**。</li>
+ * </ul>
+ */
+@RestController
+@RequestMapping("/api/channel/login")
+public class ChannelLoginController {
+
+    private final WeChatLoginService loginService;
+    private final WeChatPoller poller;
+    private final ChannelCredentialMapper credentialMapper;
+
+    public ChannelLoginController(WeChatLoginService loginService,
+                                  WeChatPoller poller,
+                                  ChannelCredentialMapper credentialMapper) {
+        this.loginService = loginService;
+        this.poller = poller;
+        this.credentialMapper = credentialMapper;
+    }
+
+    /** 当前是否已登录（只看库里有没有可用凭据，不调微信）。 */
+    @GetMapping("/status")
+    public R<Map<String, Object>> status() {
+        return R.ok(loginService.currentCredential());
+    }
+
+    /** 发起登录：取二维码。 */
+    @PostMapping("/start")
+    public R<Map<String, Object>> start() {
+        return R.ok(loginService.startLogin());
+    }
+
+    /** 查一次扫码状态。前端每 2 秒调一次。 */
+    @GetMapping("/poll")
+    public R<Map<String, Object>> poll(@RequestParam String loginId) {
+        return R.ok(loginService.pollLogin(loginId));
+    }
+
+    /** 退出登录。 */
+    @PostMapping("/logout")
+    public R<Void> logout() {
+        loginService.logout();
+        return R.ok(null, "已退出登录");
+    }
+
+    /**
+     * 手动启停轮询。
+     *
+     * <p>正常情况下轮询随应用启动自动跑，这个接口用于排障：
+     * 想临时停掉看日志、或登录后手动拉起。
+     */
+    @PostMapping("/poller")
+    public R<Map<String, Object>> togglePoller(@RequestParam boolean start) {
+        if (start) {
+            poller.start();
+        } else {
+            poller.stop();
+        }
+        return R.ok(Map.of("running", poller.isRunning()));
+    }
+
+    /** 轮询器运行状态 + 凭据概况（不含 token）。 */
+    @GetMapping("/poller")
+    public R<Map<String, Object>> pollerStatus() {
+        var list = credentialMapper.selectEnabled();
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("running", poller.isRunning());
+        m.put("credentialCount", list.size());
+        if (!list.isEmpty()) {
+            m.put("credential", list.get(0).safeSummary());
+        }
+        return R.ok(m);
+    }
+
+    /** 清掉失效凭据，便于重新登录。 */
+    @DeleteMapping("/credential")
+    public R<Void> dropCredential() {
+        loginService.logout();
+        return R.ok(null, "已清除登录状态，请重新扫码");
+    }
+}

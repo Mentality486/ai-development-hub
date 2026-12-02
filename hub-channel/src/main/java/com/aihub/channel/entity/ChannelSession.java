@@ -50,6 +50,22 @@ public class ChannelSession {
     /** IDENTIFIED / INFERRED */
     private String identitySource;
 
+    /**
+     * 最近一条消息的 {@code context_token}。
+     *
+     * <p>微信判定"能不能给你发"的依据，回消息时必须原样带回。缺失会导致发送被拒 ——
+     * 这就是所谓"24 小时推送窗口"的机制来源。
+     */
+    private String contextToken;
+
+    /**
+     * 回消息时的 {@code to_user_id}。
+     *
+     * <p>与 {@link #externalUserId} 不是一回事：那个是"谁发来的"，这个是"发给谁"。
+     * 微信 sendmessage 的方向语义是 from=自己 to=对方，所以这里存机器人自己的 ID。
+     */
+    private String replyTo;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
