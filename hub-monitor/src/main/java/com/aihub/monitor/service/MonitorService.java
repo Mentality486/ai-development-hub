@@ -29,6 +29,10 @@ import org.springframework.stereotype.Service;
 @Service
 public class MonitorService {
 
+    // 只读：这里绝不缓存任何统计结果。
+    // 缓存监控数据会骗人 —— 页面显示「3 个任务运行中」而实际早挂了，
+    // 比不显示更糟。所有数字都在每次请求时现查。
+
     private static final Logger log = LoggerFactory.getLogger(MonitorService.class);
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
