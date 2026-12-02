@@ -325,8 +325,10 @@ async function connect(runNo: string) {
     loadRuns()
   })
 
-  // 后端把日志的 kind 当事件名发出来，这里逐个监听
-  const kinds = ['LIFECYCLE', 'MESSAGE', 'THOUGHT', 'TOOL', 'PERMISSION', 'USAGE', 'ERROR', 'FS']
+  // 后端把日志的 kind 当事件名发出来，这里逐个监听。
+  // NOTICE 是"Agent 启动提示已从正文剥离"的那一类，也必须监听，
+  // 否则排障时实时流里看不到它（历史回放能看到，实时看不到，很误导）。
+  const kinds = ['LIFECYCLE', 'MESSAGE', 'THOUGHT', 'TOOL', 'PERMISSION', 'USAGE', 'ERROR', 'FS', 'NOTICE']
   for (const k of kinds) {
     es.addEventListener(k, (ev) => {
       try {
@@ -605,5 +607,13 @@ onBeforeUnmount(closeStream)
 }
 .log-lifecycle .log-kind {
   color: #808080;
+}
+/* NOTICE：Agent 自己吐的启动告警，已从正文剥离，排障时才需要看 */
+.log-notice .log-kind,
+.log-notice .log-text {
+  color: #b5a642;
+}
+.log-notice {
+  opacity: 0.85;
 }
 </style>

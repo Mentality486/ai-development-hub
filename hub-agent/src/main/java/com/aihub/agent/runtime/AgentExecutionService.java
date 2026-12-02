@@ -401,10 +401,16 @@ public class AgentExecutionService {
             case "agent_message_chunk" -> {
                 String text = update.path("content").path("text").asText("");
                 if (!text.isEmpty()) {
-                    output.append(text);
-                    chunks.incrementAndGet();
-                    // 流式推给前端；落库走批量，避免每个 token 写一次数据库
-                    ctx.publish(RunEvent.of(0, "MESSAGE", text));
+                    // Codex 会把 CLI 的 stderr 告警当成消息内容推过来，混进正文里
+                    // （实测：output 变成 "Model metadata for ... not found. ...PONG"）。
+                    // 只过滤开头一段，正常内容零延迟透传；被滤掉的内容以后以 NOTICE 单独留痕。
+                    String clean = ctx.noise.filter(text);
+                    if (!clean.isEmpty()) {
+                        output.append(clean);
+                        chunks.incrementAndGet();
+                        // 流式推给前端；落库走批量，避免每个 token 写一次数据库
+                        ctx.publish(RunEvent.of(0, "MESSAGE", clean));
+                    }
                 }
             }
             case "agent_thought_chunk" -> {
@@ -529,6 +535,19 @@ public class AgentExecutionService {
     // ------------------------------------------------------------- 工具
 
     private void flushMessageBuffer(RunContext ctx, StringBuilder output, AtomicInteger chunks) {
+        // 把过滤器里还没吐出的残余取出。
+        // 必须做：短答复（如 "PONG"）没有换行，会一直留在开头的缓冲里，
+        // 不取出来就会变成"任务成功但没有输出"。
+        String rest = ctx.noise.finish();
+        if (!rest.isEmpty()) {
+            output.append(rest);
+            chunks.incrementAndGet();
+        }
+        // 被剥离的告警单独留一条 NOTICE：正文要干净，排障信息也不能丢
+        String noticed = ctx.noise.noticedText();
+        if (!noticed.isEmpty()) {
+            ctx.log(AgentRunLog.KIND_NOTICE, "Agent 启动提示（已从正文剥离）：\n" + noticed);
+        }
         // 消息内容已经整体在 output 里，这里只在结束时补一条汇总日志，
         // 保证"刷新页面后能从数据库还原出 Agent 说了什么"
         if (chunks.get() > 0) {
@@ -623,6 +642,8 @@ public class AgentExecutionService {
         final String root;
         final AtomicInteger seq = new AtomicInteger(0);
         final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        /** 剥离 Agent 启动噪音；每 run 一个实例，流式回调是顺序的，无需同步。 */
+        final AgentOutputNoise.LeadingFilter noise = new AgentOutputNoise.LeadingFilter();
         volatile AcpClient client;
 
         RunContext(AgentRun run, AgentSession session, String root) {

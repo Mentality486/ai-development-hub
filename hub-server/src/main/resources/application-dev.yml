@@ -37,16 +37,29 @@ hub:
     jwt:
       secret: ${JWT_SECRET:ai-hub-dev-secret-change-me-in-production-please-32bytes}
       expiration-ms: 28800000
-  # Agent 模型中转：让 Claude Code / Codex / OpenCode 不登录官方账号，统一跑 DeepSeek。
-  # 值来自 deploy/.env（不进 Git）。缺 DEEPSEEK_API_KEY 时自动回落原生认证模式。
+  # Agent 模型中转：让 Claude Code / Codex / OpenCode 不登录官方账号，统一跑某个兼容后端。
+  # 值来自 deploy/.env（不进 Git）。缺 api-key 时自动回落原生认证模式。
+  #
+  # 两种后端都能用，只改环境变量、不改代码：
+  #   直连 DeepSeek：RELAY_PROVIDER_KEY=deepseek  RELAY_MODEL=deepseek-flash
+  #   经 magpie 网关：RELAY_PROVIDER_KEY=magpie    RELAY_MODEL=workbuddy/deepseek-v4.1-flash
+  #                   RELAY_ANTHROPIC_BASE_URL=http://127.0.0.1:3425
+  #                   RELAY_OPENAI_BASE_URL=http://127.0.0.1:3425/v1
+  #                   RELAY_API_KEY_ENV=RELAY_API_KEY  RELAY_API_KEY=magpie-local
   model-relay:
-    enabled: ${DEEPSEEK_RELAY_ENABLED:true}
-    api-key: ${DEEPSEEK_API_KEY:}
-    anthropic-base-url: ${DEEPSEEK_ANTHROPIC_BASE_URL:https://api.deepseek.com/anthropic}
-    openai-base-url: ${DEEPSEEK_OPENAI_BASE_URL:https://api.deepseek.com/v1}
-    # 必须是真实 API 模型名：deepseek-flash 或 deepseek-v4-pro。
-    # 写成产品名 deepseek-v4.1-flash 会被 API 拒绝。
-    model: ${DEEPSEEK_MODEL:deepseek-flash}
+    enabled: ${RELAY_ENABLED:true}
+    api-key: ${RELAY_API_KEY:${DEEPSEEK_API_KEY:}}
+    anthropic-base-url: ${RELAY_ANTHROPIC_BASE_URL:https://api.deepseek.com/anthropic}
+    openai-base-url: ${RELAY_OPENAI_BASE_URL:https://api.deepseek.com/v1}
+    # 写进 Codex 的 model_provider 与 OpenCode 配置里的 provider 键，两边必须一致
+    provider-key: ${RELAY_PROVIDER_KEY:deepseek}
+    # 注入子进程的密钥变量名：Codex 的 env_key 与 OpenCode 的 {env:XXX} 都引用它
+    api-key-env: ${RELAY_API_KEY_ENV:DEEPSEEK_API_KEY}
+    # 必须是供应商的真实 API 模型名。直连是 deepseek-flash；
+    # 走 magpie 是 workbuddy/deepseek-v4.1-flash（产品名直连会被拒）。
+    model: ${RELAY_MODEL:deepseek-flash}
+    # OpenCode 只认配置里声明过的模型，把可切换的都列出来
+    models: ${RELAY_MODELS:deepseek-flash,deepseek-v4-pro}
 
   # Agent 执行与任务中心的运行参数。
   agent:

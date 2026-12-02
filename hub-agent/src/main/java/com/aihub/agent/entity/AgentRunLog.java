@@ -19,7 +19,7 @@ public class AgentRunLog {
     /** 同一 run 内自增序号，保证回放有序 */
     private Integer seq;
 
-    /** LIFECYCLE / MESSAGE / THOUGHT / TOOL / PERMISSION / USAGE / ERROR / FS */
+    /** LIFECYCLE / MESSAGE / THOUGHT / TOOL / PERMISSION / USAGE / ERROR / FS / NOTICE */
     private String kind;
     private String content;
     private LocalDateTime createdAt;
@@ -32,4 +32,11 @@ public class AgentRunLog {
     public static final String KIND_USAGE = "USAGE";
     public static final String KIND_ERROR = "ERROR";
     public static final String KIND_FS = "FS";
+    /**
+     * Agent 自己吐的启动告警/环境提示，已从正文里剥离。
+     *
+     * <p>单独一类而不是混进 MESSAGE：正文要干净（微信上直接给人看），
+     * 但排障时又需要知道"模型元数据缺失"这类提示确实出现过。
+     */
+    public static final String KIND_NOTICE = "NOTICE";
 }
