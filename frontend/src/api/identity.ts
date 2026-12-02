@@ -54,6 +54,28 @@ export interface IntentResult {
   text: string
 }
 
+/**
+ * 一个供应商接入点。
+ *
+ * keyPresent 只说明"环境里有没有这个密钥"，密钥本身永远不会传给浏览器。
+ * 这一条是硬约束：密钥一进前端就会进浏览器缓存、进截图、进录屏。
+ */
+export interface ProviderItem {
+  provider: string
+  displayName: string
+  baseUrl: string
+  apiKeyEnv: string
+  modelPrefix: string | null
+  current: boolean
+  keyPresent: boolean
+  modelCount: number
+}
+
+export interface ProviderList {
+  items: ProviderItem[]
+  current: string | null
+}
+
 export const getIdentity = () => http.get<IdentityView>('/identity')
 export const listIdentityModels = () => http.get<ModelList>('/identity/models')
 export const switchIdentityModel = (model: string) =>
@@ -63,6 +85,28 @@ export const saveIdentityFile = (path: string, content: string) =>
   http.put<void>('/identity/file', { path, content })
 export const detectIntent = (text: string) =>
   http.post<IntentResult>('/chat/intent', { text })
+
+// ---- 供应商 ----
+export const listProviders = () => http.get<ProviderList>('/identity/providers')
+export const switchProvider = (provider: string) =>
+  http.post<{ llmProvider: string; llmModel: string }>('/identity/provider', { provider })
+export const saveProvider = (body: {
+  provider: string
+  displayName: string
+  baseUrl: string
+  apiKeyEnv: string
+  modelPrefix?: string | null
+}) => http.post<void>('/identity/providers', body)
+export const deleteProvider = (provider: string) =>
+  http.delete<void>(`/identity/providers/${provider}`)
+export const addModel = (body: {
+  provider: string
+  modelId: string
+  displayName?: string
+  note?: string
+}) => http.post<void>('/identity/models', body)
+export const deleteModel = (provider: string, modelId: string) =>
+  http.delete<void>(`/identity/models?provider=${encodeURIComponent(provider)}&modelId=${encodeURIComponent(modelId)}`)
 
 /** 意图的中文说明与配色。 */
 export function intentLabel(i: IntentName): { text: string; type: 'success' | 'warning' | 'info' | 'danger' } {

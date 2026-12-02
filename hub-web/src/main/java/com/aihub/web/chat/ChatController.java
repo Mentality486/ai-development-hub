@@ -108,6 +108,65 @@ public class ChatController {
         return R.ok(identityService.modelOptions());
     }
 
+    // ===================== 大模型供应商切换 =====================
+
+    /**
+     * 全部可用的供应商接入点。
+     *
+     * <p>只报"密钥在不在"（{@code keyPresent}），绝不回显密钥本身 —— 页面是给浏览器看的，
+     * 内容会进浏览器缓存、进开发者的截图、进屏幕录制。
+     */
+    @GetMapping("/api/identity/providers")
+    public R<Map<String, Object>> providers() {
+        HubIdentity id = identityService.current();
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("items", identityService.providerOptions());
+        m.put("current", id == null ? null : id.getLlmProvider());
+        return R.ok(m);
+    }
+
+    /**
+     * 切换小明用的供应商。
+     *
+     * <p>切完会自动落到该供应商下的第一个模型，并把结果回给前端 ——
+     * 前端不需要再发一次"切模型"，少一步就少一个出错的地方。
+     */
+    @PostMapping("/api/identity/provider")
+    public R<Map<String, Object>> switchProvider(@RequestBody Map<String, String> body) {
+        HubIdentity id = identityService.switchProvider(body.get("provider"));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("llmProvider", id.getLlmProvider());
+        m.put("llmModel", id.getLlmModel());
+        return R.ok(m);
+    }
+
+    /** 新增或修改一个供应商接入点。密钥不在这里传，只传环境变量名。 */
+    @PostMapping("/api/identity/providers")
+    public R<Void> saveProvider(@RequestBody Map<String, Object> body) {
+        identityService.saveProvider(body);
+        return R.ok(null, "已保存");
+    }
+
+    @DeleteMapping("/api/identity/providers/{provider}")
+    public R<Void> deleteProvider(@PathVariable String provider) {
+        identityService.deleteProvider(provider);
+        return R.ok(null, "已删除");
+    }
+
+    /** 在某个供应商下加模型。 */
+    @PostMapping("/api/identity/models")
+    public R<Void> addModel(@RequestBody Map<String, String> body) {
+        identityService.addModel(body.get("provider"), body.get("modelId"),
+                body.get("displayName"), body.get("note"));
+        return R.ok(null, "已添加");
+    }
+
+    @DeleteMapping("/api/identity/models")
+    public R<Void> deleteModel(@RequestParam String provider, @RequestParam String modelId) {
+        identityService.deleteModel(provider, modelId);
+        return R.ok(null, "已删除");
+    }
+
     /**
      * 小明的连通性自检。用户点了"测试"要能立刻知道是通还是不通、不通卡在哪。
      */

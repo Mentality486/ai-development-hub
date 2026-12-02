@@ -69,29 +69,141 @@
     <!-- 右栏：身份与模型 -->
     <div class="side">
       <el-card shadow="never">
-        <template #header><b>我的大模型</b></template>
-        <el-select
-          :model-value="identity?.llmModel ?? ''"
-          style="width: 100%"
-          :loading="switching"
-          @change="onSwitchModel"
-        >
-          <el-option
-            v-for="m in modelList"
-            :key="m.modelId"
-            :value="m.modelId"
-            :label="`${m.displayName}`"
+        <template #header>
+          <div class="card-hd">
+            <b>我的大模型</b>
+            <el-button link type="primary" size="small" @click="providerDlg = true">
+              管理接入点
+            </el-button>
+          </div>
+        </template>
+
+        <!-- 供应商：先选连哪家，再选这家的哪个模型。两件事分开做，
+             否则"我只想换 v4-pro，结果被顺带切到了另一个供应商"。 -->
+        <div class="field">
+          <span class="field-lb">接入点</span>
+          <el-select
+            :model-value="identity?.llmProvider ?? ''"
+            style="width: 100%"
+            :loading="switching"
+            @change="onSwitchProvider"
           >
-            <div class="opt">
-              <span>{{ m.displayName }}</span>
-              <span class="opt-note">{{ m.note ?? '' }}</span>
-            </div>
-          </el-option>
-        </el-select>
+            <el-option
+              v-for="p in providers"
+              :key="p.provider"
+              :value="p.provider"
+              :label="p.displayName"
+              :disabled="!p.keyPresent || p.modelCount === 0"
+            >
+              <div class="opt">
+                <span>{{ p.displayName }}</span>
+                <span class="opt-note">
+                  <template v-if="!p.keyPresent">缺密钥</template>
+                  <template v-else-if="p.modelCount === 0">无模型</template>
+                  <template v-else>{{ p.modelCount }} 个模型</template>
+                </span>
+              </div>
+            </el-option>
+          </el-select>
+        </div>
+
+        <div class="field">
+          <span class="field-lb">模型</span>
+          <el-select
+            :model-value="identity?.llmModel ?? ''"
+            style="width: 100%"
+            :loading="switching"
+            @change="onSwitchModel"
+          >
+            <el-option
+              v-for="m in modelList"
+              :key="m.modelId"
+              :value="m.modelId"
+              :label="`${m.displayName}`"
+            >
+              <div class="opt">
+                <span>{{ m.displayName }}</span>
+                <span class="opt-note">{{ m.note ?? '' }}</span>
+              </div>
+            </el-option>
+          </el-select>
+        </div>
+
         <div class="tip">
-          换完立刻生效，下一句话就用新模型。
+          换完立刻生效，下一句话就用新模型。密钥只从 deploy/.env 读，页面不碰。
+        </div>
+        <div class="test-row">
+          <el-button size="small" :loading="testing" @click="onSelfTest">测一下通不通</el-button>
+          <span v-if="testResult" class="test-rst" :class="{ bad: !testResult.ok }">
+            <template v-if="testResult.ok">
+              通了 · {{ testResult.usedModel }} · {{ testResult.durationMs }}ms
+            </template>
+            <template v-else>{{ testResult.error }}</template>
+          </span>
         </div>
       </el-card>
+
+      <!-- 接入点管理 -->
+      <el-dialog v-model="providerDlg" title="大模型接入点" width="720px">
+        <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px">
+          任何 OpenAI 兼容的接口都能接。密钥不在这里填 —— 只填"密钥放在哪个环境变量里"，
+          真值写在 deploy/.env，重启后端生效。
+        </el-alert>
+
+        <el-table :data="providers" size="small">
+          <el-table-column prop="displayName" label="名称" width="120" />
+          <el-table-column prop="baseUrl" label="接口地址" min-width="220" show-overflow-tooltip />
+          <el-table-column prop="apiKeyEnv" label="密钥变量" width="160" />
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <el-tag v-if="row.current" type="success" size="small">在用</el-tag>
+              <el-tag v-else-if="!row.keyPresent" type="danger" size="small">缺密钥</el-tag>
+              <el-tag v-else type="info" size="small">可用</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="110">
+            <template #default="{ row }">
+              <el-button
+                link
+                type="danger"
+                size="small"
+                :disabled="row.current"
+                @click="onDeleteProvider(row)"
+              >
+                删除
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <el-divider content-position="left">新增一个</el-divider>
+        <el-form :model="pForm" label-width="96px" size="small">
+          <el-form-item label="标识">
+            <el-input v-model="pForm.provider" placeholder="小写字母数字，如 myrelay" />
+          </el-form-item>
+          <el-form-item label="显示名">
+            <el-input v-model="pForm.displayName" placeholder="如 WorkBuddy 中转" />
+          </el-form-item>
+          <el-form-item label="接口地址">
+            <el-input v-model="pForm.baseUrl" placeholder="https://xxx/v1（不要带 /chat/completions）" />
+          </el-form-item>
+          <el-form-item label="密钥变量名">
+            <el-input v-model="pForm.apiKeyEnv" placeholder="如 MYRELAY_API_KEY" />
+          </el-form-item>
+          <el-form-item label="模型前缀">
+            <el-input v-model="pForm.modelPrefix" placeholder="留空即可，多数不需要" />
+          </el-form-item>
+        </el-form>
+        <div class="dlg-tip">
+          新增后要在 deploy/.env 里加一行 <code>密钥变量名=真实密钥</code>，
+          然后 <code>bash deploy/stop.sh &amp;&amp; bash deploy/start.sh backend</code> 才能用。
+        </div>
+
+        <template #footer>
+          <el-button @click="providerDlg = false">关闭</el-button>
+          <el-button type="primary" :loading="savingProvider" @click="onSaveProvider">保存</el-button>
+        </template>
+      </el-dialog>
 
       <el-card shadow="never">
         <template #header>
@@ -127,11 +239,12 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getIdentity, listIdentityModels, switchIdentityModel, selfTest, saveIdentityFile,
   detectIntent, openChatStream, intentLabel,
-  type IdentityView, type ModelItem, type IntentName
+  listProviders, switchProvider, saveProvider, deleteProvider,
+  type IdentityView, type ModelItem, type IntentName, type ProviderItem, type SelfTestResult
 } from '@/api/identity'
 
 interface ChatMsg {
@@ -144,11 +257,22 @@ interface ChatMsg {
 
 const identity = ref<IdentityView | null>(null)
 const modelList = ref<ModelItem[]>([])
+const providers = ref<ProviderItem[]>([])
+const providerDlg = ref(false)
+const savingProvider = ref(false)
+const pForm = reactive({
+  provider: '',
+  displayName: '',
+  baseUrl: '',
+  apiKeyEnv: '',
+  modelPrefix: ''
+})
 const messages = ref<ChatMsg[]>([])
 const draft = ref('')
 const sending = ref(false)
 const switching = ref(false)
 const testing = ref(false)
+const testResult = ref<SelfTestResult | null>(null)
 const saving = ref<string | null>(null)
 const online = ref(true)
 const scrollEl = ref<HTMLElement | null>(null)
@@ -195,6 +319,86 @@ async function loadModels() {
   modelList.value = m.items
 }
 
+async function loadProviders() {
+  try {
+    const p = await listProviders()
+    providers.value = p.items
+  } catch {
+    // 供应商清单拿不到时静默降级：模型下拉仍可用，不阻塞对话
+    providers.value = []
+  }
+}
+
+/** 切接入点。后端会连带把模型落到这家的第一个，所以这里要把模型清单也重载。 */
+async function onSwitchProvider(v: string) {
+  if (!v || v === identity.value?.llmProvider) return
+  switching.value = true
+  try {
+    const r = await switchProvider(v)
+    if (identity.value) {
+      identity.value.llmProvider = r.llmProvider
+      identity.value.llmModel = r.llmModel
+    }
+    ElMessage.success(`已切到 ${v}，模型 ${r.llmModel}`)
+    await Promise.all([loadModels(), loadProviders(), loadIdentity()])
+    await onSelfTest(true)
+  } catch (e) {
+    ElMessage.error({ message: (e as Error).message, duration: 8000 })
+    // 失败要把下拉框的显示回滚到真实状态，否则界面会停在用户选的那个值上骗人
+    await Promise.all([loadProviders(), loadIdentity()])
+  } finally {
+    switching.value = false
+  }
+}
+
+async function onSaveProvider() {
+  if (!pForm.provider.trim() || !pForm.displayName.trim()
+      || !pForm.baseUrl.trim() || !pForm.apiKeyEnv.trim()) {
+    ElMessage.warning('四项必填：标识、显示名、接口地址、密钥变量名')
+    return
+  }
+  savingProvider.value = true
+  try {
+    await saveProvider({
+      provider: pForm.provider.trim(),
+      displayName: pForm.displayName.trim(),
+      baseUrl: pForm.baseUrl.trim(),
+      apiKeyEnv: pForm.apiKeyEnv.trim(),
+      modelPrefix: pForm.modelPrefix.trim() || null
+    })
+    ElMessage.success(`已保存 ${pForm.provider}，记得去 deploy/.env 加密钥再重启`)
+    pForm.provider = ''
+    pForm.displayName = ''
+    pForm.baseUrl = ''
+    pForm.apiKeyEnv = ''
+    pForm.modelPrefix = ''
+    await loadProviders()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    savingProvider.value = false
+  }
+}
+
+async function onDeleteProvider(row: ProviderItem) {
+  try {
+    await ElMessageBox.confirm(
+      `删除接入点「${row.displayName}」会同时删掉它下面的 ${row.modelCount} 个模型。确定？`,
+      '删除接入点',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteProvider(row.provider)
+    ElMessage.success('已删除')
+    await Promise.all([loadProviders(), loadModels()])
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
+}
+
 async function onSwitchModel(v: string) {
   switching.value = true
   try {
@@ -215,6 +419,7 @@ async function onSelfTest(silent = false) {
   testing.value = true
   try {
     const r = await selfTest()
+    testResult.value = r
     online.value = r.ok
     if (r.ok) {
       if (!silent) ElMessage.success(`连通正常（${r.usedModel}，${r.durationMs}ms）`)
@@ -224,6 +429,7 @@ async function onSelfTest(silent = false) {
     }
   } catch (e) {
     online.value = false
+    testResult.value = { provider: '', model: '', ok: false, error: (e as Error).message }
     ElMessage.error((e as Error).message)
   } finally {
     testing.value = false
@@ -304,7 +510,7 @@ async function onSaveFile(k: string) {
 
 onMounted(async () => {
   try {
-    await Promise.all([loadIdentity(), loadModels()])
+    await Promise.all([loadIdentity(), loadModels(), loadProviders()])
   } catch (e) {
     ElMessage.error((e as Error).message)
   }
@@ -350,4 +556,11 @@ onMounted(async () => {
 .file-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .file-meta code { font-size: 11px; color: #86909c; background: #f7f8fa; padding: 2px 6px; border-radius: 3px; }
 .file-actions { margin-top: 8px; text-align: right; }
+.field { margin-bottom: 10px; }
+.field-lb { display: block; font-size: 12px; color: #86909c; margin-bottom: 4px; }
+.test-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.test-rst { font-size: 12px; color: #67c23a; }
+.test-rst.bad { color: #f56c6c; word-break: break-all; }
+.dlg-tip { margin-top: 10px; font-size: 12px; color: #86909c; line-height: 1.8; }
+.dlg-tip code { background: #f7f8fa; padding: 1px 5px; border-radius: 3px; }
 </style>

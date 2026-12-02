@@ -3,8 +3,10 @@ package com.aihub.system.identity;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
 import com.aihub.system.entity.HubIdentity;
+import com.aihub.system.entity.LlmProvider;
 import com.aihub.system.mapper.HubIdentityMapper;
 import com.aihub.system.mapper.LlmModelOptionMapper;
+import com.aihub.system.mapper.LlmProviderMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -14,7 +16,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * AI 虚拟员工身份中心。
@@ -38,10 +42,14 @@ public class IdentityService {
 
     private final HubIdentityMapper identityMapper;
     private final LlmModelOptionMapper modelOptionMapper;
+    private final LlmProviderMapper providerMapper;
 
-    public IdentityService(HubIdentityMapper identityMapper, LlmModelOptionMapper modelOptionMapper) {
+    public IdentityService(HubIdentityMapper identityMapper,
+                           LlmModelOptionMapper modelOptionMapper,
+                           LlmProviderMapper providerMapper) {
         this.identityMapper = identityMapper;
         this.modelOptionMapper = modelOptionMapper;
+        this.providerMapper = providerMapper;
     }
 
     /** 当前在用的身份。库还没初始化时返回 null，调用方要判空。 */
@@ -96,6 +104,176 @@ public class IdentityService {
         m.put("current", id == null ? null : id.getLlmModel());
         m.put("provider", id == null ? null : id.getLlmProvider());
         return m;
+    }
+
+    /**
+     * 切到另一个供应商。
+     *
+     * <p>为什么要单独一个方法而不是"切模型时自动带出供应商"：
+     * 供应商和模型是两个维度。同一个供应商下可能有多个模型，同一个模型名在不同
+     * 供应商下可能是不同的东西（比如中转站和官方都叫 {@code deepseek-flash}）。
+     * 合并成一个动作会导致"我只想换成 v4-pro，结果被顺带切到了另一个供应商"。
+     *
+     * <p>切换后模型必须同步落到该供应商下的第一个可用模型 —— 否则会出现
+     * "供应商是 A、模型是只有 B 才有的名字"，下次对话直接报模型不存在。
+     */
+    public HubIdentity switchProvider(String providerKey) {
+        HubIdentity id = requireCurrent();
+        if (providerKey == null || providerKey.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商不能为空");
+        }
+        String key = providerKey.trim();
+        LlmProvider p = providerMapper.selectByKey(key);
+        if (p == null) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "未知供应商：" + key);
+        }
+        if (!Integer.valueOf(1).equals(p.getEnabled())) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商已停用：" + p.getDisplayName());
+        }
+
+        // 密钥必须已经在环境里，否则一切过去就是个必然失败的配置。
+        // 在这里挡住，比让用户点完"切换"再在对话里看到一个 401 要好。
+        String envName = p.getApiKeyEnv();
+        String key2 = System.getenv(envName);
+        if (key2 == null || key2.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "供应商 " + p.getDisplayName() + " 的密钥没有注入：环境变量 " + envName + " 为空。"
+                            + "请先往 deploy/.env 里加上它，然后用 deploy/start.sh 重启后端。");
+        }
+
+        List<Map<String, Object>> models = modelOptionMapper.selectEnabledByProvider(key);
+        if (models.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "供应商 " + p.getDisplayName() + " 下还没有可用的模型，先在下面添加一个");
+        }
+        // 跟随该供应商下的第一个模型，避免"供应商与模型不匹配"
+        String model = String.valueOf(models.get(0).get("modelId"));
+        identityMapper.updateModel(id.getId(), key, model);
+        log.info("总指挥已切换到供应商 {}，模型 {}", key, model);
+        return identityMapper.selectById(id.getId());
+    }
+
+    /** 全部启用的供应商，供设置页下拉。 */
+    public List<Map<String, Object>> providerOptions() {
+        HubIdentity id = current();
+        String currentProvider = id == null ? null : id.getLlmProvider();
+        return providerMapper.selectEnabled().stream().map(p -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("provider", p.getProviderKey());
+            m.put("displayName", p.getDisplayName());
+            m.put("baseUrl", p.getBaseUrl());
+            m.put("apiKeyEnv", p.getApiKeyEnv());
+            m.put("modelPrefix", p.getModelPrefix());
+            m.put("current", p.getProviderKey().equals(currentProvider));
+            // 只报"密钥在不在"，绝不回显密钥本身
+            String v = System.getenv(p.getApiKeyEnv());
+            m.put("keyPresent", v != null && !v.isBlank());
+            m.put("modelCount", modelOptionMapper.countByProvider(p.getProviderKey()));
+            return m;
+        }).collect(Collectors.toList());
+    }
+
+    /**
+     * 新增或修改一个供应商接入点。
+     *
+     * <p>刻意不允许通过接口写密钥 —— 密钥只能走 deploy/.env。原因很实际：
+     * 一旦密钥能存进数据库，它就会出现在备份、导出、慢查询日志里，
+     * 而这份数据库随时可能被复制到别处。
+     */
+    public void saveProvider(Map<String, Object> body) {
+        String key = str(body.get("provider"), "");
+        String displayName = str(body.get("displayName"), "");
+        String baseUrl = str(body.get("baseUrl"), "");
+        String apiKeyEnv = str(body.get("apiKeyEnv"), "");
+        if (key.isBlank() || displayName.isBlank() || baseUrl.isBlank() || apiKeyEnv.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "供应商标识、显示名、接口地址、密钥环境变量名都必填");
+        }
+        if (!key.matches("[a-z0-9][a-z0-9_-]{1,31}")) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "供应商标识只能用小写字母、数字、下划线、短横线，2-32 个字符");
+        }
+        // 装在 .env 里的环境变量名，必须是合法标识符，否则 System.getenv 永远取不到
+        if (!apiKeyEnv.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "密钥环境变量名不合法，只能包含字母数字下划线且不以数字开头");
+        }
+        if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "接口地址必须以 http:// 或 https:// 开头");
+        }
+        String prefix = str(body.get("modelPrefix"), null);
+        if (prefix != null && prefix.isBlank()) {
+            prefix = null;
+        }
+        int sortNo = body.get("sortNo") instanceof Number n ? n.intValue() : 100;
+
+        LlmProvider exist = providerMapper.selectByKey(key);
+        if (exist == null) {
+            LlmProvider p = new LlmProvider();
+            p.setProviderKey(key);
+            p.setDisplayName(displayName);
+            p.setBaseUrl(baseUrl);
+            p.setApiKeyEnv(apiKeyEnv);
+            p.setModelPrefix(prefix);
+            p.setEnabled(1);
+            p.setSortNo(sortNo);
+            providerMapper.insert(p);
+            log.info("新增大模型供应商：{} ({})", key, baseUrl);
+        } else {
+            providerMapper.updateByKey(key, displayName, baseUrl, apiKeyEnv, prefix, 1, sortNo);
+            log.info("更新大模型供应商：{} ({})", key, baseUrl);
+        }
+    }
+
+    /** 删除一个供应商，连带删掉它下面的模型。当前正在用的不允许删。 */
+    public void deleteProvider(String providerKey) {
+        HubIdentity id = requireCurrent();
+        if (providerKey != null && providerKey.equals(id.getLlmProvider())) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "这是小明当前正在用的供应商，请先切到别的再删");
+        }
+        LlmProvider exist = providerKey == null ? null : providerMapper.selectByKey(providerKey);
+        if (exist == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "未知供应商：" + providerKey);
+        }
+        // 先删模型再删供应商：hub_model_option 上没有外键约束，
+        // 顺序反了会留下一批指向不存在供应商的孤儿行，页面上表现为"选了就报错"。
+        providerMapper.deleteModels(providerKey);
+        providerMapper.deleteById(exist.getId());
+        log.info("删除大模型供应商 {}", providerKey);
+    }
+
+    /** 在某个供应商下加一个模型。 */
+    public void addModel(String provider, String modelId, String displayName, String note) {
+        if (provider == null || provider.isBlank() || modelId == null || modelId.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商与模型 ID 不能为空");
+        }
+        if (providerMapper.selectByKey(provider) == null) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "未知供应商：" + provider);
+        }
+        int count = modelOptionMapper.countByProvider(provider);
+        modelOptionMapper.upsertModel(provider, modelId.trim(),
+                displayName == null || displayName.isBlank() ? modelId.trim() : displayName.trim(),
+                note, (count + 1) * 10);
+        log.info("供应商 {} 下新增模型 {}", provider, modelId);
+    }
+
+    /** 删掉某个模型。当前在用的不允许删。 */
+    public void deleteModel(String provider, String modelId) {
+        HubIdentity id = requireCurrent();
+        if (modelId != null && modelId.equals(id.getLlmModel())) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "这是当前正在用的模型，请先切到别的再删");
+        }
+        modelOptionMapper.deleteModel(provider, modelId);
+        log.info("删除模型 {}/{}", provider, modelId);
+    }
+
+    private static String str(Object o, String def) {
+        if (o == null) {
+            return def;
+        }
+        String s = String.valueOf(o).trim();
+        return s.isEmpty() ? def : s;
     }
 
     /**
