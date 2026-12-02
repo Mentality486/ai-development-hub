@@ -1,10 +1,78 @@
 <template>
   <div>
+    <!-- 微信号列表：一个号 = 一条渠道。多个号时靠它区分「登录到哪一个」 -->
+    <div class="card" style="margin-bottom: 16px">
+      <div class="card-hd">
+        <span>微信号（{{ channels.length }}）</span>
+        <el-button size="small" type="primary" link @click="openChannelDlg">加一个号</el-button>
+      </div>
+      <div class="card-bd">
+        <el-table
+          :data="channels"
+          size="small"
+          empty-text="还没有微信号"
+          highlight-current-row
+          :current-row-key="currentKey"
+          row-key="channelKey"
+          @current-change="onPickChannel"
+        >
+          <el-table-column label="名称" min-width="150">
+            <template #default="{ row }">
+              <b>{{ row.displayName || row.channelKey }}</b>
+              <el-tag v-if="row.isDefault" size="small" effect="plain" style="margin-left: 6px">默认</el-tag>
+              <div class="tiny muted">{{ row.channelKey }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="登录状态" width="170">
+            <template #default="{ row }">
+              <el-tag v-if="row.loggedIn" type="success" size="small" effect="plain">已登录</el-tag>
+              <el-tag v-else type="info" size="small" effect="plain">未登录</el-tag>
+              <div v-if="row.botId" class="tiny muted">{{ row.botId }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="归属账号" width="130">
+            <template #default="{ row }">
+              <!-- 归属人决定「这个号收到的消息默认用谁的 AI 总管」 -->
+              <el-tag v-if="row.ownerUserId" size="small" effect="plain">
+                {{ userName(row.ownerUserId) }}
+              </el-tag>
+              <span v-else class="tiny muted">无主（用兜底）</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="白名单" width="80">
+            <template #default="{ row }">
+              <span>{{ row.whitelistCount }} 人</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="最近拉取" width="170">
+            <template #default="{ row }">
+              <span class="tiny">{{ row.lastPollAt || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="150">
+            <template #default="{ row }">
+              <el-button link size="small" @click.stop="openOwnerDlg(row)">改归属</el-button>
+              <el-button link size="small" @click.stop="onToggleChannel(row)">
+                {{ row.enabled ? '停用' : '启用' }}
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="tip">
+          点一行切换到那个号 —— 下面的登录、白名单、会话都只针对<b>当前选中的号</b>。
+          多个号各自独立扫码、各自一条轮询线程，互不影响。
+        </div>
+      </div>
+    </div>
+
     <!-- 扫码登录：自研 iLink 通道，不需要装任何外部软件 -->
     <div class="card" style="margin-bottom: 16px">
       <div class="card-hd">
         <span>微信登录</span>
         <div>
+          <el-tag v-if="currentChannel" size="small" effect="plain" style="margin-right: 6px">
+            {{ currentChannel.displayName || currentChannel.channelKey }}
+          </el-tag>
           <el-tag v-if="login.loggedIn" type="success" size="small" effect="plain">已登录</el-tag>
           <el-tag v-else type="info" size="small" effect="plain">未登录</el-tag>
           <el-tag
@@ -340,6 +408,59 @@
         <el-button type="primary" :loading="saving" @click="onSaveBind">保存</el-button>
       </template>
     </el-dialog>
+    <el-dialog v-model="channelDlg" title="加一个微信号" width="520px">
+      <el-form label-width="110px">
+        <el-form-item label="名称">
+          <el-input v-model="channelForm.displayName" placeholder="比如「客服号」「测试号」" />
+        </el-form-item>
+        <el-form-item label="归属账号">
+          <el-select v-model="channelForm.ownerUserId" clearable placeholder="暂不指定" style="width: 100%">
+            <el-option
+              v-for="u in sysUsers"
+              :key="u.id"
+              :label="(u.displayName || u.username) + '（' + u.username + '）'"
+              :value="u.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div class="tip">
+        建好之后还需要<b>扫那个号的码</b>才算真正接上。归属账号的意思是：
+        这个号收到的消息，默认用那个人的 AI 总管回复。
+      </div>
+      <template #footer>
+        <el-button @click="channelDlg = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="onSaveChannel">新建</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="ownerDlg" title="改归属账号" width="480px">
+      <el-form label-width="110px">
+        <el-form-item label="微信号">
+          <b>{{ ownerTarget?.displayName || ownerTarget?.channelKey }}</b>
+        </el-form-item>
+        <el-form-item label="归属账号">
+          <el-select v-model="ownerUserId" clearable placeholder="收回成无主" style="width: 100%">
+            <el-option
+              v-for="u in sysUsers"
+              :key="u.id"
+              :label="(u.displayName || u.username) + '（' + u.username + '）'"
+              :value="u.id"
+            />
+          </el-select>
+          <div v-if="sysUserError" class="tiny" style="color: #f56c6c">
+            读不到账号列表：{{ sysUserError }}
+          </div>
+        </el-form-item>
+      </el-form>
+      <div class="tip">
+        这个号收到的消息，默认用归属人的 AI 总管回复。收回成无主就走默认身份。
+      </div>
+      <template #footer>
+        <el-button @click="ownerDlg = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="onSaveOwner">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -349,7 +470,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getChannelOverview, checkChannel, updateChannel, addWhitelist,
   setWhitelistAllowed, deleteWhitelist, listChannelMessages, bindWhitelistUser,
-  type ChannelOverview, type ChannelSession, type ChannelUser, type ChannelMessage
+  listChannels, createChannel, setChannelOwner, setChannelEnabled,
+  type ChannelOverview, type ChannelSession, type ChannelUser, type ChannelMessage,
+  type ChannelItem
 } from '@/api/channel'
 import {
   getLoginStatus, startLogin, pollLogin, logoutWeChat, getPollerStatus, togglePoller,
@@ -360,6 +483,125 @@ import { listUsers, type HubUser } from '@/api/user'
 // ---- 扫码登录状态 ----
 const login = ref<LoginStatus>({ loggedIn: false })
 const poller = ref<PollerStatus>({ running: false, credentialCount: 0 })
+
+// ---- 多微信号 ----
+const channels = ref<ChannelItem[]>([])
+// 当前选中的号。下面的登录/白名单/会话都只针对它，
+// 所以必须是个显式状态，不能靠"默认渠道"隐式决定。
+const currentKey = ref('')
+const currentChannel = computed(() => channels.value.find((c) => c.channelKey === currentKey.value) || null)
+
+const channelDlg = ref(false)
+const channelForm = reactive({ displayName: '', ownerUserId: null as number | null })
+
+const ownerDlg = ref(false)
+const ownerTarget = ref<ChannelItem | null>(null)
+const ownerUserId = ref<number | null>(null)
+
+async function loadChannels() {
+  try {
+    const list = await listChannels()
+    channels.value = list
+    // 首次进入时选默认号（就是以前那一条），保持老用户的操作路径不变
+    if (!currentKey.value && list.length) {
+      const def = list.find((c) => c.isDefault) || list[0]
+      currentKey.value = def.channelKey
+    }
+  } catch {
+    channels.value = []
+  }
+}
+
+async function onPickChannel(row: ChannelItem | null) {
+  if (!row || row.channelKey === currentKey.value) return
+  currentKey.value = row.channelKey
+  // 切号后必须重拉：登录状态、白名单、会话、消息回放全都跟着号走，
+  // 不重拉就会看到上一个号的白名单，改错人
+  qrcode.value = ''
+  qrImage.value = null
+  qrContent.value = ''
+  stopPoll()
+  await loadLogin()
+  await load()
+}
+
+function openChannelDlg() {
+  channelForm.displayName = ''
+  channelForm.ownerUserId = null
+  channelDlg.value = true
+  if (!sysUsers.value.length) void loadSysUsers()
+}
+
+async function onSaveChannel() {
+  if (!channelForm.displayName.trim()) {
+    ElMessage.warning('给这个微信号起个名字吧')
+    return
+  }
+  saving.value = true
+  try {
+    const r = await createChannel({ ...channelForm })
+    ElMessage.success('已新建「' + r.displayName + '」，扫码登录后即可使用')
+    channelDlg.value = false
+    await loadChannels()
+    // 新建后直接切过去：用户刚建完就是想登它
+    currentKey.value = r.channelKey
+    await loadLogin()
+    await load()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    saving.value = false
+  }
+}
+
+function openOwnerDlg(row: ChannelItem) {
+  ownerTarget.value = row
+  ownerUserId.value = row.ownerUserId
+  ownerDlg.value = true
+  if (!sysUsers.value.length) void loadSysUsers()
+}
+
+async function onSaveOwner() {
+  const t = ownerTarget.value
+  if (!t) return
+  saving.value = true
+  try {
+    await setChannelOwner(t.id, ownerUserId.value)
+    ElMessage.success(ownerUserId.value ? '已改归属' : '已收回成无主')
+    ownerDlg.value = false
+    await loadChannels()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function onToggleChannel(row: ChannelItem) {
+  const next = !row.enabled
+  try {
+    await ElMessageBox.confirm(
+      next
+        ? '重新启用「' + (row.displayName || row.channelKey) + '」？\n\n启用后它会重新开始轮询收消息。'
+        : '停用「' +
+            (row.displayName || row.channelKey) +
+            '」？\n\n停用后这个号不再收消息，但凭据、白名单、聊天记录都保留，随时可以再启用。',
+      next ? '确认启用' : '确认停用',
+      { type: 'warning', confirmButtonText: next ? '启用' : '停用', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await setChannelEnabled(row.id, next)
+    ElMessage.success(next ? '已启用' : '已停用')
+    await loadChannels()
+    if (row.channelKey === currentKey.value) await loadLogin()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
+}
+
 const loginStarting = ref(false)
 const qrcode = ref('')
 const qrImage = ref<string | null>(null)
@@ -397,7 +639,10 @@ const qrImageSrc = computed(() => qrImage.value || '')
 
 async function loadLogin() {
   try {
-    login.value = await getLoginStatus()
+    // 带上 channelKey：多个号时"登录状态"要问的是当前选中的那个号，
+    // 不带的话拿到的是默认号的，界面上会显示成"已登录"而实际选中的号没登
+    const key = currentKey.value || undefined
+    login.value = await getLoginStatus(key)
     poller.value = await getPollerStatus()
   } catch {
     // 登录状态拿不到不影响其它区块
@@ -415,7 +660,7 @@ async function onStartLogin() {
   loginStarting.value = true
   qrError.value = null
   try {
-    const r = await startLogin()
+    const r = await startLogin(currentKey.value || undefined)
     loginId = r.loginId
     qrcode.value = r.qrcode
     qrImage.value = r.qrcodeImage
@@ -462,7 +707,7 @@ async function onLogout() {
     return
   }
   try {
-    await logoutWeChat()
+    await logoutWeChat(currentKey.value || undefined)
     ElMessage.success('已退出登录')
     await loadLogin()
     await load()
@@ -542,7 +787,7 @@ const statusType = computed(() => {
 
 async function load() {
   try {
-    ov.value = await getChannelOverview()
+    ov.value = await getChannelOverview(currentKey.value || undefined)
   } catch (e) {
     ElMessage.error((e as Error).message)
   }
@@ -551,7 +796,7 @@ async function load() {
 async function onCheck() {
   checking.value = true
   try {
-    const r = await checkChannel()
+    const r = await checkChannel(currentKey.value || undefined)
     if (r.reachable) {
       ElMessage.success(r.detail)
     } else {
@@ -579,7 +824,7 @@ async function onToggleAllowUnknown(v: boolean) {
     }
   }
   try {
-    await updateChannel({ allowUnknown: v ? 1 : 0 })
+    await updateChannel({ allowUnknown: v ? 1 : 0 }, currentKey.value || undefined)
     ElMessage.success(v ? '已开启放行未知用户' : '已关闭放行未知用户')
     await load()
   } catch (e) {
@@ -594,7 +839,7 @@ async function onAddUser() {
   }
   saving.value = true
   try {
-    await addWhitelist({ ...userForm })
+    await addWhitelist({ ...userForm }, currentKey.value || undefined)
     ElMessage.success('已添加')
     userDlg.value = false
     userForm.externalUserId = ''
@@ -687,6 +932,8 @@ async function onOpenSession(row: ChannelSession) {
 }
 
 onMounted(async () => {
+  // 先拿号列表：currentKey 由它决定，后面所有请求都要带上
+  await loadChannels()
   await load()
   await loadLogin()
   // 预取账号列表：表格里「系统账号」那一列要用它把 id 转成人名

@@ -58,8 +58,52 @@ export interface ChannelOverview {
   gatewayDetail?: string
 }
 
+/**
+ * 一个微信号（渠道），就是 hub_channel 的一条记录。
+ *
+ * 多个微信号 = 多条记录：各自独立扫码登录、各自一条轮询线程，互不影响。
+ * ownerUserId 表示这个号归谁用 —— 该号收到的消息默认用那个人的 AI 总管回复。
+ */
+export interface ChannelItem {
+  id: number
+  channelKey: string
+  displayName: string | null
+  transport: string
+  status: string
+  enabled: number
+  isDefault: boolean
+  ownerUserId: number | null
+  lastError: string | null
+  lastHeartbeatAt: string | null
+  whitelistCount: number
+  /** 这个号是否已经扫码登录过（有启用的凭据） */
+  loggedIn: boolean
+  botId: string | null
+  lastPollAt: string | null
+}
+
 export function getChannelOverview(channelKey?: string) {
   return http.get<ChannelOverview>('/channel', { params: { channelKey } })
+}
+
+/** 所有微信号。多个号时靠它区分「登录到哪一个」。 */
+export function listChannels() {
+  return http.get<ChannelItem[]>('/channel/channels')
+}
+
+/** 新建一个微信号（还没登录，登录后才真正接上）。 */
+export function createChannel(body: { displayName: string; ownerUserId?: number | null }) {
+  return http.post<{ id: number; channelKey: string; displayName: string }>('/channel/channels', body)
+}
+
+/** 把这个微信号归给某个系统账号：该号收到的消息默认用这个人的 AI 总管回复。 */
+export function setChannelOwner(id: number, ownerUserId: number | null) {
+  return http.post<void>(`/channel/channels/${id}/owner`, { ownerUserId })
+}
+
+/** 停用/启用一个微信号。停用后轮询线程会自动回收。 */
+export function setChannelEnabled(id: number, enabled: boolean) {
+  return http.post<void>(`/channel/channels/${id}/enabled`, { enabled })
 }
 
 export function checkChannel(channelKey?: string) {

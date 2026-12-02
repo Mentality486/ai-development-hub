@@ -8,6 +8,8 @@ export interface LoginStatus {
   status?: string
   lastPollAt?: string | null
   lastError?: string | null
+  /** 这个状态属于哪个号（多微信号时用来确认拿到的是哪一个） */
+  channelKey?: string
 }
 
 /** 发起登录的返回。qrcodeImage 可能是图片内容也可能是 URL，前端两种都要能显示。 */
@@ -19,6 +21,8 @@ export interface LoginStart {
   /** 二维码原文（liteapp URL），画图失败时降级用 */
   qrcodeContent?: string | null
   status: string
+  channelKey?: string
+  channelId?: number
 }
 
 export interface LoginPoll {
@@ -33,22 +37,31 @@ export interface PollerStatus {
   running: boolean
   credentialCount: number
   credential?: string
+  /** 真正在跑几条轮询线程 = 当前接了几个月号 */
+  workerCount?: number
+  credentials?: string[]
 }
 
-export function getLoginStatus() {
-  return http.get<LoginStatus>('/channel/login/status')
+export function getLoginStatus(channelKey?: string) {
+  return http.get<LoginStatus>('/channel/login/status', { params: { channelKey } })
 }
 
-export function startLogin() {
-  return http.post<LoginStart>('/channel/login/start', {})
+/**
+ * 发起扫码登录。
+ *
+ * 多微信号时必须传 channelKey，否则会登录到默认渠道 ——
+ * 那会让第二个号扫完码之后把第一个号顶掉（同一渠道只保留一个机器人）。
+ */
+export function startLogin(channelKey?: string) {
+  return http.post<LoginStart>('/channel/login/start', { channelKey })
 }
 
 export function pollLogin(loginId: string) {
   return http.get<LoginPoll>('/channel/login/poll', { params: { loginId } })
 }
 
-export function logoutWeChat() {
-  return http.post<void>('/channel/login/logout', {})
+export function logoutWeChat(channelKey?: string) {
+  return http.post<void>('/channel/login/logout', { channelKey })
 }
 
 export function getPollerStatus() {
