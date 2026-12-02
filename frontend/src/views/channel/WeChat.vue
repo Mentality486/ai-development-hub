@@ -173,8 +173,21 @@
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="130">
+            <el-table-column label="系统账号" width="150">
               <template #default="{ row }">
+                <!-- 绑了账号就有自己的小明；没绑就用兜底身份。这里必须显示清楚，
+                     否则用户不知道为什么"我跟他聊的明明是同一件事" -->
+                <el-tag v-if="row.userId" type="success" size="small" effect="plain">
+                  {{ userName(row.userId) }}
+                </el-tag>
+                <span v-else class="tiny muted">兜底身份</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="190">
+              <template #default="{ row }">
+                <el-button link size="small" @click="onBindUser(row)">
+                  {{ row.userId ? '换绑' : '绑定账号' }}
+                </el-button>
                 <el-button link size="small" @click="onToggleUser(row)">
                   {{ row.allowed ? '停用' : '启用' }}
                 </el-button>
@@ -294,6 +307,39 @@
         <el-button type="primary" :loading="saving" @click="onAddUser">添加</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="bindDlg" title="绑定系统账号" width="520px">
+      <el-form label-width="110px">
+        <el-form-item label="微信标识">
+          <code>{{ bindTarget?.externalUserId }}</code>
+        </el-form-item>
+        <el-form-item label="系统账号">
+          <el-select v-model="bindUserId" clearable placeholder="不绑（用兜底身份）" style="width: 100%">
+            <el-option
+              v-for="u in sysUsers"
+              :key="u.id"
+              :label="(u.displayName || u.username) + '（' + u.username + '）'"
+              :value="u.id"
+            />
+          </el-select>
+          <div v-if="sysUserError" class="tiny" style="color: #f56c6c">
+            读不到账号列表：{{ sysUserError }}
+            <br />
+            （绑定需要「用户管理」权限，请让管理员来绑，或给当前账号加上 user:view）
+          </div>
+        </el-form-item>
+      </el-form>
+      <div class="tip">
+        绑定后，这个人发来的消息会用<b>他自己的</b>小明 —— 他的职责、性格、规则、记忆。
+        不绑（或清空）就用兜底身份：所有没绑账号的人共用同一个小明。
+        <br />
+        改完立刻生效，不需要重启。
+      </div>
+      <template #footer>
+        <el-button @click="bindDlg = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="onSaveBind">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -302,13 +348,14 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   getChannelOverview, checkChannel, updateChannel, addWhitelist,
-  setWhitelistAllowed, deleteWhitelist, listChannelMessages,
+  setWhitelistAllowed, deleteWhitelist, listChannelMessages, bindWhitelistUser,
   type ChannelOverview, type ChannelSession, type ChannelUser, type ChannelMessage
 } from '@/api/channel'
 import {
   getLoginStatus, startLogin, pollLogin, logoutWeChat, getPollerStatus, togglePoller,
   type LoginStatus, type PollerStatus
 } from '@/api/channelLogin'
+import { listUsers, type HubUser } from '@/api/user'
 
 // ---- 扫码登录状态 ----
 const login = ref<LoginStatus>({ loggedIn: false })
@@ -443,6 +490,35 @@ const messages = ref<ChannelMessage[]>([])
 const currentSession = ref<ChannelSession | null>(null)
 const userForm = reactive({ externalUserId: '', displayName: '', note: '' })
 
+// 绑定弹窗：把微信标识挂到某个系统账号上，那个人就用他自己的小明
+const bindDlg = ref(false)
+const bindTarget = ref<ChannelUser | null>(null)
+const bindUserId = ref<number | null>(null)
+const sysUsers = ref<HubUser[]>([])
+// 拉不到账号列表时要如实说明原因。静默显示空下拉框，
+// 用户只会以为"系统里一个账号都没有"，而实际是权限不够。
+const sysUserError = ref('')
+
+/**
+ * 系统账号列表。取不到时不让整个页面挂掉 ——
+ * 白名单的其它操作（启用/停用/删除）跟这个无关，没必要一起坏。
+ */
+async function loadSysUsers() {
+  sysUserError.value = ''
+  try {
+    sysUsers.value = await listUsers()
+  } catch (e) {
+    sysUsers.value = []
+    sysUserError.value = (e as Error).message || '读取账号列表失败'
+  }
+}
+
+/** 账号 id → 显示名，查不到就显示 id，别显示空让人以为没绑上。 */
+function userName(id: number) {
+  const u = sysUsers.value.find((x) => x.id === id)
+  return u ? u.displayName || u.username : `账号 ${id}`
+}
+
 const statusLabel = computed(() => {
   const s = ov.value.status
   return (
@@ -541,8 +617,7 @@ async function onToggleUser(row: ChannelUser) {
   }
 }
 
-async function onDeleteUser(row: ChannelUser) {
-  try {
+async function onDeleteUser(row: ChannelUser) {  try {
     await ElMessageBox.confirm(
       `把 ${row.externalUserId} 从白名单移除？\n\n移除后这个微信标识不能再指挥 Agent。`,
       '确认移除',
@@ -557,6 +632,31 @@ async function onDeleteUser(row: ChannelUser) {
     await load()
   } catch (e) {
     ElMessage.error((e as Error).message)
+  }
+}
+
+function onBindUser(row: ChannelUser) {
+  bindTarget.value = row
+  bindUserId.value = row.userId
+  bindDlg.value = true
+  if (!sysUsers.value.length) {
+    void loadSysUsers()
+  }
+}
+
+async function onSaveBind() {
+  const t = bindTarget.value
+  if (!t) return
+  saving.value = true
+  try {
+    await bindWhitelistUser(t.id, bindUserId.value)
+    ElMessage.success(bindUserId.value ? '已绑定，对方下次发消息起就用自己的 AI 身份' : '已解绑，将退回兜底身份')
+    bindDlg.value = false
+    await load()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    saving.value = false
   }
 }
 
@@ -589,6 +689,8 @@ async function onOpenSession(row: ChannelSession) {
 onMounted(async () => {
   await load()
   await loadLogin()
+  // 预取账号列表：表格里「系统账号」那一列要用它把 id 转成人名
+  await loadSysUsers()
 })
 
 // 离开页面必须清掉定时器，否则轮询会一直跑（切到别的页仍在请求）

@@ -1,6 +1,8 @@
 package com.aihub.system.identity;
 
 import com.aihub.common.HubPaths;
+import com.aihub.system.entity.HubIdentity;
+import com.aihub.system.mapper.HubIdentityMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -12,6 +14,8 @@ import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -144,5 +148,40 @@ class IdentityServicePathTest {
     void rejectNullUser() {
         assertFalse(service.writablePathFor(null, identityDir + "/profile.md"));
         assertFalse(service.writablePathFor(null, IdentityService.userIdentityDir(7L) + "/profile.md"));
+    }
+
+    // ---------------------------------------------------------------- 兜底身份的退路
+
+    @Test
+    @DisplayName("没有系统级兜底身份时 current() 退回最早那条 ACTIVE，而不是 null")
+    void currentFallsBackWhenNoSystemDefault() {
+        // 这条守的是一个真实事故：V19 把唯一的小明判给了 admin，
+        // 之后 selectSystemDefault()（要求 user_id IS NULL）恒为 null。
+        // current() 返回 null 不报错，只表现为"新用户的 AI 总管没有模型"
+        // 和"共享口令入口没有 system prompt"—— 一说话才错，最难查。
+        HubIdentityMapper mapper = org.mockito.Mockito.mock(HubIdentityMapper.class);
+        HubIdentity earliest = new HubIdentity();
+        earliest.setId(1L);
+        earliest.setEmployeeNo("AI-0001");
+        earliest.setLlmProvider("magpie");
+        earliest.setLlmModel("group/never-stuck");
+        org.mockito.Mockito.when(mapper.selectSystemDefault()).thenReturn(null);
+        org.mockito.Mockito.when(mapper.selectEarliestActive()).thenReturn(earliest);
+
+        IdentityService svc = new IdentityService(mapper, null, null, null, null);
+        HubIdentity got = svc.current();
+        assertNotNull(got, "systemDefault 为空时必须退回 earliestActive，不能返回 null");
+        assertEquals("group/never-stuck", got.getLlmModel());
+    }
+
+    @Test
+    @DisplayName("真的一个身份都没有时 current() 返回 null 而不是抛异常")
+    void currentIsNullWhenTableEmpty() {
+        HubIdentityMapper mapper = org.mockito.Mockito.mock(HubIdentityMapper.class);
+        org.mockito.Mockito.when(mapper.selectSystemDefault()).thenReturn(null);
+        org.mockito.Mockito.when(mapper.selectEarliestActive()).thenReturn(null);
+
+        IdentityService svc = new IdentityService(mapper, null, null, null, null);
+        assertNull(svc.current(), "库还没初始化时要返回 null，让调用方判空，而不是崩在启动路径上");
     }
 }

@@ -25,6 +25,20 @@ public interface HubIdentityMapper extends BaseMapper<HubIdentity> {
     HubIdentity selectSystemDefault();
 
     /**
+     * 兜底身份的第二选择：最早那条 ACTIVE，不管它归谁。
+     *
+     * <p><b>为什么需要这一条</b>：V19 把唯一的「小明」判给了 admin，
+     * 从此 {@link #selectSystemDefault()}（要求 {@code user_id IS NULL}）恒为 null。
+     * 那之后凡是"没登录就说话"的路径（共享口令的 /v1）和新用户建身份时的模板
+     * 都会静默退化成空配置 —— 表现为"机器人还在、但一说话就错"，不报错。
+     *
+     * <p>退到别人那条身份只是拿来当<b>起点</b>（抄人格文件、抄模型），
+     * 不改变归属：新用户拿到的是自己的 {@code user_id}，改人格只改自己那份。
+     */
+    @Select("SELECT * FROM hub_identity WHERE status = 'ACTIVE' ORDER BY id LIMIT 1")
+    HubIdentity selectEarliestActive();
+
+    /**
      * 取某个用户的 AI 总管。
      *
      * <p>不加 {@code status='ACTIVE'} 过滤：被停用的身份要能被查出来并给出

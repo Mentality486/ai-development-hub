@@ -86,6 +86,16 @@ export function deleteWhitelist(id: number) {
   return http.delete<ChannelUser[]>(`/channel/users/${id}`)
 }
 
+/**
+ * 把某个微信标识绑到系统账号上，传 null 解绑。
+ *
+ * 绑定之后，这个人发来的消息会用「他自己的小明」（自己的职责/性格/规则），
+ * 而不是兜底身份 —— 解绑立即退回兜底，不需要重启。
+ */
+export function bindWhitelistUser(id: number, userId: number | null) {
+  return http.post<ChannelUser[]>(`/channel/users/${id}/bind`, { userId })
+}
+
 export function listChannelSessions(channelKey?: string) {
   return http.get<ChannelSession[]>('/channel/sessions', { params: { channelKey } })
 }

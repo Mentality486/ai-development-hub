@@ -101,10 +101,24 @@ one_round() {
     fi
     ok "构建成功"
     # 先停再启：jar 被运行中的 JVM 占用时，覆盖会导致 classpath 混合而崩溃
-    pkill -f "hub-server-0.1.0" 2>/dev/null || true
-    sleep 2
-    rm -f "$RUNTIME/hub.pid"
-    setsid nohup bash deploy/start.sh backend >>"$LOG" 2>&1 < /dev/null &
+    #
+    # 重启方式要跟"当前是谁在管后端"对齐，否则两套机制会打架：
+    #   - 装过 systemd 服务：必须走 systemctl，让新进程回到 cgroup 里。
+    #     如果这里还用 setsid 手动起，那个进程不受 systemd 管，
+    #     而 systemd 那边看到"已有后端在运行"就会启动失败 ——
+    #     表现是 autopull 自己起了一个、systemd 认为服务挂了，
+    #     重启机器后又变成两套逻辑抢 18080。
+    #   - 没装服务：维持原来的 setsid 手动起法。
+    if systemctl --user list-unit-files aihub-hub.service >/dev/null 2>&1 \
+       && systemctl --user cat aihub-hub.service >/dev/null 2>&1; then
+      say "通过 systemd 重启后端…"
+      systemctl --user restart aihub-hub || { bad "systemd 重启失败"; return 1; }
+    else
+      pkill -f "hub-server-0.1.0" 2>/dev/null || true
+      sleep 2
+      rm -f "$RUNTIME/hub.pid"
+      setsid nohup bash deploy/start.sh backend >>"$LOG" 2>&1 < /dev/null &
+    fi
     sleep 12
     if curl -s --noproxy '*' --max-time 8 http://127.0.0.1:18080/api/health | grep -q '"status":"UP"'; then
       ok "后端已重启并通过健康检查"

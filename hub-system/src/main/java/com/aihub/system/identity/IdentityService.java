@@ -80,7 +80,20 @@ public class IdentityService {
     /** 当前在用的身份。库还没初始化时返回 null，调用方要判空。 */
     public HubIdentity current() {
         try {
-            return identityMapper.selectSystemDefault();
+            HubIdentity fallback = identityMapper.selectSystemDefault();
+            if (fallback != null) {
+                return fallback;
+            }
+            // V19 把唯一的「小明」判给了 admin，从此 systemDefault（要求 user_id IS NULL）
+            // 恒为 null。这里必须再退一步，否则下面两条路径会静默坏掉而不是报错：
+            //   1. 没登录就说话的入口（/v1 共享口令）拿不到身份 → 无 system prompt、无模型名；
+            //   2. 新用户建身份时抄不到模板 → 退化成空配置（曾经选到已停用的模型）。
+            // 退到"最早那条 ACTIVE"只是拿来当起点，不改变归属。
+            fallback = identityMapper.selectEarliestActive();
+            if (fallback == null) {
+                log.warn("库里没有任何 ACTIVE 的 AI 身份，小明还没初始化");
+            }
+            return fallback;
         } catch (RuntimeException e) {
             log.warn("读取 AI 身份失败：{}", e.getMessage());
             return null;
@@ -161,10 +174,17 @@ public class IdentityService {
         id.setRulesPath(rulesPath);
         // 模型跟着模板走：模板上那个是当前真正能用的。硬编码一个已停用的
         // 模型名会让新用户第一次对话就 404，而错误信息里看不出是模型选错了。
-        id.setLlmProvider(template == null || template.getLlmProvider() == null
-                ? "deepseek" : template.getLlmProvider());
-        id.setLlmModel(template == null || template.getLlmModel() == null
-                ? "deepseek-flash" : template.getLlmModel());
+        // 模板也没有时才退到"当前第一个可用模型"，仍然不能写死名字 ——
+        // 写死的名字迟早会被人在设置页停用，然后就变成"新用户一说话就报错"。
+        String provider = template == null ? null : template.getLlmProvider();
+        String model = template == null ? null : template.getLlmModel();
+        if (provider == null || model == null) {
+            String[] first = firstEnabledModel();
+            provider = provider == null ? first[0] : provider;
+            model = model == null ? first[1] : model;
+        }
+        id.setLlmProvider(provider);
+        id.setLlmModel(model);
         id.setStatus("ACTIVE");
         try {
             identityMapper.insert(id);
@@ -205,6 +225,35 @@ public class IdentityService {
             log.warn("写人格文件失败：{}（{}）", target, e.getMessage());
         }
         return target.toString();
+    }
+
+    /**
+     * 取当前第一个可用模型，返回 {provider, modelId}。
+     *
+     * <p>只给"模板都拿不到"的极端情况兜底。为什么必须查库而不是写死名字：
+     * 模型清单是活的，人在设置页随时会停用某个模型；写死的名字在停用之后
+     * 会让新用户第一次说话就 404，而错误信息里根本看不出是模型选错了。
+     *
+     * <p>仍然查不到（清单被清空）时返回 null，交给调用方 —— 那时连能用的
+     * 模型都没有，硬编一个名字只会把问题藏得更深。
+     */
+    private String[] firstEnabledModel() {
+        try {
+            List<Map<String, Object>> options = modelOptionMapper.selectEnabled();
+            if (options == null || options.isEmpty()) {
+                log.warn("模型清单为空，新用户的 AI 总管将没有默认模型");
+                return new String[]{null, null};
+            }
+            Map<String, Object> first = options.get(0);
+            Object provider = first.get("provider");
+            Object model = first.get("modelId");
+            return new String[]{
+                    provider == null ? null : String.valueOf(provider),
+                    model == null ? null : String.valueOf(model)};
+        } catch (RuntimeException e) {
+            log.warn("读取模型清单失败：{}", e.getMessage());
+            return new String[]{null, null};
+        }
     }
 
     /** 生成一个没被占用的工号。 */
