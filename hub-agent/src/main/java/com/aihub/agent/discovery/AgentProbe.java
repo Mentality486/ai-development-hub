@@ -114,7 +114,8 @@ public class AgentProbe {
         // ---------- L2.5 认证探测（只走官方安全入口，不读凭据文件） ----------
         // 中转模式开启时，官方认证状态不再是判据 —— 我们根本不走官方端点。
         // 但仍然查一次并记录，便于排查"中转没生效时到底缺什么"。
-        com.aihub.agent.runtime.AgentModelRelay.Applied relay = modelRelay.prepare(agent.getAgentKey());
+        com.aihub.agent.runtime.AgentModelRelay.Applied relay =
+                modelRelay.prepare(agent.getAgentKey(), agent.getModelOverride());
         AuthInfo auth;
         if (relay.relayed()) {
             auth = new AuthInfo("RELAYED", "deepseek", "已切到 DeepSeek 中转，无需官方登录，模型 " + relay.model());

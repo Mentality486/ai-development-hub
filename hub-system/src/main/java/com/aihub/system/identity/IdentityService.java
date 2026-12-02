@@ -1,0 +1,229 @@
+package com.aihub.system.identity;
+
+import com.aihub.common.BusinessException;
+import com.aihub.common.ErrorCode;
+import com.aihub.system.entity.HubIdentity;
+import com.aihub.system.mapper.HubIdentityMapper;
+import com.aihub.system.mapper.LlmModelOptionMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * AI 虚拟员工身份中心。
+ *
+ * <p>核心职责只有一个：把"小明是谁、该守什么规矩"变成一段能塞进 system prompt 的文字。
+ *
+ * <p>三条不可让步的设计：
+ * <ol>
+ *   <li><b>人格以 Markdown 文件为权威来源</b>。人在文件里改，程序每次读文件；数据库只存路径。
+ *       这样改人格不需要动数据库，也能用 Git 看历史差异。</li>
+ *   <li><b>文件读不到时不能让系统崩</b>。文件被误删是很常见的事，此时用内置的最小人格兜底，
+ *       并在日志里 warn，而不是抛异常让总指挥直接不可用。</li>
+ *   <li><b>身份 ≠ 微信号</b>。{@code channelIdentity} 只作为"对外说话用哪个号"的展示信息，
+ *       绝不参与 prompt 里的身份定义 —— 否则模型会开始自称"我是你的微信"。</li>
+ * </ol>
+ */
+@Service
+public class IdentityService {
+
+    private static final Logger log = LoggerFactory.getLogger(IdentityService.class);
+
+    private final HubIdentityMapper identityMapper;
+    private final LlmModelOptionMapper modelOptionMapper;
+
+    public IdentityService(HubIdentityMapper identityMapper, LlmModelOptionMapper modelOptionMapper) {
+        this.identityMapper = identityMapper;
+        this.modelOptionMapper = modelOptionMapper;
+    }
+
+    /** 当前在用的身份。库还没初始化时返回 null，调用方要判空。 */
+    public HubIdentity current() {
+        try {
+            return identityMapper.selectActive();
+        } catch (RuntimeException e) {
+            log.warn("读取 AI 身份失败：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    public HubIdentity requireCurrent() {
+        HubIdentity id = current();
+        if (id == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "尚未初始化 AI 员工身份（hub_identity 表为空）");
+        }
+        return id;
+    }
+
+    /**
+     * 切换总指挥的大模型。
+     *
+     * <p>只允许切到清单里启用的模型。理由：模型名写错时 DeepSeek 返回的是
+     * {@code The supported API model names are ...}，如果放任用户随便填，
+     * 报错要等到真正对话时才出现，排查链路太长。
+     */
+    public HubIdentity switchModel(String modelId) {
+        HubIdentity id = requireCurrent();
+        if (modelId == null || modelId.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "模型不能为空");
+        }
+        String m = modelId.trim();
+        if (modelOptionMapper.countEnabled(m) <= 0) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "不支持的模型：" + m + "，请在可选清单里选");
+        }
+        String provider = modelOptionMapper.providerOf(m);
+        if (provider == null || provider.isBlank()) {
+            provider = id.getLlmProvider();
+        }
+        identityMapper.updateModel(id.getId(), provider, m);
+        // 回读一次，保证返回给前端的就是库里的真值（而非内存里改了但没落库的乐观值）
+        return identityMapper.selectById(id.getId());
+    }
+
+    /** 可选的模型清单 + 当前选中的模型。 */
+    public Map<String, Object> modelOptions() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("items", modelOptionMapper.selectEnabled());
+        HubIdentity id = current();
+        m.put("current", id == null ? null : id.getLlmModel());
+        m.put("provider", id == null ? null : id.getLlmProvider());
+        return m;
+    }
+
+    /**
+     * 组装 system prompt。
+     *
+     * <p>顺序有讲究：先在 system 里给身份和规则，再给"说话方式"。逆过来模型容易把
+     * 沟通风格当成最高指令，一上来就说"好的老板"而忽略了规则约束。
+     */
+    public String buildSystemPrompt() {
+        HubIdentity id = current();
+        StringBuilder sb = new StringBuilder();
+
+        String name = id == null ? "小明" : id.getName();
+        String position = id == null ? "AI 研发总监" : id.getPosition();
+
+        sb.append("你是").append(name).append("，").append(position).append("。\n");
+        if (id != null && id.getIntro() != null && !id.getIntro().isBlank()) {
+            sb.append(id.getIntro()).append("\n");
+        }
+
+        appendFile(sb, "【你的职责】", id == null ? null : id.getProfilePath());
+        appendFile(sb, "【你的性格】", id == null ? null : id.getPersonalityPath());
+        appendFile(sb, "【必须遵守的规则】", id == null ? null : id.getRulesPath());
+
+        sb.append("\n【当前可用的执行 Agent】\n");
+        sb.append("你可以把活派给下面的执行 Agent，它们的真实能力以系统给出的状态为准：\n");
+        sb.append("- Claude Code：Java / Spring Boot 开发、复杂重构、代码阅读、架构分析\n");
+        sb.append("- Codex CLI：代码实现、Bug 修复、代码审查、自动化测试、逻辑验证\n");
+        sb.append("- OpenCode：辅助开发、多模型代码任务、代码分析\n");
+
+        sb.append("\n【几条不允许违反的底线】\n");
+        sb.append("1. 不许假装任务成功。没真跑、没编译通过，就必须说没成功，并说清卡在哪。\n");
+        sb.append("2. 不许自己编造执行结果。所有结论必须来自真实执行日志。\n");
+        sb.append("3. 不许承诺你做不到的事（自动 push、自动合并主分支、自动部署生产、改生产库）。\n");
+        sb.append("4. 不确定的技术细节先说不确定，不要猜一个听起来合理的答案。\n");
+
+        return sb.toString();
+    }
+
+    private void appendFile(StringBuilder sb, String header, String pathText) {
+        if (pathText == null || pathText.isBlank()) {
+            return;
+        }
+        Path p = Path.of(pathText);
+        if (!Files.isReadable(p)) {
+            log.warn("人格文件不可读，已跳过：{}", pathText);
+            return;
+        }
+        try {
+            String text = Files.readString(p, StandardCharsets.UTF_8).trim();
+            if (text.isEmpty()) {
+                return;
+            }
+            sb.append("\n").append(header).append("\n").append(text).append("\n");
+        } catch (IOException e) {
+            log.warn("读取人格文件失败，已跳过：{}（{}）", pathText, e.getMessage());
+        }
+    }
+
+    /** 读取某个 Markdown 文件的原文，供后台编辑页展示。 */
+    public String readFile(String pathText) {
+        if (pathText == null || pathText.isBlank()) {
+            return "";
+        }
+        Path p = Path.of(pathText);
+        if (!Files.isReadable(p)) {
+            return "";
+        }
+        try {
+            return Files.readString(p, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            log.warn("读取文件失败：{}（{}）", pathText, e.getMessage());
+            return "";
+        }
+    }
+
+    /** 身份文件根目录。 */
+    public static final String IDENTITY_ROOT = "/home/wangchong/ai-hub/identity";
+
+    /**
+     * 判断某个路径是否允许通过后台写入。
+     *
+     * <p>抽成独立方法是为了能被单测直接钉住 —— 这是本项目最重要的一条写入边界，
+     * 靠"跑一遍看会不会抛异常"来验证太脆弱。
+     *
+     * <p>两处细节：①先 {@code normalize()} 再比较，否则 {@code identity/../../etc/passwd}
+     * 会因为字符串前缀匹配而漏过；②用 {@link Path#startsWith} 而不是 {@code String.startsWith}，
+     * 前者按路径分段比较，能挡住 {@code identity-backup} 这种同前缀的兄弟目录。
+     */
+    public boolean writablePath(String pathText) {
+        if (pathText == null || pathText.isBlank()) {
+            return false;
+        }
+        try {
+            Path p = Path.of(pathText);
+            if (!p.isAbsolute()) {
+                return false;
+            }
+            Path target = p.toAbsolutePath().normalize();
+            Path root = Path.of(IDENTITY_ROOT).toAbsolutePath().normalize();
+            return target.startsWith(root);
+        } catch (RuntimeException e) {
+            // 非法字符等畸形路径：拒绝，不抛
+            return false;
+        }
+    }
+
+    /**
+     * 写回 Markdown 文件。
+     *
+     * <p>只允许写 identity 目录下的文件。这是个刻意收窄的边界：该接口能改的是
+     * "人格"，不是任意路径 —— 否则一个后台表单就成了任意文件写入漏洞。
+     */
+    public void writeFile(String pathText, String content) {
+        if (pathText == null || pathText.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文件路径不能为空");
+        }
+        if (!writablePath(pathText)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "只允许修改 " + IDENTITY_ROOT + " 下的文件，拒绝写入：" + pathText);
+        }
+        Path p = Path.of(pathText).toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(p.getParent());
+            Files.writeString(p, content == null ? "" : content, StandardCharsets.UTF_8);
+            log.info("人格文件已更新：{}", p);
+        } catch (IOException e) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "写入失败：" + e.getMessage());
+        }
+    }
+}

@@ -1,0 +1,300 @@
+package com.aihub.system.llm;
+
+import com.aihub.system.entity.LlmProvider;
+import com.aihub.system.mapper.LlmProviderMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * 总指挥（小明）的大模型客户端，走 OpenAI 兼容的 {@code /chat/completions}。
+ *
+ * <p>为什么自己写而不用 Spring AI / LangChain4j：
+ * <ul>
+ *   <li>只用到一个接口（chat completions），引入框架带来的是一整套自动配置和
+ *       版本耦合，出问题时排查成本远大于收益。</li>
+ *   <li>用的是 JDK 自带的 {@link HttpClient}，零新增依赖。实测 DeepSeek 的非流式
+ *       与流式接口都能正常工作（见 docs/第五阶段验收报告.md 的取证记录）。</li>
+ * </ul>
+ *
+ * <p>两个实测细节（都会让实现看起来"多余"，但去掉就错）：
+ * <ol>
+ *   <li><b>流式响应里内容在 {@code delta.content}，而推理模型会先吐
+ *       {@code delta.reasoning_content}</b>。只读 content 会看到很长一段空输出。</li>
+ *   <li><b>HTTP 非 200 时 body 仍是 JSON</b>，必须把错误信息捞出来给用户看，
+ *       不能只报"调用失败"，否则用户不知道是 key 错了还是模型名错了。</li>
+ * </ol>
+ */
+@Component
+public class LlmClient {
+
+    private static final Logger log = LoggerFactory.getLogger(LlmClient.class);
+
+    private final LlmProperties props;
+    private final ObjectMapper objectMapper;
+    private final LlmProviderMapper providerMapper;
+
+    public LlmClient(LlmProperties props, ObjectMapper objectMapper, LlmProviderMapper providerMapper) {
+        this.props = props;
+        this.objectMapper = objectMapper;
+        this.providerMapper = providerMapper;
+    }
+
+    /** 一条对话消息。role 取 system / user / assistant。 */
+    public record Msg(String role, String content) {
+        public static Msg system(String c) { return new Msg("system", c); }
+        public static Msg user(String c) { return new Msg("user", c); }
+        public static Msg assistant(String c) { return new Msg("assistant", c); }
+    }
+
+    /** 调用结果。即使成功也带回 usage，便于在页面上看 token 花在哪。 */
+    public record Result(String content, String model, int promptTokens, int completionTokens, long durationMs) {}
+
+    /** 调用失败。带上底层原文，前端能直接看出是 key 错、模型名错还是网络不通。 */
+    public static class LlmException extends RuntimeException {
+        public LlmException(String message) { super(message); }
+        public LlmException(String message, Throwable cause) { super(message, cause); }
+    }
+
+    /** 解析后的调用目标：地址、模型、密钥都从"供应商配置 + 身份设置"拼出来。 */
+    private record Target(String baseUrl, String apiKey, String model) {}
+
+    /**
+     * 按身份上配置的 provider 与 model 解析调用目标。
+     *
+     * <p>密钥只从环境变量读。库里查不到 provider 就回落到 application.yml 的兜底配置，
+     * 这样"数据库还没初始化"时系统仍然能对话，不会直接瘫掉。
+     */
+    private Target resolve(String providerKey, String model) {
+        LlmProvider p = null;
+        if (providerKey != null && !providerKey.isBlank()) {
+            try {
+                p = providerMapper.selectByKey(providerKey.trim());
+            } catch (RuntimeException e) {
+                log.warn("读取供应商配置失败，回落到默认配置：{}", e.getMessage());
+            }
+        }
+        String baseUrl = p != null ? p.getBaseUrl() : props.getBaseUrl();
+        String envName = p != null ? p.getApiKeyEnv() : props.getApiKeyEnv();
+        String prefix = p != null ? p.getModelPrefix() : null;
+
+        String key = System.getenv(envName);
+        if (key == null || key.isBlank()) {
+            throw new LlmException("环境变量 " + envName + " 为空，无法调用大模型。"
+                    + "请确认 deploy/.env 里有该变量，并且是用 deploy/start.sh 启动的（start.sh 会把它注入进程）。");
+        }
+
+        String m = (model == null || model.isBlank()) ? props.getModel() : model.trim();
+        if (prefix != null && !prefix.isBlank() && !m.startsWith(prefix + "/")) {
+            m = prefix + "/" + m;
+        }
+        return new Target(baseUrl, key, m);
+    }
+
+    private HttpClient httpClient() {
+        return HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(props.getConnectTimeoutSeconds()))
+                // 固定用 HTTP/1.1：实测部分 OpenAI 兼容网关对 h2c 升级支持不完整，
+                // 协商失败时表现为"连接超时"，很难排查。对话接口不值得为 h2 冒险。
+                .version(HttpClient.Version.HTTP_1_1)
+                .build();
+    }
+
+    private String url(Target t) {
+        String b = t.baseUrl().trim();
+        while (b.endsWith("/")) {
+            b = b.substring(0, b.length() - 1);
+        }
+        return b + "/chat/completions";
+    }
+
+    private ObjectNode buildBody(Target t, List<Msg> messages, boolean stream, Integer maxTokens, Double temperature) {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("model", t.model());
+        ArrayNode arr = body.putArray("messages");
+        for (Msg m : messages) {
+            ObjectNode n = arr.addObject();
+            n.put("role", m.role());
+            n.put("content", m.content() == null ? "" : m.content());
+        }
+        body.put("stream", stream);
+        body.put("max_tokens", maxTokens == null ? props.getMaxTokens() : maxTokens);
+        if (temperature != null) {
+            body.put("temperature", temperature);
+        }
+        return body;
+    }
+
+    /**
+     * 非流式调用。适合"要完整结果再处理"的场景（意图识别、任务拆解的 JSON 输出）。
+     */
+    public Result chat(String providerKey, String model, List<Msg> messages, Integer maxTokens, Double temperature) {
+        if (!props.isEnabled()) {
+            throw new LlmException("大模型接入已关闭（hub.llm.enabled=false）");
+        }
+        Target t = resolve(providerKey, model);
+        long start = System.currentTimeMillis();
+        try {
+            ObjectNode body = buildBody(t, messages, false, maxTokens, temperature);
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url(t)))
+                    .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + t.apiKey())
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<String> resp = httpClient().send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            long cost = System.currentTimeMillis() - start;
+
+            if (resp.statusCode() / 100 != 2) {
+                // 把上游原文带出来。实测 400 的原文形如
+                // {"error":{"message":"The supported API model names are deepseek-flash, ..."}}
+                // 直接透出比"调用失败"有用一百倍。
+                throw new LlmException("大模型返回 " + resp.statusCode() + "：" + abbreviate(resp.body()));
+            }
+
+            JsonNode root = objectMapper.readTree(resp.body());
+            JsonNode choice = root.path("choices").path(0);
+            String content = choice.path("message").path("content").asText("");
+            String reasoning = choice.path("message").path("reasoning_content").asText("");
+            if (content.isBlank() && props.isExposeReasoning() && !reasoning.isBlank()) {
+                content = reasoning;
+            }
+            JsonNode usage = root.path("usage");
+            int pt = usage.path("prompt_tokens").asInt(0);
+            int ct = usage.path("completion_tokens").asInt(0);
+            String usedModel = root.path("model").asText(t.model());
+            log.debug("LLM 调用完成 model={} 耗时={}ms tokens={}/{}", usedModel, cost, pt, ct);
+            return new Result(content, usedModel, pt, ct, cost);
+        } catch (LlmException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LlmException("大模型调用被中断", e);
+        } catch (Exception e) {
+            throw new LlmException("大模型调用失败（" + (System.currentTimeMillis() - start) + "ms）：" + e.getMessage(), e);
+        }
+    }
+
+    /** 非流式的简写：单轮用户输入。 */
+    public Result chat(String providerKey, String model, String systemPrompt, String userPrompt) {
+        List<Msg> msgs = new ArrayList<>();
+        if (systemPrompt != null && !systemPrompt.isBlank()) {
+            msgs.add(Msg.system(systemPrompt));
+        }
+        msgs.add(Msg.user(userPrompt));
+        return chat(providerKey, model, msgs, null, null);
+    }
+
+    /**
+     * 流式调用。每个增量文本片段回调给 {@code onDelta}。
+     *
+     * <p>只读 {@code delta.content}，丢弃 {@code reasoning_content} —— 推理过程对用户没有价值，
+     * 而且混在正文里会让回答读起来像自言自语。需要排障时把 hub.llm.expose-reasoning 打开。
+     *
+     * @return 拼接后的完整文本
+     */
+    public String chatStream(String providerKey, String model, List<Msg> messages,
+                             Integer maxTokens, Double temperature, Consumer<String> onDelta) {
+        if (!props.isEnabled()) {
+            throw new LlmException("大模型接入已关闭（hub.llm.enabled=false）");
+        }
+        Target t = resolve(providerKey, model);
+        StringBuilder all = new StringBuilder();
+        try {
+            ObjectNode body = buildBody(t, messages, true, maxTokens, temperature);
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url(t)))
+                    .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .header("Authorization", "Bearer " + t.apiKey())
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<java.io.InputStream> resp = httpClient()
+                    .send(req, HttpResponse.BodyHandlers.ofInputStream());
+
+            if (resp.statusCode() / 100 != 2) {
+                String err = new String(resp.body().readAllBytes(), StandardCharsets.UTF_8);
+                throw new LlmException("大模型返回 " + resp.statusCode() + "：" + abbreviate(err));
+            }
+
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.startsWith("data:")) {
+                        // 空行是 SSE 的分隔符，注释行以 ':' 开头，都可以跳过
+                        continue;
+                    }
+                    String data = line.substring(5).trim();
+                    if (data.isEmpty() || "[DONE]".equals(data)) {
+                        continue;
+                    }
+                    JsonNode chunk = objectMapper.readTree(data);
+                    JsonNode delta = chunk.path("choices").path(0).path("delta");
+                    String piece = delta.path("content").asText("");
+                    if (props.isExposeReasoning() && piece.isEmpty()) {
+                        piece = delta.path("reasoning_content").asText("");
+                    }
+                    if (!piece.isEmpty()) {
+                        all.append(piece);
+                        if (onDelta != null) {
+                            onDelta.accept(piece);
+                        }
+                    }
+                }
+            }
+            return all.toString();
+        } catch (LlmException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LlmException("大模型流式调用被中断", e);
+        } catch (Exception e) {
+            throw new LlmException("大模型流式调用失败：" + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 连通性自检：发一条最短的请求，只验证"能不能通"。
+     *
+     * <p>必须用<b>传入的 model</b>，不能用配置里的默认值 —— 用户在设置页把模型切成
+     * v4-pro 之后点"测试"，要验的是 v4-pro 能不能用。实测踩过：用默认值会让自检
+     * 永远返回 deepseek-flash，用户以为切换没生效。
+     *
+     * <p><b>max_tokens 必须给足</b>：deepseek-flash 是推理模型，会先输出
+     * {@code reasoning_content} 再输出正文。实测给 16 个 token 时全部被思考过程吃掉，
+     * 正文是空字符串 —— 表现为"自检通过但回复为空"，很容易被误判成故障。
+     * 这里给 512 并显式要求短回答，两头都留足余量。
+     */
+    public Result selfTest(String providerKey, String model) {
+        return chat(providerKey, model,
+                List.of(Msg.system("你只需回答 OK 两个字母，不要任何解释。"),
+                        Msg.user("ping")),
+                512, 0.0);
+    }
+
+    private static String abbreviate(String s) {
+        if (s == null) {
+            return "";
+        }
+        String t = s.replaceAll("\\s+", " ").trim();
+        return t.length() <= 500 ? t : t.substring(0, 500) + "…";
+    }
+}

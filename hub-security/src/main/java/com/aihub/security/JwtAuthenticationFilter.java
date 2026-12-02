@@ -37,6 +37,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
+        // /v1 是给外部网关（WeClaw）用的 OpenAI 兼容入口，它带的是共享口令而不是 JWT。
+        // 这类路径的鉴权由控制器自己做 —— 在这里解析只会把口令当坏 JWT 拒掉。
+        String path = request.getRequestURI();
+        if (path != null && path.startsWith("/v1/")) {
+            filterChain.doFilter(request, response);
+            return;
+        }
         String token = resolveToken(request);
         if (token == null) {
             filterChain.doFilter(request, response);

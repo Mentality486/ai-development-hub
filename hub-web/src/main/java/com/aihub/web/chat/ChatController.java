@@ -1,0 +1,315 @@
+package com.aihub.web.chat;
+
+import com.aihub.common.R;
+import com.aihub.system.entity.HubIdentity;
+import com.aihub.system.identity.IdentityService;
+import com.aihub.system.llm.CommandService;
+import com.aihub.system.llm.LlmClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 小明对外的两个门：
+ * <ol>
+ *   <li>{@code /api/chat/*} —— Web 后台里跟小明对话（流式）</li>
+ *   <li>{@code /v1/chat/completions} —— OpenAI 兼容入口，供 WeClaw 这类网关直接接，
+ *       是第六阶段微信接入的落点。现在先把通路建好并测通，将来只换调用方。</li>
+ * </ol>
+ *
+ * <p>为什么 OpenAI 兼容接口要单独做而不复用 /api/chat：
+ * 请求/响应格式是外部约定的（{@code choices[0].message.content}、SSE 的
+ * {@code data: {...}}），不能掺入自家 {@code R<T>} 包装，否则第三方网关解析不了。
+ */
+@RestController
+public class ChatController {
+
+    private static final Logger log = LoggerFactory.getLogger(ChatController.class);
+
+    private final CommandService commandService;
+    private final IdentityService identityService;
+
+    /** 流式对话用独立线程池：不能占用 Tomcat 的工作线程，否则并发几个对话就把容器打满。 */
+    private final ExecutorService streamExecutor = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "llm-stream");
+        t.setDaemon(true);
+        return t;
+    });
+
+    public ChatController(CommandService commandService, IdentityService identityService) {
+        this.commandService = commandService;
+        this.identityService = identityService;
+    }
+
+    // ===================== Web 后台：小明的对话界面 =====================
+
+    /** 当前身份信息 + 可切换的模型清单。 */
+    @GetMapping("/api/identity")
+    public R<Map<String, Object>> identity() {
+        HubIdentity id = identityService.current();
+        Map<String, Object> m = new LinkedHashMap<>();
+        if (id == null) {
+            m.put("initialized", false);
+            return R.ok(m);
+        }
+        m.put("initialized", true);
+        m.put("id", id.getId());
+        m.put("employeeNo", id.getEmployeeNo());
+        m.put("name", id.getName());
+        m.put("position", id.getPosition());
+        m.put("avatar", id.getAvatar());
+        m.put("intro", id.getIntro());
+        m.put("channelIdentity", id.getChannelIdentity());
+        m.put("llmProvider", id.getLlmProvider());
+        m.put("llmModel", id.getLlmModel());
+        m.put("status", id.getStatus());
+        // 人格文件的路径与内容一起给，前端既能显示"从哪个文件加载"也能直接编辑
+        Map<String, Object> files = new LinkedHashMap<>();
+        putFile(files, "profile", id.getProfilePath());
+        putFile(files, "personality", id.getPersonalityPath());
+        putFile(files, "rules", id.getRulesPath());
+        m.put("files", files);
+        m.put("systemPrompt", identityService.buildSystemPrompt());
+        return R.ok(m);
+    }
+
+    private void putFile(Map<String, Object> target, String key, String path) {
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("path", path);
+        String content = identityService.readFile(path);
+        f.put("exists", !content.isEmpty());
+        f.put("content", content);
+        target.put(key, f);
+    }
+
+    /** 切换小明用的大模型。 */
+    @PostMapping("/api/identity/model")
+    public R<Map<String, Object>> switchModel(@RequestBody Map<String, String> body) {
+        HubIdentity id = identityService.switchModel(body.get("model"));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("llmProvider", id.getLlmProvider());
+        m.put("llmModel", id.getLlmModel());
+        return R.ok(m);
+    }
+
+    /** 可选模型清单。 */
+    @GetMapping("/api/identity/models")
+    public R<Map<String, Object>> models() {
+        return R.ok(identityService.modelOptions());
+    }
+
+    /**
+     * 小明的连通性自检。用户点了"测试"要能立刻知道是通还是不通、不通卡在哪。
+     */
+    @PostMapping("/api/identity/self-test")
+    public R<Map<String, Object>> selfTest() {
+        return R.ok(commandService.selfTest());
+    }
+
+    /** 保存人格文件（只允许 identity 目录下的路径）。 */
+    @PutMapping("/api/identity/file")
+    public R<Void> saveFile(@RequestBody Map<String, String> body) {
+        identityService.writeFile(body.get("path"), body.get("content"));
+        return R.ok(null, "已保存");
+    }
+
+    /** 意图判定预览。不真正执行，只告诉用户"我理解你要干什么"。 */
+    @PostMapping("/api/chat/intent")
+    public R<Map<String, Object>> intent(@RequestBody Map<String, String> body) {
+        CommandService.IntentResult r = commandService.detect(body.get("text"));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("intent", r.intent().name());
+        m.put("reason", r.reason());
+        m.put("text", r.extracted());
+        return R.ok(m);
+    }
+
+    /** 流式对话（SSE）。前端 Chat 页用这个。 */
+    @PostMapping(value = "/api/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter chatStream(@RequestBody Map<String, String> body) {
+        String text = body.getOrDefault("text", "");
+        String sessionKey = body.getOrDefault("sessionKey", "default");
+
+        // 0L 表示不超时。对话可能因为长上下文慢一点，但不能让连接提前断。
+        SseEmitter emitter = new SseEmitter(0L);
+        streamExecutor.submit(() -> {
+            try {
+                emitter.send(SseEmitter.event().name("START").data(Map.of("sessionKey", sessionKey)));
+                commandService.chat(sessionKey, text, delta ->
+                        sendQuietly(emitter, "DELTA", Map.of("text", delta)));
+                emitter.send(SseEmitter.event().name("DONE").data(Map.of("ok", true)));
+                emitter.complete();
+            } catch (Exception e) {
+                log.warn("流式对话失败：{}", e.getMessage());
+                sendQuietly(emitter, "ERROR", Map.of("message", String.valueOf(e.getMessage())));
+                emitter.completeWithError(e);
+            }
+        });
+        return emitter;
+    }
+
+    private void sendQuietly(SseEmitter emitter, String name, Object data) {
+        try {
+            emitter.send(SseEmitter.event().name(name).data(data));
+        } catch (IOException | IllegalStateException e) {
+            // 客户端断开是常态（用户切页面/关窗口），不值得打堆栈
+            log.debug("SSE 推送失败（客户端可能已断开）：{}", e.getMessage());
+        }
+    }
+
+    // ===================== OpenAI 兼容入口（WeClaw / 第三方网关） =====================
+
+    /**
+     * {@code POST /v1/chat/completions}。
+     *
+     * <p>支持 stream 与非 stream，响应严格遵循 OpenAI 格式。
+     * 会话隔离靠 {@code user} 字段（WeClaw 会把发送者标识放这里）；
+     * 没带就落到 {@code "anonymous"}，绝不让所有用户共用同一个上下文。
+     */
+    @PostMapping(value = "/v1/chat/completions", produces = MediaType.APPLICATION_JSON_VALUE)
+    public Object completions(@RequestBody Map<String, Object> body,
+                              @RequestHeader(value = "X-Hub-Token", required = false) String hubToken,
+                              @RequestHeader(value = "Authorization", required = false) String authorization) {
+        // 鉴权：优先走 Spring Security 的 JWT（/v1 不在 permitAll 里），
+        // 另外给网关留一个共享口令的入口，因为网关通常不具备拿 JWT 的能力。
+        //
+        // 口令接受两种携带方式：X-Hub-Token 与 Authorization: Bearer。
+        // 后者是 WeClaw 的 HTTP agent 天然会发的（它把配置里的 api_key 放 Bearer 里），
+        // 只认前者会逼着用户改网关配置，白白多一个出错点。
+        String expected = System.getenv("HUB_GATEWAY_TOKEN");
+        if (expected != null && !expected.isBlank()) {
+            // 配了口令就必须匹配：宁可拒绝合法调用，也不能让未授权请求通过。
+            String provided = hubToken;
+            if (provided == null || provided.isBlank()) {
+                if (authorization != null && authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                    provided = authorization.substring(7).trim();
+                }
+            }
+            if (provided == null || !expected.equals(provided)) {
+                log.warn("OpenAI 兼容接口拒绝了未携带正确网关口令的请求");
+                return Map.of("error", Map.of("message", "网关口令缺失或错误",
+                        "type", "invalid_request_error", "code", "unauthorized"));
+            }
+        }
+
+        String model = str(body.get("model"), "xiaoming");
+        boolean stream = Boolean.TRUE.equals(body.get("stream"));
+        String user = str(body.get("user"), "anonymous");
+        List<Map<String, Object>> rawMessages = castMessages(body.get("messages"));
+
+        // 取最后一条 user 消息作为本轮输入；历史我们自己在 CommandService 里维护，
+        // 因为第三方传来的 messages 数组可能非常长，直接拼进去会撑爆上下文。
+        String lastUser = "";
+        for (int i = rawMessages.size() - 1; i >= 0; i--) {
+            Map<String, Object> m = rawMessages.get(i);
+            if ("user".equals(m.get("role"))) {
+                lastUser = str(m.get("content"), "");
+                break;
+            }
+        }
+        if (lastUser.isBlank()) {
+            return Map.of("error", Map.of("message", "messages 里没有 user 内容", "type", "invalid_request_error"));
+        }
+        // 下面的流式回调里要用，必须是 effectively final
+        final String userText = lastUser;
+
+        String sessionKey = "openai:" + user;
+        long now = System.currentTimeMillis()/1000;
+        String id = "chatcmpl-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+
+        if (!stream) {
+            String reply;
+            try {
+                reply = commandService.chatOnce(sessionKey, userText);
+            } catch (RuntimeException e) {
+                log.warn("OpenAI 兼容接口调用失败：{}", e.getMessage());
+                return Map.of("error", Map.of("message", String.valueOf(e.getMessage()),
+                        "type", "api_error"));
+            }
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("id", id);
+            resp.put("object", "chat.completion");
+            resp.put("created", now);
+            resp.put("model", model);
+            resp.put("choices", List.of(Map.of(
+                    "index", 0,
+                    "message", Map.of("role", "assistant", "content", reply),
+                    "finish_reason", "stop")));
+            resp.put("usage", Map.of("prompt_tokens", 0, "completion_tokens", 0, "total_tokens", 0));
+            return resp;
+        }
+
+        // 流式：必须返回 text/event-stream，且 chunk 格式严格符合 OpenAI 规范，
+        // 否则 WeClaw 那边解析不出内容，表现是"消息发出去了但没回复"。
+        SseEmitter emitter = new SseEmitter(0L);
+        streamExecutor.submit(() -> {
+            try {
+                commandService.chat(sessionKey, userText, delta -> {
+                    Map<String, Object> chunk = new LinkedHashMap<>();
+                    chunk.put("id", id);
+                    chunk.put("object", "chat.completion.chunk");
+                    chunk.put("created", now);
+                    chunk.put("model", model);
+                    // 注意：这里不能用 Map.of —— 它不接受 null 值，finish_reason 为 null
+                    // 时会抛 NullPointerException，表现为"流式对话第一个字就断"。
+                    Map<String, Object> choice = new LinkedHashMap<>();
+                    choice.put("index", 0);
+                    choice.put("delta", Map.of("content", delta));
+                    choice.put("finish_reason", null);
+                    chunk.put("choices", List.of(choice));
+                    try {
+                        emitter.send(SseEmitter.event().data(chunk));
+                    } catch (IOException | IllegalStateException e) {
+                        log.debug("OpenAI 兼容流式推送失败：{}", e.getMessage());
+                    }
+                });
+                // 结束帧：不带 content，finish_reason=stop
+                Map<String, Object> last = new LinkedHashMap<>();
+                last.put("id", id);
+                last.put("object", "chat.completion.chunk");
+                last.put("created", now);
+                last.put("model", model);
+                Map<String, Object> lastChoice = new LinkedHashMap<>();
+                lastChoice.put("index", 0);
+                lastChoice.put("delta", Map.of());
+                lastChoice.put("finish_reason", "stop");
+                last.put("choices", List.of(lastChoice));
+                emitter.send(SseEmitter.event().data(last));
+                emitter.send(SseEmitter.event().data("[DONE]"));
+                emitter.complete();
+            } catch (Exception e) {
+                log.warn("OpenAI 兼容流式对话失败：{}", e.getMessage());
+                emitter.completeWithError(e);
+            }
+        });
+        return emitter;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> castMessages(Object o) {
+        if (o instanceof List<?> list) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> m) {
+                    out.add((Map<String, Object>) m);
+                }
+            }
+            return out;
+        }
+        return List.of();
+    }
+
+    private static String str(Object o, String def) {
+        return o == null ? def : String.valueOf(o);
+    }
+}

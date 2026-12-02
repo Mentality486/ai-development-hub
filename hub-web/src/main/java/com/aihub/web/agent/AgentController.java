@@ -79,14 +79,60 @@ public class AgentController {
         return R.ok(null, "已保存");
     }
 
+    /**
+     * 启用/停用。
+     *
+     * <p>启用时会立刻做一次健康检查，而不是让用户再点一次"检查"——停用再启用本来就是
+     * "把它拉回来"这一个意图，分两步操作纯属多余。检查失败也不回滚启用状态：
+     * 启用是一个意愿，能不能干活是另一件事，页面会显示真实状态。
+     */
     @PostMapping("/{id}/enabled")
-    public R<Void> setEnabled(@PathVariable Long id, @RequestBody EnabledRequest req) {
-        queryService.setEnabled(id, Boolean.TRUE.equals(req.getEnabled()));
-        return R.ok(null, "已更新");
+    public R<Map<String, Object>> setEnabled(@PathVariable Long id, @RequestBody EnabledRequest req) {
+        boolean enabled = Boolean.TRUE.equals(req.getEnabled());
+        queryService.setEnabled(id, enabled);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("enabled", enabled);
+        if (enabled) {
+            // 重新上线必须验证，否则又回到"页面显示在线、实际干不了活"的老问题。
+            AgentRegistry a = queryService.getById(id);
+            AgentDiscoveryService.DiscoveryOutcome outcome = discoveryService.discoverOne(a);
+            data.put("status", outcome.status());
+            data.put("error", outcome.error());
+            data.put("checks", outcome.checks());
+            return R.ok(data, "已启用并完成检查");
+        }
+        return R.ok(data, "已停用");
+    }
+
+    /**
+     * 给单个 Agent 换模型。
+     *
+     * <p>传 {@code {"model": null}} 或空串表示恢复"跟随全局默认"。
+     * 换模型会重建该 Agent 的 ACP 子进程——模型是在拉起进程时注入的，不重建就不生效。
+     */
+    @PostMapping("/{id}/model")
+    public R<Map<String, Object>> setModel(@PathVariable Long id, @RequestBody ModelRequest req) {
+        queryService.setModel(id, req.getModel());
+        AgentRegistry a = queryService.getById(id);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("agentKey", a.getAgentKey());
+        data.put("modelOverride", a.getModelOverride());
+        data.put("model", queryService.effectiveModel(a));
+        return R.ok(data, "已切换");
+    }
+
+    /** 可选模型清单，供下拉框使用。放这里而不是单独一个页面接口，是因为它只服务于 Agent 配置。 */
+    @GetMapping("/models")
+    public R<Map<String, Object>> models() {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("items", queryService.modelOptions());
+        data.put("defaultModel", queryService.defaultModel());
+        return R.ok(data);
     }
 
     /** 转成前端视图：补上状态中文名与"为什么不可用"的说明，避免前端硬编码状态字典。 */
     private Map<String, Object> toView(AgentRegistry a) {
+        boolean disabled = Boolean.FALSE.equals(a.getEnabled());
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", a.getId());
         m.put("agentKey", a.getAgentKey());
@@ -94,13 +140,18 @@ public class AgentController {
         m.put("agentType", a.getAgentType());
         m.put("executablePath", a.getExecutablePath());
         m.put("version", a.getVersion());
+        // model 是上次探测到的实际模型，modelOverride 是用户指定的，effectiveModel 是下次执行真正会用的。
+        // 三个都给出，页面才能解释"我改成 A 了为什么显示的却是 B"。
         m.put("model", a.getModel());
+        m.put("modelOverride", a.getModelOverride());
+        m.put("effectiveModel", queryService.effectiveModel(a));
         m.put("protocol", a.getProtocol());
         m.put("acpCommand", a.getAcpCommand());
         m.put("acpAdapterPath", a.getAcpAdapterPath());
         m.put("status", a.getStatus());
-        m.put("statusLabel", statusLabel(a.getStatus()));
-        m.put("dispatchable", AgentStatus.dispatchable(a.getStatus()));
+        m.put("statusLabel", disabled ? "已停用" : statusLabel(a.getStatus()));
+        // 停用的 Agent 一律不可调度，哪怕它的探测状态还是 ONLINE。
+        m.put("dispatchable", !disabled && AgentStatus.dispatchable(a.getStatus()));
         m.put("authStatus", a.getAuthStatus());
         m.put("authMethod", a.getAuthMethod());
         m.put("maxConcurrency", a.getMaxConcurrency());
@@ -150,5 +201,11 @@ public class AgentController {
     @Data
     public static class EnabledRequest {
         private Boolean enabled;
+    }
+
+    @Data
+    public static class ModelRequest {
+        /** 真实 API 模型 ID；null 或空串表示恢复跟随全局默认 */
+        private String model;
     }
 }

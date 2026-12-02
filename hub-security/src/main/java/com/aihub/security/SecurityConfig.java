@@ -30,7 +30,11 @@ public class SecurityConfig {
             .cors(cors -> cors.disable())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                    .requestMatchers("/api/auth/login", "/api/health", "/actuator/**", "/error").permitAll()
+                    // /v1/chat/completions 是给 WeClaw 这类第三方网关用的，它们拿不到 JWT，
+                    // 所以这里放行，由 ChatController 内部用 HUB_GATEWAY_TOKEN 做共享口令校验。
+                    // 注意：这样做的代价是"口令没配 = 任何人可调"，因此启动时会在日志里 warn。
+                    .requestMatchers("/api/auth/login", "/api/health", "/actuator/**", "/error",
+                                     "/v1/chat/completions").permitAll()
                     .anyRequest().authenticated())
             .exceptionHandling(ex -> ex
                     .authenticationEntryPoint((req, res, e) -> {

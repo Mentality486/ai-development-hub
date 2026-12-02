@@ -8,7 +8,12 @@ export interface AgentView {
   agentType: string
   executablePath: string
   version: string | null
+  /** 上次探测到的实际模型（只读） */
   model: string | null
+  /** 用户为该 Agent 单独指定的模型，null 表示跟随全局默认 */
+  modelOverride: string | null
+  /** 下次执行真正会用的模型 */
+  effectiveModel: string
   protocol: string
   acpCommand: string | null
   acpAdapterPath: string | null
@@ -32,9 +37,34 @@ export interface AgentView {
 export interface AgentSummary {
   total: number
   dispatchable: number
+  /** 已停用的数量。停用不等于离线，两者要分开看。 */
+  disabled: number
   byStatus: Record<string, number>
   currentSessions: number
   maxSessions: number
+}
+
+/** 可切换的模型。modelId 是真实 API 模型 ID，displayName 给人看。 */
+export interface ModelOption {
+  provider: string
+  modelId: string
+  displayName: string
+  note: string | null
+}
+
+/** 启用/停用的返回。启用会顺带做一次检查，所以带回结论与取证链。 */
+export interface EnabledResult {
+  enabled: boolean
+  status?: string
+  error?: string | null
+  checks?: string[]
+}
+
+/** 切模型的返回，三个字段分别对应"我指定的""实际生效的""Agent 标识"。 */
+export interface ModelSwitchResult {
+  agentKey: string
+  modelOverride: string | null
+  model: string
 }
 
 export interface Capability {
@@ -98,5 +128,18 @@ export function updateWeight(agentId: number, capabilityId: number, weight: numb
 }
 
 export function setAgentEnabled(id: number, enabled: boolean) {
-  return http.post<void>(`/agents/${id}/enabled`, { enabled })
+  return http.post<EnabledResult>(`/agents/${id}/enabled`, { enabled })
+}
+
+/** 可选模型清单 + 全局默认。 */
+export function listModelOptions() {
+  return http.get<{ items: ModelOption[]; defaultModel: string }>('/agents/models')
+}
+
+/**
+ * 给单个 Agent 换模型。传 null 表示恢复"跟随全局默认"。
+ * 后端会重建该 Agent 的 ACP 进程，否则新模型不生效。
+ */
+export function setAgentModel(id: number, model: string | null) {
+  return http.post<ModelSwitchResult>(`/agents/${id}/model`, { model })
 }

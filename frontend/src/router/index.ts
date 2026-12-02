@@ -10,6 +10,7 @@ const routes: RouteRecordRaw[] = [
     redirect: '/dashboard',
     children: [
       { path: 'dashboard', name: 'dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '系统首页' } },
+      { path: 'chat', name: 'chat', component: () => import('@/views/identity/Chat.vue'), meta: { title: '跟小明说话' } },
       { path: 'agents', name: 'agents', component: () => import('@/views/agent/AgentList.vue'), meta: { title: 'Agent 管理' } },
       { path: 'agents/console', name: 'agent-console', component: () => import('@/views/agent/AgentConsole.vue'), meta: { title: '执行台' } },
       { path: 'agents/capabilities', name: 'agent-capabilities', component: () => import('@/views/agent/AgentCapability.vue'), meta: { title: 'Agent 能力配置' } },

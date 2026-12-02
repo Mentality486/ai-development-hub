@@ -12,12 +12,17 @@ import org.springframework.stereotype.Component;
 
 /**
  * Agent 模型中转：让 Claude Code / Codex / OpenCode 三个工具在不登录官方账号的前提下，
- * 统一跑在 DeepSeek 上。
+ * 统一跑在 DeepSeek 上，并且允许<b>每个 Agent 单独选模型</b>。
  *
  * <p><b>为什么需要这一层</b>：三个工具默认都要求各自的官方认证——Claude 要 Anthropic 账号、
  * Codex 要 ChatGPT 订阅。但它们都支持改端点，把请求发给任何兼容的 API。
  * DeepSeek 官方提供了 Anthropic 兼容入口（{@code /anthropic}）与 OpenAI 兼容入口（{@code /v1}），
- * 于是三个工具可以共用同一把 key、同一个模型。
+ * 于是三个工具可以共用同一把 key。
+ *
+ * <p><b>模型是按调用传入的，不是构造时固定的</b>：早期版本把 model 存在字段里，
+ * 结果三个 Agent 只能共用一个模型，页面上也改不了。现在 {@link #prepare(String, String)}
+ * 每次接收该 Agent 自己选的模型（{@code agent_registry.model_override}），
+ * 为 null 时才回落到全局默认（{@code hub.model-relay.model}）。
  *
  * <p><b>三个工具接法不同，不能一套配置通用</b>（均为实测结论）：
  * <ul>
@@ -53,14 +58,14 @@ public class AgentModelRelay {
     private final String apiKey;
     private final String anthropicBaseUrl;
     private final String openaiBaseUrl;
-    private final String model;
+    private final String defaultModel;
 
     public AgentModelRelay(ModelRelayProperties props) {
         this.enabled = props.isEnabled();
         this.apiKey = props.getApiKey() == null ? "" : props.getApiKey().trim();
         this.anthropicBaseUrl = props.getAnthropicBaseUrl();
         this.openaiBaseUrl = props.getOpenaiBaseUrl();
-        this.model = props.getModel();
+        this.defaultModel = props.getModel();
     }
 
     /** 中转是否真正生效（开关打开且配置了 key）。key 缺失时静默回落到原生模式。 */
@@ -68,26 +73,46 @@ public class AgentModelRelay {
         return enabled && !apiKey.isBlank();
     }
 
-    public String currentModel() {
-        return model;
+    /** 全局默认模型，供未指定 override 的 Agent 使用。 */
+    public String defaultModel() {
+        return defaultModel;
+    }
+
+    /**
+     * 某个 Agent 实际会用的模型：指定了 override 就用它，否则用全局默认。
+     * 前端展示"这个 Agent 现在用什么模型"也应该走这里，避免两处判断逻辑不一致。
+     */
+    public String resolveModel(String modelOverride) {
+        if (modelOverride == null || modelOverride.isBlank()) {
+            return defaultModel;
+        }
+        return modelOverride.trim();
+    }
+
+    /** 兼容旧调用：不指定 override，使用全局默认。 */
+    public Applied prepare(String agentKey) {
+        return prepare(agentKey, null);
     }
 
     /**
      * 为某个 Agent 准备中转环境：写它需要的配置文件，返回要注入子进程的环境变量。
      *
-     * <p>任何失败都只记日志并回落原生模式——配置层出问题不应该让整个执行链路不可用。
+     * @param agentKey      注册表里的 agent_key，决定用哪种接法
+     * @param modelOverride 该 Agent 单独指定的模型，null/空 表示跟随全局默认
+     *                      <p>任何失败都只记日志并回落原生模式——配置层出问题不应该让整个执行链路不可用。
      */
-    public Applied prepare(String agentKey) {
+    public Applied prepare(String agentKey, String modelOverride) {
         if (!active()) {
             return new Applied(false, null, Map.of());
         }
+        String model = resolveModel(modelOverride);
         try {
             Path dir = PROFILE_ROOT.resolve(agentKey);
             Files.createDirectories(dir);
             Map<String, String> env = switch (agentKey) {
-                case "claude-code" -> claudeEnv(dir);
-                case "codex" -> codexEnv(dir);
-                case "opencode" -> opencodeEnv(dir);
+                case "claude-code" -> claudeEnv(dir, model);
+                case "codex" -> codexEnv(dir, model);
+                case "opencode" -> opencodeEnv(dir, model);
                 default -> {
                     log.warn("Agent [{}] 无已知的中转接法，按原生模式运行", agentKey);
                     yield Map.of();
@@ -96,7 +121,7 @@ public class AgentModelRelay {
             if (env.isEmpty()) {
                 return new Applied(false, null, Map.of());
             }
-            log.info("Agent [{}] 已切入中转模型 {}（{})", agentKey, model, dir);
+            log.info("Agent [{}] 已切入中转模型 {}（配置目录 {}）", agentKey, model, dir);
             return new Applied(true, model, env);
         } catch (IOException | RuntimeException e) {
             log.warn("Agent [{}] 中转配置失败，回落原生模式: {}", agentKey, e.getMessage());
@@ -106,7 +131,7 @@ public class AgentModelRelay {
 
     // ------------------------------------------------------------ Claude Code
 
-    private Map<String, String> claudeEnv(Path dir) throws IOException {
+    private Map<String, String> claudeEnv(Path dir, String model) throws IOException {
         // 独立配置目录里写一份 settings.json。
         //
         // permissions.defaultMode 必须是 "default"（界面上的 Manual），不能留默认值。
@@ -141,7 +166,7 @@ public class AgentModelRelay {
 
     // ----------------------------------------------------------------- Codex
 
-    private Map<String, String> codexEnv(Path dir) throws IOException {
+    private Map<String, String> codexEnv(Path dir, String model) throws IOException {
         // 注意：不写 wire_api。写了 "chat" 会报 no longer supported，"responses" 则要求
         // DeepSeek 提供 Responses API（它没有）。留空让 Codex 自己协商，实测可正常工作。
         Files.writeString(dir.resolve("config.toml"), """
@@ -162,7 +187,9 @@ public class AgentModelRelay {
 
     // -------------------------------------------------------------- OpenCode
 
-    private Map<String, String> opencodeEnv(Path dir) throws IOException {
+    private Map<String, String> opencodeEnv(Path dir, String model) throws IOException {
+        // models 里把两个已知模型都声明出来，切换时只改根上的 model 字段即可，
+        // 不会因为选了另一个模型而报"未知模型"。
         Files.writeString(dir.resolve("opencode.json"), """
                 {
                   "$schema": "https://opencode.ai/config.json",
@@ -175,14 +202,14 @@ public class AgentModelRelay {
                         "apiKey": "{env:DEEPSEEK_API_KEY}"
                       },
                       "models": {
-                        "%s": { "name": "DeepSeek %s" },
+                        "deepseek-flash": { "name": "DeepSeek V4.1 Flash" },
                         "deepseek-v4-pro": { "name": "DeepSeek V4 Pro" }
                       }
                     }
                   },
                   "model": "deepseek/%s"
                 }
-                """.formatted(openaiBaseUrl, model, model, model), StandardCharsets.UTF_8);
+                """.formatted(openaiBaseUrl, model), StandardCharsets.UTF_8);
 
         Map<String, String> env = new LinkedHashMap<>();
         env.put("OPENCODE_CONFIG", dir.resolve("opencode.json").toString());

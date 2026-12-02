@@ -23,7 +23,23 @@ public class AgentRegistry {
     /** WSL 绝对路径，绝不依赖 PATH */
     private String executablePath;
     private String version;
+
+    /**
+     * 上次探测到的、实际生效的模型（只读）。
+     *
+     * <p>这是结果不是入参：想改模型请改 {@link #modelOverride}。执行时若 override 为 null，
+     * 才回落到全局默认（hub.model-relay.model）。
+     */
     private String model;
+
+    /**
+     * 用户为该 Agent 单独指定的模型，null 表示跟随全局默认。
+     *
+     * <p>曾经 model 是全局常量，导致三个 Agent 只能共用一个模型、页面上也改不动。
+     * 单独一个字段是为了让"我指定的"和"实际跑的"能对照，排查"改了没生效"时有据可查。
+     */
+    private String modelOverride;
+
     /** ACP / CLI / HTTP */
     private String protocol;
     /** 拉起 ACP 服务的完整命令（可能带子命令，如 opencode acp） */

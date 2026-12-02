@@ -23,13 +23,13 @@
 
     <el-row :gutter="16" v-loading="loading">
       <el-col v-for="a in agents" :key="a.id" :xs="24" :sm="24" :md="12" :lg="8">
-        <el-card class="agent-card" shadow="hover">
+        <el-card class="agent-card" :class="{ disabled: !a.enabled }" shadow="hover">
           <template #header>
             <div class="card-head">
               <div class="name">
-                <span class="dot" :class="dotClass(a.status)"></span>
+                <span class="dot" :class="dotClass(a)"></span>
                 <b>{{ a.displayName }}</b>
-                <el-tag :type="tagType(a.status)" size="small" effect="dark">{{ a.statusLabel }}</el-tag>
+                <el-tag :type="tagType(a)" size="small" effect="dark">{{ a.statusLabel }}</el-tag>
               </div>
               <el-button text size="small" :loading="checking === a.id" @click="onHealthCheck(a)">
                 检查
@@ -42,6 +42,33 @@
             <span :class="a.authStatus === 'AUTHENTICATED' ? 'ok' : 'warn'">
               {{ authLabel(a.authStatus) }}
             </span>
+          </div>
+          <!-- 模型：直接在下拉框里换，换完立刻重建进程。不跳页面、不点保存。 -->
+          <div class="kv">
+            <span>模型</span>
+            <el-select
+              :model-value="a.modelOverride ?? ''"
+              size="small"
+              style="width: 170px"
+              :loading="switching === a.id"
+              :disabled="switching === a.id"
+              @change="(v: string) => onSwitchModel(a, v)"
+            >
+              <el-option :value="''" :label="`跟随默认（${defaultModel}）`" />
+              <el-option
+                v-for="m in modelOptions"
+                :key="m.modelId"
+                :value="m.modelId"
+                :label="m.displayName"
+              />
+            </el-select>
+            <el-tooltip
+              v-if="a.modelOverride"
+              content="已单独指定，点下拉选「跟随默认」可恢复"
+              placement="top"
+            >
+              <span class="tiny">已指定</span>
+            </el-tooltip>
           </div>
           <div class="kv"><span>协议</span><code>{{ a.protocol }}</code></div>
           <div class="kv"><span>会话</span>
@@ -77,7 +104,7 @@
           <div class="actions">
             <el-button size="small" @click="$router.push(`/agents/${a.id}`)">详情</el-button>
             <el-button size="small" :type="a.enabled ? 'danger' : 'success'" plain @click="onToggle(a)">
-              {{ a.enabled ? '停用' : '启用' }}
+              {{ a.enabled ? '停用' : '重新上线' }}
             </el-button>
           </div>
         </el-card>
@@ -104,8 +131,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  listAgents, discoverAgents, healthCheck, setAgentEnabled,
-  type AgentView, type AgentSummary, type DiscoveryOutcome
+  listAgents, discoverAgents, healthCheck, setAgentEnabled, listModelOptions, setAgentModel,
+  type AgentView, type AgentSummary, type DiscoveryOutcome, type ModelOption
 } from '@/api/agent'
 
 const agents = ref<AgentView[]>([])
@@ -113,8 +140,11 @@ const summary = ref<AgentSummary | null>(null)
 const loading = ref(false)
 const discovering = ref(false)
 const checking = ref<number | null>(null)
+const switching = ref<number | null>(null)
 const drawer = ref(false)
 const outcome = ref<DiscoveryOutcome | null>(null)
+const modelOptions = ref<ModelOption[]>([])
+const defaultModel = ref('')
 
 const summaryTags = computed(() => {
   const b = summary.value?.byStatus ?? {}
@@ -169,33 +199,78 @@ async function onToggle(a: AgentView) {
   const next = !a.enabled
   try {
     await ElMessageBox.confirm(
-      next ? `启用后「${a.displayName}」会参与任务调度。` : `停用后「${a.displayName}」不会再被派活。`,
-      next ? '启用 Agent' : '停用 Agent',
+      next
+        ? `重新上线会立刻做一次健康检查，通过后「${a.displayName}」重新参与调度。`
+        : `停用后「${a.displayName}」不会再被派活，正在跑的进程会被回收。`,
+      next ? '重新上线' : '停用 Agent',
       { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' }
     )
-    await setAgentEnabled(a.id, next)
-    ElMessage.success(next ? '已启用' : '已停用')
+    const r = await setAgentEnabled(a.id, next)
+    if (next) {
+      if (r.status === 'ONLINE') {
+        ElMessage.success(`${a.displayName} 已重新上线`)
+      } else {
+        // 启用成功但检查没过：必须说清楚卡在哪，否则用户以为已经能用了
+        ElMessage.warning({
+          message: `已启用，但检查未通过：${r.error ?? r.status ?? '未知原因'}`,
+          duration: 6000
+        })
+      }
+    } else {
+      ElMessage.success('已停用')
+    }
     await load()
   } catch {
     // 用户取消
   }
 }
 
-function tagType(s: string) {
-  if (s === 'ONLINE') return 'success'
-  if (s === 'BUSY') return 'warning'
-  if (s === 'UNAUTHENTICATED') return 'warning'
-  if (s === 'ERROR' || s === 'OFFLINE') return 'danger'
+/** 换模型：下拉一改就落库并重建进程，没有"保存"这一步。 */
+async function onSwitchModel(a: AgentView, value: string) {
+  const target = value === '' ? null : value
+  switching.value = a.id
+  try {
+    const r = await setAgentModel(a.id, target)
+    ElMessage.success(`${a.displayName} 已切到 ${r.model}，下次执行生效`)
+    await load()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+    await load() // 失败时把下拉框的显示回滚成库里的真值
+  } finally {
+    switching.value = null
+  }
+}
+
+/** 状态到颜色。同时接受状态字符串（检查抽屉里用）和整个 AgentView（卡片上用）。 */
+function statusOf(s: string | AgentView): string {
+  return typeof s === 'string' ? s : s.status
+}
+function tagType(s: string | AgentView) {
+  const st = statusOf(s)
+  if (st === 'ONLINE') return 'success'
+  if (st === 'BUSY') return 'warning'
+  if (st === 'UNAUTHENTICATED') return 'warning'
+  if (st === 'ERROR' || st === 'OFFLINE') return 'danger'
   return 'info'
 }
-function dotClass(s: string) {
+function dotClass(s: string | AgentView) {
+  if (typeof s !== 'string' && !s.enabled) return 'dot-disabled'
   return `dot-${tagType(s)}`
 }
 function authLabel(s: string) {
   return { AUTHENTICATED: '已认证', UNAUTHENTICATED: '未认证', UNKNOWN: '未知', NOT_REQUIRED: '无需认证' }[s] ?? s
 }
 
-onMounted(load)
+onMounted(async () => {
+  try {
+    const m = await listModelOptions()
+    modelOptions.value = m.items
+    defaultModel.value = m.defaultModel
+  } catch {
+    // 模型清单拿不到不影响看 Agent 状态，静默降级
+  }
+  await load()
+})
 </script>
 
 <style scoped>
@@ -203,6 +278,7 @@ onMounted(load)
 .bar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hint { color: #86909c; font-size: 13px; }
 .agent-card { margin-bottom: 16px; }
+.agent-card.disabled { opacity: 0.6; }
 .card-head { display: flex; align-items: center; justify-content: space-between; }
 .name { display: flex; align-items: center; gap: 8px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
@@ -210,6 +286,7 @@ onMounted(load)
 .dot-warning { background: #ff7d00; }
 .dot-danger { background: #f53f3f; }
 .dot-info { background: #86909c; }
+.dot-disabled { background: #c9cdd4; }
 .kv { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #4e5969; margin-bottom: 6px; }
 .kv > span:first-child { color: #86909c; min-width: 44px; }
 .kv code { background: #f2f3f5; padding: 1px 6px; border-radius: 3px; font-size: 12px; }

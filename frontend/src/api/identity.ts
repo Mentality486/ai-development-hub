@@ -1,0 +1,147 @@
+import http from './index'
+
+/** 人格文件。path 是 WSL 绝对路径，exists 表示文件真实存在且非空。 */
+export interface IdentityFile {
+  path: string
+  exists: boolean
+  content: string
+}
+
+export interface IdentityView {
+  initialized: boolean
+  id?: number
+  employeeNo?: string
+  name?: string
+  position?: string
+  avatar?: string | null
+  intro?: string
+  channelIdentity?: string | null
+  llmProvider?: string
+  llmModel?: string
+  status?: string
+  files?: Record<string, IdentityFile>
+  systemPrompt?: string
+}
+
+export interface ModelItem {
+  provider: string
+  modelId: string
+  displayName: string
+  note: string | null
+}
+
+export interface ModelList {
+  items: ModelItem[]
+  current: string | null
+  provider: string | null
+}
+
+export interface SelfTestResult {
+  provider: string
+  model: string
+  ok: boolean
+  reply?: string
+  usedModel?: string
+  durationMs?: number
+  error?: string
+}
+
+export type IntentName = 'CHAT' | 'QUERY' | 'CREATE_TASK' | 'UNKNOWN'
+
+export interface IntentResult {
+  intent: IntentName
+  reason: string
+  text: string
+}
+
+export const getIdentity = () => http.get<IdentityView>('/identity')
+export const listIdentityModels = () => http.get<ModelList>('/identity/models')
+export const switchIdentityModel = (model: string) =>
+  http.post<{ llmProvider: string; llmModel: string }>('/identity/model', { model })
+export const selfTest = () => http.post<SelfTestResult>('/identity/self-test', {})
+export const saveIdentityFile = (path: string, content: string) =>
+  http.put<void>('/identity/file', { path, content })
+export const detectIntent = (text: string) =>
+  http.post<IntentResult>('/chat/intent', { text })
+
+/** 意图的中文说明与配色。 */
+export function intentLabel(i: IntentName): { text: string; type: 'success' | 'warning' | 'info' | 'danger' } {
+  switch (i) {
+    case 'CREATE_TASK':
+      return { text: '要干活', type: 'warning' }
+    case 'QUERY':
+      return { text: '查状态', type: 'info' }
+    case 'CHAT':
+      return { text: '聊天', type: 'success' }
+    default:
+      return { text: '不确定', type: 'danger' }
+  }
+}
+
+/**
+ * 打开小明的流式对话。
+ *
+ * 用 fetch + ReadableStream 而不是 EventSource：EventSource 只能发 GET，
+ * 对话内容必须用 POST 带 body，所以只能自己解析 SSE。
+ */
+export function openChatStream(
+  text: string,
+  sessionKey: string,
+  token: string,
+  onDelta: (t: string) => void,
+  onDone: () => void,
+  onError: (m: string) => void
+): AbortController {
+  const ac = new AbortController()
+  fetch('/api/chat/stream', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({ text, sessionKey }),
+    signal: ac.signal
+  })
+    .then(async (resp) => {
+      if (!resp.ok || !resp.body) {
+        onError(`请求失败：HTTP ${resp.status}`)
+        return
+      }
+      const reader = resp.body.getReader()
+      const decoder = new TextDecoder('utf-8')
+      let buf = ''
+      let eventName = ''
+
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buf += decoder.decode(value, { stream: true })
+
+        // SSE 以空行分隔事件。要按行处理，不能整块 JSON.parse。
+        let idx: number
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).replace(/\r$/, '')
+          buf = buf.slice(idx + 1)
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim()
+            continue
+          }
+          if (!line.startsWith('data:')) continue
+          const raw = line.slice(5).trim()
+          if (!raw) continue
+          try {
+            const obj = JSON.parse(raw)
+            if (eventName === 'DELTA' && obj.text) onDelta(obj.text as string)
+            else if (eventName === 'ERROR') onError(String(obj.message ?? '未知错误'))
+          } catch {
+            // 半包或非 JSON 帧，跳过即可，不要因此中断整个流
+          }
+        }
+      }
+      onDone()
+    })
+    .catch((e: Error) => {
+      if (e.name !== 'AbortError') onError(e.message)
+    })
+  return ac
+}

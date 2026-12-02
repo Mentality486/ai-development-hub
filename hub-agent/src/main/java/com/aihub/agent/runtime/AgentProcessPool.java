@@ -59,7 +59,9 @@ public class AgentProcessPool {
             }
             // 中转配置：三个 Agent 各自需要不同的环境变量/配置文件，由 AgentModelRelay 按 key 分派。
             // 未配置 key 时返回空 Map，Agent 按原生认证方式运行。
-            AgentModelRelay.Applied relay = modelRelay.prepare(key);
+            // 模型按 Agent 传入自己的 override：这是"每个 Agent 能单独换模型"的落点。
+            // 曾经这里只传 agentKey、模型取自全局常量，导致改模型对已缓存的进程完全不生效。
+            AgentModelRelay.Applied relay = modelRelay.prepare(key, agent.getModelOverride());
             AcpClient client = new AcpClient(command, relay.env(), 120_000);
             try {
                 client.start();

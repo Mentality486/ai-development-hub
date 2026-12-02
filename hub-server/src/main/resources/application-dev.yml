@@ -21,6 +21,18 @@ spring:
     validate-on-migrate: true
 
 hub:
+  # 总指挥（小明）自己的对话模型。与下面 model-relay 是两件不同的事：
+  # model-relay 给子进程 Agent 注入环境变量；这里是小明本体走 OpenAI 兼容接口。
+  llm:
+    enabled: ${HUB_LLM_ENABLED:true}
+    base-url: ${DEEPSEEK_OPENAI_BASE_URL:https://api.deepseek.com/v1}
+    model: ${DEEPSEEK_MODEL:deepseek-flash}
+    api-key-env: DEEPSEEK_API_KEY
+    timeout-seconds: 120
+    connect-timeout-seconds: 10
+    max-tokens: 4096
+    # 推理模型的思考过程默认不回显；排障时可临时打开
+    expose-reasoning: ${HUB_LLM_EXPOSE_REASONING:false}
   security:
     jwt:
       secret: ${JWT_SECRET:ai-hub-dev-secret-change-me-in-production-please-32bytes}

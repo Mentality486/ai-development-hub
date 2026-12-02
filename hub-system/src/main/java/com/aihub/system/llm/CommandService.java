@@ -1,0 +1,205 @@
+package com.aihub.system.llm;
+
+import com.aihub.common.BusinessException;
+import com.aihub.common.ErrorCode;
+import com.aihub.system.entity.HubIdentity;
+import com.aihub.system.identity.IdentityService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 小明本体：总指挥对话服务。
+ *
+ * <p>这一层的定位要说清楚——它<b>只负责"想"和"说"</b>，不负责"做"。
+ * 真正干活的是 {@code TaskService} + {@code TaskDispatcher} + Agent 子进程。
+ * 把这两件事混在一个类里，会让"对话"和"执行"互相拖累：
+ * 对话要快（几秒级），执行要慢（几分钟到半小时）。
+ *
+ * <p>所以调度链路是这样的：
+ * <pre>
+ *   用户消息 → CommandService（小明的脑子）→ 判定意图
+ *        ├─ 闲聊/问答 → 直接回文本
+ *        ├─ 查状态   → 调系统接口，组装成文本
+ *        └─ 要干活   → 交给 TaskService，立刻返回"已派单"，不阻塞对话
+ * </pre>
+ *
+ * <p>会话上下文用内存 LRU 保存最近若干轮。刻意不落库：第一阶段先把"能对话、
+ * 能派活"跑通，真正的会话持久化在 hub_conversation/hub_message 表，
+ * 属于第六阶段微信接入时一起做，现在提前做会返工。
+ */
+@Service
+public class CommandService {
+
+    private static final Logger log = LoggerFactory.getLogger(CommandService.class);
+
+    /** 每个会话保留的消息条数。太长会让 token 成本线性上涨，而且早期上下文信噪比很低。 */
+    private static final int HISTORY_LIMIT = 20;
+
+    /** 最多保留多少个会话。防止内存无上限增长。 */
+    private static final int SESSION_LIMIT = 200;
+
+    private final LlmClient llmClient;
+    private final IdentityService identityService;
+
+    /** sessionKey → 消息列表。用 LinkedHashMap 的 accessOrder 实现 LRU。 */
+    private final Map<String, List<LlmClient.Msg>> sessions =
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, List<LlmClient.Msg>> eldest) {
+                    return size() > SESSION_LIMIT;
+                }
+            };
+
+    public CommandService(LlmClient llmClient, IdentityService identityService) {
+        this.llmClient = llmClient;
+        this.identityService = identityService;
+    }
+
+    /**
+     * 判断意图。
+     *
+     * <p>为什么先做规则判定而不是全都丢给模型：
+     * 规则能判的场景（"查任务""列 Agent"）用模型判是浪费，
+     * 而且模型偶尔会把明确的命令判成闲聊，用户会觉得"它没听懂"。
+     * 规则命中不了的再交给模型，这样又快又稳。
+     */
+    public enum Intent {
+        CHAT,          // 闲聊、问答
+        QUERY,         // 查状态（任务、Agent、项目）
+        CREATE_TASK,   // 要干活
+        UNKNOWN
+    }
+
+    /** 意图判定结果。reason 用于在前端/日志里解释"为什么这么判"。 */
+    public record IntentResult(Intent intent, String reason, String extracted) {}
+
+    private static final String[] QUERY_HINTS = {
+            "任务", "进度", "状态", "怎么样了", "到哪了", "agent", "Agent", "在线",
+            "有没有", "多少", "列表", "看看", "查一下", "查查"
+    };
+
+    private static final String[] TASK_HINTS = {
+            "帮我", "修改", "改一下", "新增", "增加", "添加", "实现", "开发", "修复",
+            "优化", "重构", "写一个", "写个", "删除", "替换", "升级",
+            "检查一下", "分析一下", "跑一下", "编译", "测试"
+    };
+
+    /**
+     * 判定用户这句话想干什么。
+     *
+     * <p>判定顺序刻意是"先查后做"：用户说"帮我看看任务怎么样了"里既有"帮我"也有"任务"，
+     * 这种句子要当成查询，不能当建任务 —— 否则会凭空造出一个"查看任务"的任务。
+     */
+    public IntentResult detect(String text) {
+        if (text == null || text.isBlank()) {
+            return new IntentResult(Intent.UNKNOWN, "内容为空", null);
+        }
+        String t = text.trim();
+
+        // 斜杠命令优先，明确无歧义
+        if (t.startsWith("/")) {
+            return new IntentResult(Intent.QUERY, "斜杠命令", t);
+        }
+
+        for (String h : QUERY_HINTS) {
+            if (t.contains(h)) {
+                // 查询里带"帮我查"这类，仍然是查询
+                return new IntentResult(Intent.QUERY, "命中查询词：" + h, t);
+            }
+        }
+        for (String h : TASK_HINTS) {
+            if (t.contains(h)) {
+                return new IntentResult(Intent.CREATE_TASK, "命中动作词：" + h, t);
+            }
+        }
+        // 看不出要干活，就当聊天
+        return new IntentResult(Intent.CHAT, "没有动作词，按对话处理", t);
+    }
+
+    /** 普通对话：带身份与历史上下文，流式返回。 */
+    public String chat(String sessionKey, String userText, java.util.function.Consumer<String> onDelta) {
+        HubIdentity id = identityService.current();
+        String provider = id == null ? null : id.getLlmProvider();
+        String model = id == null ? null : id.getLlmModel();
+
+        List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
+        List<LlmClient.Msg> messages = new ArrayList<>();
+        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt()));
+        // 只取最近 HISTORY_LIMIT 条，且必须成对（user/assistant 交替），
+        // 否则部分网关会因为"连续两条 user"报 400。
+        int from = Math.max(0, history.size() - HISTORY_LIMIT);
+        messages.addAll(history.subList(from, history.size()));
+        messages.add(LlmClient.Msg.user(userText));
+
+        String reply = llmClient.chatStream(provider, model, messages, null, 0.7, onDelta);
+
+        history.add(LlmClient.Msg.user(userText));
+        history.add(LlmClient.Msg.assistant(reply));
+        if (history.size() > HISTORY_LIMIT * 2) {
+            history.subList(0, history.size() - HISTORY_LIMIT).clear();
+        }
+        return reply;
+    }
+
+    /** 非流式对话，给微信这类不支持 SSE 的通道用。 */
+    public String chatOnce(String sessionKey, String userText) {
+        HubIdentity id = identityService.current();
+        String provider = id == null ? null : id.getLlmProvider();
+        String model = id == null ? null : id.getLlmModel();
+
+        List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
+        List<LlmClient.Msg> messages = new ArrayList<>();
+        messages.add(LlmClient.Msg.system(identityService.buildSystemPrompt()));
+        int from = Math.max(0, history.size() - HISTORY_LIMIT);
+        messages.addAll(history.subList(from, history.size()));
+        messages.add(LlmClient.Msg.user(userText));
+
+        LlmClient.Result r = llmClient.chat(provider, model, messages, null, 0.7);
+        history.add(LlmClient.Msg.user(userText));
+        history.add(LlmClient.Msg.assistant(r.content()));
+        return r.content();
+    }
+
+    /** 清空某个会话的上下文。用户说"我们重新开始"时用。 */
+    public void reset(String sessionKey) {
+        sessions.remove(sessionKey);
+    }
+
+    /** 大模型连通性自检，给设置页的"测试连接"按钮用。 */
+    public Map<String, Object> selfTest() {
+        HubIdentity id = identityService.current();
+        String provider = id == null ? null : id.getLlmProvider();
+        String model = id == null ? null : id.getLlmModel();
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("provider", provider);
+        m.put("model", model);
+        try {
+            // 用当前身份上选的模型，不是配置默认值 —— 用户切了模型点"测试"，
+            // 要验的就是那个模型。用默认值会让人以为切换没生效。
+            LlmClient.Result r = llmClient.selfTest(provider, model);
+            m.put("ok", true);
+            m.put("reply", r.content());
+            m.put("usedModel", r.model());
+            m.put("durationMs", r.durationMs());
+        } catch (RuntimeException e) {
+            // 自检失败要把原文带出来，否则用户只看到"测试失败"
+            m.put("ok", false);
+            m.put("error", e.getMessage());
+        }
+        return m;
+    }
+
+    /** 显式声明未使用的意图，避免编译器警告时被误删。 */
+    public void ensureIntentCovered() {
+        Intent[] all = Intent.values();
+        if (all.length == 0) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "意图枚举为空");
+        }
+    }
+}
