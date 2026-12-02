@@ -80,14 +80,28 @@ public class LlmClient {
      *
      * <p>密钥只从环境变量读。库里查不到 provider 就回落到 application.yml 的兜底配置，
      * 这样"数据库还没初始化"时系统仍然能对话，不会直接瘫掉。
+     *
+     * <p><b>但"回落"必须只发生在没配 provider 的时候</b>。曾经的行为是：配了一个库里不存在的
+     * provider（例如手工把 identity 的 llm_provider 改成 {@code magpie} 却没在
+     * {@code hub_llm_provider} 里登记），也照样回落 —— 于是地址用了兜底的 DeepSeek、
+     * 模型名却还是 {@code group/never-stuck}，请求被上游以
+     * {@code The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed group/never-stuck}
+     * 拒掉。用户看到的是"400 参数错误"，实际是配置缺一行，这种错位最难排查。
+     * 所以现在：显式指定了 provider 却查不到，直接报错并说清怎么修。
      */
     private Target resolve(String providerKey, String model) {
         LlmProvider p = null;
-        if (providerKey != null && !providerKey.isBlank()) {
+        String wanted = providerKey == null ? "" : providerKey.trim();
+        if (!wanted.isEmpty()) {
             try {
-                p = providerMapper.selectByKey(providerKey.trim());
+                p = providerMapper.selectByKey(wanted);
             } catch (RuntimeException e) {
                 log.warn("读取供应商配置失败，回落到默认配置：{}", e.getMessage());
+            }
+            if (p == null) {
+                throw new LlmException("供应商 " + wanted + " 没有在 hub_llm_provider 里登记，"
+                        + "无法确定接口地址与密钥变量。请到「跟小明说话 → 管理接入点」里新增该供应商，"
+                        + "或把当前身份切回已登记的供应商。");
             }
         }
         String baseUrl = p != null ? p.getBaseUrl() : props.getBaseUrl();
