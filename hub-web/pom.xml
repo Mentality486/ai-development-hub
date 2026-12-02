@@ -17,6 +17,8 @@
     <dependency><groupId>com.aihub</groupId><artifactId>hub-agent</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-task</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-project</artifactId><version>${project.version}</version></dependency>
+    <!-- Worktree/环境探测接口在 hub-web 里暴露，所以要把执行引擎模块也接进来 -->
+    <dependency><groupId>com.aihub</groupId><artifactId>hub-runtime</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-channel</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-memory</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-monitor</artifactId><version>${project.version}</version></dependency>

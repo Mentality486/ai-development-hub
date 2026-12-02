@@ -27,6 +27,7 @@
           <div class="pc-actions">
             <el-button link type="primary" size="small" @click="openEdit(p)">配置</el-button>
             <el-button link size="small" @click="onProbe(p)">探查</el-button>
+            <el-button link size="small" @click="openWorktrees(p)">工作区</el-button>
             <el-button link type="danger" size="small" @click="onDelete(p)">删除</el-button>
           </div>
         </div>
@@ -154,6 +155,54 @@
         <el-button type="primary" :loading="saving" @click="onSave">保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- 任务工作区：每个任务一个独立 Git Worktree，互不干扰 -->
+    <el-dialog v-model="wtDlg" title="任务工作区（Git Worktree）" width="780px">
+      <div class="wt-head">
+        <span class="muted">
+          每个任务一个独立工作副本，共享同一个 .git 对象库 —— 起一个只要几百毫秒，
+          而且两个 Agent 同时改代码也不会互相污染。
+        </span>
+        <el-button size="small" :loading="wtLoading" @click="loadWorktrees">刷新</el-button>
+      </div>
+
+      <el-table :data="worktrees" size="small" v-loading="wtLoading" style="margin-top: 10px">
+        <el-table-column prop="branch" label="分支" width="200">
+          <template #default="{ row }">
+            <code>{{ row.branch || '(分离 HEAD)' }}</code>
+          </template>
+        </el-table-column>
+        <el-table-column prop="path" label="路径">
+          <template #default="{ row }">
+            <code class="path">{{ row.path }}</code>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="110">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.branch && row.branch.startsWith('task/')"
+              link
+              type="danger"
+              size="small"
+              @click="onRemoveWorktree(row)"
+            >
+              清理
+            </el-button>
+            <span v-else class="muted tiny">主副本</span>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="wt-new">
+        <el-input v-model="newTaskNo" placeholder="任务号，如 TASK-10001" size="small" style="width: 200px" />
+        <el-button size="small" type="primary" :loading="wtCreating" @click="onCreateWorktree">
+          为这个任务开工作区
+        </el-button>
+        <span class="muted tiny">
+          会在 ~/ai-hub/worktrees/ 下建目录，分支名 task/&lt;任务号&gt;
+        </span>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -165,6 +214,10 @@ import {
   getProject, saveProjectConfig,
   type ProjectView, type ProjectProbe
 } from '@/api/project'
+import {
+  listWorktrees, createWorktree, removeWorktree,
+  type WorktreeInfo
+} from '@/api/runtime'
 
 const projects = ref<ProjectView[]>([])
 const types = ref<string[]>([])
@@ -279,6 +332,95 @@ async function onDelete(p: ProjectView) {
   }
 }
 
+// ---------------------------------------------------------------- 任务工作区
+
+const wtDlg = ref(false)
+const wtLoading = ref(false)
+const wtCreating = ref(false)
+const worktrees = ref<WorktreeInfo[]>([])
+const wtProject = ref<ProjectView | null>(null)
+const newTaskNo = ref('')
+
+function openWorktrees(p: ProjectView) {
+  wtProject.value = p
+  newTaskNo.value = ''
+  worktrees.value = []
+  wtDlg.value = true
+  void loadWorktrees()
+}
+
+async function loadWorktrees() {
+  if (!wtProject.value) return
+  wtLoading.value = true
+  try {
+    worktrees.value = await listWorktrees(wtProject.value.localPath)
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    wtLoading.value = false
+  }
+}
+
+async function onCreateWorktree() {
+  if (!wtProject.value) return
+  const taskNo = newTaskNo.value.trim()
+  if (!taskNo) {
+    ElMessage.warning('先填任务号')
+    return
+  }
+  wtCreating.value = true
+  try {
+    const r = await createWorktree({ projectPath: wtProject.value.localPath, taskNo, createBranch: true })
+    ElMessage.success(`已创建 ${r.path}（分支 ${r.branch}）`)
+    newTaskNo.value = ''
+    await loadWorktrees()
+  } catch (e) {
+    // 后端会说清"已存在""不是 Git 仓库"等具体原因，直接展示
+    ElMessage.error((e as Error).message)
+  } finally {
+    wtCreating.value = false
+  }
+}
+
+async function onRemoveWorktree(row: WorktreeInfo) {
+  if (!wtProject.value || !row.branch) return
+  // 分支名形如 task/TASK-1，任务号就是斜杠后那段
+  const taskNo = row.branch.replace(/^task\//, '')
+  try {
+    await ElMessageBox.confirm(
+      `清理工作区 ${row.path}？\n\n有未提交改动时会被拒绝 —— 那可能是你想留的东西。`,
+      '确认清理',
+      { type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await removeWorktree(wtProject.value.localPath, taskNo, false)
+    ElMessage.success('已清理')
+    await loadWorktrees()
+  } catch (e) {
+    // 有未提交改动时会失败并说明原因；这里再问一次是否强制
+    const msg = (e as Error).message
+    try {
+      await ElMessageBox.confirm(`${msg}\n\n要强制清理吗？强制清理会丢弃这些改动。`, '还有未提交的改动', {
+        type: 'error',
+        confirmButtonText: '强制清理',
+        cancelButtonText: '保留'
+      })
+    } catch {
+      return
+    }
+    try {
+      await removeWorktree(wtProject.value.localPath, taskNo, true)
+      ElMessage.success('已强制清理')
+      await loadWorktrees()
+    } catch (e2) {
+      ElMessage.error((e2 as Error).message)
+    }
+  }
+}
+
 async function onTogglePolicy(key: string, value: boolean) {
   if (!editing.value) return
   // 高危开关要二次确认：误开 allowPush 后果比误开别的都严重
@@ -364,4 +506,20 @@ onMounted(async () => {
 .policy-risk { font-size: 12px; margin-left: auto; }
 .risk-high { color: #e6a23c; }
 .risk-ok { color: #909399; }
+
+.wt-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.wt-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed #e4e7ed;
+}
+.tiny { font-size: 12px; }
 </style>
