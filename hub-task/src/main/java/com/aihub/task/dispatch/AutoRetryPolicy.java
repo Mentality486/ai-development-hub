@@ -14,6 +14,10 @@ package com.aihub.task.dispatch;
  */
 public final class AutoRetryPolicy {
 
+    // 说明：autoRetry 只在"失败原因不是永久性"时触发，且次数由 hub_setting 的
+    // dispatch.retry.max 控制。失败原因里的 PERMANENT 关键字是硬编码的 ——
+    // 它们的共同点是"重跑一次结果也一样"，重试只会白烧时间和模型调用。
+
     /**
      * 重跑也不会改变结果的原因关键词。
      *
