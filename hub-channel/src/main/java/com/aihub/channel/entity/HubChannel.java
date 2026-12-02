@@ -1,0 +1,74 @@
+package com.aihub.channel.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
+import java.time.LocalDateTime;
+
+/**
+ * 通信渠道。对应表 hub_channel。
+ *
+ * <p>目前只有微信（经 WeClaw），但类型字段预留了 WECOM / FEISHU / HTTP ——
+ * 需求要求"系统必须支持后续扩展新的通信渠道"。
+ */
+@Data
+@TableName("hub_channel")
+public class HubChannel {
+
+    @TableId(type = IdType.AUTO)
+    private Long id;
+
+    private String channelKey;
+
+    private String displayName;
+
+    /** WECHAT / WECOM / FEISHU / HTTP */
+    private String channelType;
+
+    /** 网关地址。微信是 WeClaw 的本地 API 根地址（默认 http://127.0.0.1:18011）。 */
+    private String gatewayUrl;
+
+    /** 只存令牌的环境变量名，不存令牌本身 —— 与 hub_llm_provider 同一原则。 */
+    private String tokenEnv;
+
+    /** CONNECTED / DISCONNECTED / ERROR / DISABLED */
+    private String status;
+
+    /** 所有消息归到这里的默认渠道。单账号模式下就是它。 */
+    private Integer isDefault;
+
+    /**
+     * 白名单外的发送者是否放行。
+     *
+     * <p>默认 0（拒绝）。安全默认必须是拒绝 —— 需求第 1 条就是
+     * "不允许任意用户通过微信控制本地 Shell"。
+     */
+    private Integer allowUnknown;
+
+    private LocalDateTime lastHeartbeatAt;
+
+    private String lastError;
+
+    private Integer enabled;
+
+    private LocalDateTime createdAt;
+
+    private LocalDateTime updatedAt;
+
+    public static final String STATUS_CONNECTED = "CONNECTED";
+    public static final String STATUS_DISCONNECTED = "DISCONNECTED";
+    public static final String STATUS_ERROR = "ERROR";
+    public static final String STATUS_DISABLED = "DISABLED";
+
+    public static final String TYPE_WECHAT = "WECHAT";
+
+    public boolean defaultChannel() {
+        return isDefault != null && isDefault == 1;
+    }
+
+    public boolean allowUnknownSender() {
+        return allowUnknown != null && allowUnknown == 1;
+    }
+}

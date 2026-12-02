@@ -1,0 +1,249 @@
+package com.aihub.channel.service;
+
+import com.aihub.channel.entity.ChannelSession;
+import com.aihub.channel.entity.ChannelUser;
+import com.aihub.channel.entity.HubChannel;
+import com.aihub.channel.mapper.ChannelSessionMapper;
+import com.aihub.channel.mapper.ChannelUserMapper;
+import com.aihub.channel.mapper.HubChannelMapper;
+import com.aihub.common.BusinessException;
+import com.aihub.common.ErrorCode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 渠道身份解析：把"一条进来的消息"翻译成"谁发的、归到哪个会话"。
+ *
+ * <p><b>这个类是 R1 缺陷的处理落点，必须读懂这段再改代码。</b>
+ *
+ * <p>核实结论（见 {@code docs/WeClaw协议核实报告.md}）：WeClaw 的 HTTP 模式
+ * 请求体<b>只有 {@code model} 与 {@code messages}，不含任何发送者标识</b>。
+ * 它本地的 {@code conversationID} 不会发给我们。所以在 HTTP 模式下，
+ * 服务端<b>原则上无法区分是哪个微信用户发来的消息</b>。
+ *
+ * <p>由此产生两种身份来源，必须显式区分并如实记录：
+ * <ul>
+ *   <li>{@link ChannelSession#SOURCE_IDENTIFIED} —— 请求里真的带了用户标识
+ *       （例如我们自己的测试、或将来给 WeClaw 打了补丁）。这是正常情况。</li>
+ *   <li>{@link ChannelSession#SOURCE_INFERRED} —— 拿不到标识，按"默认用户"处理。
+ *       这不是"猜"，而是一个明确的产品决策：单账号自用时它就是对的。</li>
+ * </ul>
+ *
+ * <p><b>为什么不能假装拿到了身份</b>：如果把 INFERRED 当成 IDENTIFIED 悄悄处理，
+ * 那么将来接第二个微信号时，两个人的对话会静默地混进同一个上下文，
+ * 而页面上看起来一切正常。把它标记出来，问题才看得见。
+ *
+ * <p><b>白名单是硬门</b>：无论哪种来源，未获准的用户一律拒绝。
+ * 需求安全第 1 条就是"不允许任意用户通过微信控制本地 Shell"。
+ */
+@Service
+public class ChannelIdentityService {
+
+    private static final Logger log = LoggerFactory.getLogger(ChannelIdentityService.class);
+
+    private final HubChannelMapper channelMapper;
+    private final ChannelUserMapper userMapper;
+    private final ChannelSessionMapper sessionMapper;
+
+    public ChannelIdentityService(HubChannelMapper channelMapper,
+                                  ChannelUserMapper userMapper,
+                                  ChannelSessionMapper sessionMapper) {
+        this.channelMapper = channelMapper;
+        this.userMapper = userMapper;
+        this.sessionMapper = sessionMapper;
+    }
+
+    /**
+     * 一次身份解析的结果。
+     *
+     * @param session  会话（不存在则创建）
+     * @param channel  渠道
+     * @param externalUserId 实际使用的用户标识
+     * @param inferred 身份是否是推断出来的（true = 请求里没有标识）
+     */
+    public record Resolved(ChannelSession session, HubChannel channel,
+                           String externalUserId, boolean inferred) {
+    }
+
+    /**
+     * 解析（必要时创建）会话。
+     *
+     * @param channelKey     渠道标识，为空时用默认渠道
+     * @param externalUserId 请求里带的用户标识，可能为空（HTTP 模式常态）
+     * @throws BusinessException 白名单拒绝时抛出，message 是给用户看的中文
+     */
+    @Transactional
+    public Resolved resolve(String channelKey, String externalUserId) {
+        HubChannel channel = findChannel(channelKey);
+        if (channel == null) {
+            throw new BusinessException(ErrorCode.CHANNEL_NOT_READY,
+                    "没有可用的通信渠道。请先在「微信连接」里配置渠道");
+        }
+
+        String provided = externalUserId == null ? "" : externalUserId.trim();
+        boolean inferred = provided.isEmpty();
+
+        // 拿不到标识时用默认白名单用户。注意这里**不是**随机挑一个，
+        // 而是取第一个 allowed=1 的记录 —— 单账号自用时就是唯一那条。
+        String effectiveId;
+        ChannelUser member;
+        if (inferred) {
+            member = userMapper.selectFirstAllowed(channel.getId());
+            if (member == null) {
+                // 没有任何白名单成员时，如果渠道允许未知用户，用固定占位；
+                // 否则拒绝。默认是拒绝（allow_unknown=0）。
+                if (channel.allowUnknownSender()) {
+                    effectiveId = "anonymous";
+                } else {
+                    throw new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED,
+                            "这个微信号还没有被授权使用。请管理员在「微信连接 → 白名单」里"
+                                    + "把你的微信标识加进来（当前 WeClaw 的 HTTP 模式不传发送者标识，"
+                                    + "所以需要先在网关侧确认你的标识）");
+                }
+            } else {
+                effectiveId = member.getExternalUserId();
+                log.debug("HTTP 模式未携带发送者标识，按默认白名单用户 {} 处理", effectiveId);
+            }
+        } else {
+            effectiveId = provided;
+            member = userMapper.selectByExternalId(channel.getId(), effectiveId);
+            if (member == null) {
+                if (!channel.allowUnknownSender()) {
+                    throw new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED,
+                            "发送者 " + effectiveId + " 不在白名单里。请联系管理员在"
+                                    + "「微信连接 → 白名单」中添加");
+                }
+                log.warn("渠道 {} 允许未知用户，放行 {}", channel.getChannelKey(), effectiveId);
+            } else if (!member.allowedFlag()) {
+                // 在白名单里但被停用 —— 与"不在白名单"是两种不同的拒绝原因，提示要区分
+                throw new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED,
+                        "发送者 " + effectiveId + " 的白名单权限已被停用");
+            }
+        }
+
+        ChannelSession session = getOrCreateSession(channel, effectiveId, member,
+                inferred ? ChannelSession.SOURCE_INFERRED : ChannelSession.SOURCE_IDENTIFIED);
+        return new Resolved(session, channel, effectiveId, inferred);
+    }
+
+    private HubChannel findChannel(String channelKey) {
+        if (channelKey != null && !channelKey.isBlank()) {
+            return channelMapper.selectByKey(channelKey.trim());
+        }
+        return channelMapper.selectDefault();
+    }
+
+    /**
+     * 取已有会话或新建。
+     *
+     * <p>用 {@code session_key} 做幂等键而不是"先查后插"：
+     * 两条消息几乎同时到达时，先查后插会撞唯一键抛异常；
+     * 这里撞了就说明别人已经建好了，重新查一次即可。
+     */
+    private ChannelSession getOrCreateSession(HubChannel channel, String externalUserId,
+                                              ChannelUser member, String identitySource) {
+        String key = sessionKey(channel.getChannelKey(), externalUserId);
+        ChannelSession exist = sessionMapper.selectByKey(key);
+        if (exist != null) {
+            // 身份来源可能在两次消息之间变化（比如网关升级后开始传 ID），
+            // 以最新一次为准，避免页面上一直显示旧结论
+            if (!identitySource.equals(exist.getIdentitySource())) {
+                exist.setIdentitySource(identitySource);
+                sessionMapper.updateById(exist);
+            }
+            return exist;
+        }
+
+        ChannelSession s = new ChannelSession();
+        s.setChannelId(channel.getId());
+        s.setSessionKey(key);
+        s.setExternalUserId(externalUserId);
+        s.setUserId(member == null ? null : member.getUserId());
+        s.setStatus(ChannelSession.STATUS_ACTIVE);
+        s.setTitle(member != null && member.getDisplayName() != null
+                ? member.getDisplayName()
+                : externalUserId);
+        s.setMessageCount(0);
+        s.setIdentitySource(identitySource);
+        try {
+            sessionMapper.insert(s);
+            log.info("新建渠道会话：渠道={} 用户={} 身份来源={}",
+                    channel.getChannelKey(), externalUserId, identitySource);
+        } catch (RuntimeException e) {
+            // 并发插入撞唯一键：说明另一个线程刚建好，取回来用
+            ChannelSession again = sessionMapper.selectByKey(key);
+            if (again == null) {
+                throw e;
+            }
+            return again;
+        }
+        return s;
+    }
+
+    /**
+     * 会话键。
+     *
+     * <p><b>为什么不能直接拼 {@code channelKey + ":" + externalUserId}</b>：
+     * 那是歧义的 —— {@code ("wechat", "user:1")} 与 {@code ("wechat:user", "1")}
+     * 都会得到 {@code "wechat:user:1"}，两个不同的人会共用一个会话。
+     * 这个缺陷是被单测 {@code sessionKeyDoesNotCollide} 抓出来的（第一版就是这么写的）。
+     *
+     * <p>修法：先各自哈希再拼，且哈希之间用 {@code |} 分隔 —— 哈希值只含 hex 字符，
+     * 不可能含 {@code |}，所以拼接不再有歧义。
+     *
+     * <p>为什么还要哈希而不是用长度前缀：外部用户 ID 可能很长（微信标识带域名后缀），
+     * 而 session_key 列只有 64 字符。双重 SHA-1 正好 40+1+40 = 81 —— 还是超了，
+     * 所以最终对整体再取一次 SHA-1，输出固定 40 字符。
+     */
+    static String sessionKey(String channelKey, String externalUserId) {
+        String c = channelKey == null ? "" : channelKey;
+        String u = externalUserId == null ? "" : externalUserId;
+        // 分别哈希消歧，再整体哈希收敛长度
+        String raw = sha1(c) + "|" + sha1(u);
+        return sha1(raw);
+    }
+
+    private static String sha1(String s) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] d = md.digest(s.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(d);
+        } catch (NoSuchAlgorithmException e) {
+            // SHA-1 是 JDK 必备算法，走不到这里；真走到了也不能让消息丢
+            return Integer.toHexString(s.hashCode());
+        }
+    }
+
+    /** 渠道与其白名单概况，给「微信连接」页展示。 */
+    public Map<String, Object> overview(String channelKey) {
+        HubChannel c = findChannel(channelKey);
+        Map<String, Object> m = new LinkedHashMap<>();
+        if (c == null) {
+            m.put("configured", false);
+            return m;
+        }
+        m.put("configured", true);
+        m.put("channelKey", c.getChannelKey());
+        m.put("displayName", c.getDisplayName());
+        m.put("channelType", c.getChannelType());
+        m.put("gatewayUrl", c.getGatewayUrl());
+        m.put("status", c.getStatus());
+        m.put("lastError", c.getLastError());
+        m.put("lastHeartbeatAt", c.getLastHeartbeatAt());
+        m.put("allowUnknown", c.allowUnknownSender());
+
+        var users = userMapper.selectByChannel(c.getId());
+        m.put("whitelistCount", users.size());
+        m.put("whitelist", users);
+        m.put("sessions", sessionMapper.selectByChannel(c.getId()));
+        return m;
+    }
+}

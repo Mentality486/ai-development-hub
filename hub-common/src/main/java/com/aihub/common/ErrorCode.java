@@ -26,7 +26,12 @@ public enum ErrorCode {
     TASK_STATE_INVALID(40002, "任务状态不允许此操作"),
 
     PROJECT_NOT_FOUND(50001, "项目不存在"),
-    PROJECT_PATH_INVALID(50002, "项目路径必须为 WSL Linux 路径");
+    PROJECT_PATH_INVALID(50002, "项目路径必须为 WSL Linux 路径"),
+
+    CHANNEL_NOT_READY(60001, "通信渠道不可用"),
+    CHANNEL_UNAUTHORIZED(60002, "发送者不在白名单中"),
+    CHANNEL_SEND_FAILED(60003, "消息发送失败"),
+    CHANNEL_DUPLICATE(60004, "重复消息，已忽略");
 
     private final int code;
     private final String message;

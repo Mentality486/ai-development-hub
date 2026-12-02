@@ -1,5 +1,6 @@
 package com.aihub.web.chat;
 
+import com.aihub.channel.service.ChannelIdentityService;
 import com.aihub.common.R;
 import com.aihub.system.entity.HubIdentity;
 import com.aihub.system.identity.IdentityService;
@@ -38,6 +39,10 @@ public class ChatController {
 
     private final CommandService commandService;
     private final IdentityService identityService;
+    /** 渠道身份解析：微信 HTTP 模式不带发送者标识，会话归属由它决定。 */
+    private final ChannelIdentityService channelIdentityService;
+    /** 微信入站链路：落库 + 总指挥 + 回推，/v1 非流式走它。 */
+    private final com.aihub.channel.service.WeChatInboundService weChatInboundService;
 
     /** 流式对话用独立线程池：不能占用 Tomcat 的工作线程，否则并发几个对话就把容器打满。 */
     private final ExecutorService streamExecutor = Executors.newFixedThreadPool(4, r -> {
@@ -46,9 +51,24 @@ public class ChatController {
         return t;
     });
 
-    public ChatController(CommandService commandService, IdentityService identityService) {
+    public ChatController(CommandService commandService, IdentityService identityService,
+                          ChannelIdentityService channelIdentityService,
+                          com.aihub.channel.service.WeChatInboundService weChatInboundService) {
         this.commandService = commandService;
         this.identityService = identityService;
+        this.channelIdentityService = channelIdentityService;
+        this.weChatInboundService = weChatInboundService;
+    }
+
+    /**
+     * 微信渠道标识。
+     *
+     * <p>目前只有一条微信渠道（单账号自用），所以写死 {@code wechat}。
+     * 将来接第二个微信号时，这里要改成按请求头或配置区分 —— 但那时更需要的是
+     * 让 WeClaw 传发送者标识（见 docs/WeClaw协议核实报告.md 的方案 D）。
+     */
+    private static String wechatChannelKey() {
+        return "wechat";
     }
 
     // ===================== Web 后台：小明的对话界面 =====================
@@ -263,6 +283,16 @@ public class ChatController {
 
         String model = str(body.get("model"), "xiaoming");
         boolean stream = Boolean.TRUE.equals(body.get("stream"));
+        // 会话隔离靠 body.user —— 但**WeClaw 的 HTTP 模式根本不发这个字段**。
+        //
+        // 这条注释曾经写着"WeClaw 会把发送者标识放这里"，那是错的。核实源码
+        // （agent/http_agent.go 的 Chat()）后确认：它只发 {"model", "messages"}，
+        // 本地的 conversationID 不会出现在请求体里。
+        //
+        // 所以这里的 user 只对"自己写的调用方"有用；微信那边永远是 anonymous。
+        // 真正的会话隔离与身份推断由 ChannelIdentityService 负责，它会把
+        // "身份是推断出来的"这个事实记录到 hub_channel_session.identity_source。
+        // 详见 docs/WeClaw协议核实报告.md。
         String user = str(body.get("user"), "anonymous");
         List<Map<String, Object>> rawMessages = castMessages(body.get("messages"));
 
@@ -282,14 +312,37 @@ public class ChatController {
         // 下面的流式回调里要用，必须是 effectively final
         final String userText = lastUser;
 
-        String sessionKey = "openai:" + user;
+        // 会话键：带 user 就用它（自己的调用方），没带就落到渠道的默认会话。
+        //
+        // 为什么要区分：如果统一用 "openai:anonymous"，那么所有不带 user 的调用方
+        // 会共用一个上下文 —— 一旦有第二个人接入，两个人的对话会串在一起，
+        // 而页面上看起来一切正常。走渠道服务之后，会话键由渠道+用户派生，
+        // 并且身份来源（IDENTIFIED / INFERRED）会被如实记录。
+        boolean viaChannel = "anonymous".equals(user);
+        String sessionKey;
+        if (!viaChannel) {
+            sessionKey = "openai:" + user;
+        } else {
+            sessionKey = channelIdentityService.resolve(wechatChannelKey(), null).session().getSessionKey();
+        }
         long now = System.currentTimeMillis()/1000;
         String id = "chatcmpl-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 24);
 
         if (!stream) {
             String reply;
             try {
-                reply = commandService.chatOnce(sessionKey, userText);
+                if (viaChannel) {
+                    // 走微信渠道的完整链路：入站落库 → 总指挥 → 出站落库。
+                    //
+                    // 早期这里直接调 commandService.chatOnce，结果消息全都不进
+                    // hub_message 表 —— 管理页的"消息回放"永远是空的，会话的
+                    // messageCount 一直是 0。功能看起来能用（对话确实有回复），
+                    // 但审计与排查彻底断链。这是被"消息回放空列表"实测发现的。
+                    var handled = weChatInboundService.handle(wechatChannelKey(), null, null, userText);
+                    reply = handled.reply();
+                } else {
+                    reply = commandService.chatOnce(sessionKey, userText);
+                }
             } catch (RuntimeException e) {
                 log.warn("OpenAI 兼容接口调用失败：{}", e.getMessage());
                 return Map.of("error", Map.of("message", String.valueOf(e.getMessage()),

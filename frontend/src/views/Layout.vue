@@ -10,6 +10,7 @@
         <el-menu-item index="/agents/capabilities"><el-icon><SetUp /></el-icon>能力配置</el-menu-item>
         <el-menu-item index="/tasks"><el-icon><Tickets /></el-icon>任务管理</el-menu-item>
         <el-menu-item index="/projects"><el-icon><Folder /></el-icon>项目管理</el-menu-item>
+        <el-menu-item index="/wechat"><el-icon><ChatLineRound /></el-icon>微信连接</el-menu-item>
       </el-menu>
     </el-aside>
     <el-container>
@@ -27,7 +28,7 @@
 
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
-import { DataBoard, Cpu, SetUp, Tickets, Folder, VideoPlay, ChatDotRound } from '@element-plus/icons-vue'
+import { DataBoard, Cpu, SetUp, Tickets, Folder, VideoPlay, ChatDotRound, ChatLineRound } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()

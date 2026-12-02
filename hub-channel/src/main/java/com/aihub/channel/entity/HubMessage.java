@@ -1,0 +1,61 @@
+package com.aihub.channel.entity;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
+import java.time.LocalDateTime;
+
+/**
+ * 渠道消息。对应表 hub_message。
+ *
+ * <p>{@code direction} 是必需的：没有它就分不清"用户说的"和"小明说的"，
+ * 回放对话时顺序与归属都会乱。
+ *
+ * <p>{@code externalMsgId} 用于去重。WeClaw 的 README 明确写了语音消息会重复推送
+ * （"Duplicate voice events are de-duplicated"），服务端必须自己也能挡 ——
+ * 依赖上游去重等于把幂等性寄托在别人身上。
+ */
+@Data
+@TableName("hub_message")
+public class HubMessage {
+
+    @TableId(type = IdType.AUTO)
+    private Long id;
+
+    private Long sessionId;
+
+    /** IN = 用户发来的，OUT = 小明回出去的。 */
+    private String direction;
+
+    private String externalMsgId;
+
+    /** TEXT / IMAGE / FILE / VOICE / SYSTEM */
+    private String contentType;
+
+    private String content;
+
+    /** 正文是否被截断（长文完整内容在 agent_run.output 里）。 */
+    private Integer truncated;
+
+    /** SENT / FAILED / QUEUED —— WeClaw 返回 queued 表示进了待发箱。 */
+    private String sendStatus;
+
+    private String sendError;
+
+    private LocalDateTime createdAt;
+
+    public static final String DIR_IN = "IN";
+    public static final String DIR_OUT = "OUT";
+
+    public static final String TYPE_TEXT = "TEXT";
+    public static final String TYPE_SYSTEM = "SYSTEM";
+
+    public static final String SEND_SENT = "SENT";
+    public static final String SEND_FAILED = "FAILED";
+    public static final String SEND_QUEUED = "QUEUED";
+
+    /** 正文上限。超长截断，避免单行消息把表撑爆（需求要求大文本独立存储）。 */
+    public static final int MAX_CONTENT = 8000;
+}
