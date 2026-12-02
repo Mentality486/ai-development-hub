@@ -78,6 +78,9 @@ public class AgentDiscoveryService {
         }
         registryMapper.updateById(agent);
         registryMapper.updateModel(agent.getId(), r.model());
+        // last_error 也必须显式写：updateById 会跳过 null，
+        // 否则"上次失败过"的错误信息会一直挂在页面上，看起来还在报错其实早好了。
+        registryMapper.updateLastError(agent.getId(), r.error());
 
         if (!java.util.Objects.equals(from, r.status())) {
             AgentStatusHistory h = new AgentStatusHistory();

@@ -43,18 +43,21 @@
               {{ authLabel(a.authStatus) }}
             </span>
           </div>
-          <!-- 模型：直接在下拉框里换，换完立刻重建进程。不跳页面、不点保存。 -->
+          <!-- 模型：直接在下拉框里换，换完立刻重建进程。不跳页面、不点保存。
+               注意 model-value 用哨兵值 '__default__' 而不是 ''：
+               Element Plus 把空字符串当作"没选"，会显示 Select 占位符而不是
+               「跟随默认」那一项的文案，看起来像没配模型。 -->
           <div class="kv">
             <span>模型</span>
             <el-select
-              :model-value="a.modelOverride ?? ''"
+              :model-value="a.modelOverride ?? DEFAULT_SENTINEL"
               size="small"
               style="width: 170px"
               :loading="switching === a.id"
               :disabled="switching === a.id"
               @change="(v: string) => onSwitchModel(a, v)"
             >
-              <el-option :value="''" :label="`跟随默认（${defaultModel}）`" />
+              <el-option :value="DEFAULT_SENTINEL" :label="`跟随默认（${defaultModel}）`" />
               <el-option
                 v-for="m in modelOptions"
                 :key="m.modelId"
@@ -145,6 +148,13 @@ const drawer = ref(false)
 const outcome = ref<DiscoveryOutcome | null>(null)
 const modelOptions = ref<ModelOption[]>([])
 const defaultModel = ref('')
+/**
+ * 下拉框里代表"跟随全局默认"的哨兵值。
+ *
+ * 为什么不用空字符串：Element Plus 把 `''` 当作"没有选择"，会显示占位符
+ * 而不是「跟随默认（xxx）」那一行的文案，看起来像这个 Agent 没配模型。
+ */
+const DEFAULT_SENTINEL = '__default__'
 
 const summaryTags = computed(() => {
   const b = summary.value?.byStatus ?? {}
@@ -227,7 +237,8 @@ async function onToggle(a: AgentView) {
 
 /** 换模型：下拉一改就落库并重建进程，没有"保存"这一步。 */
 async function onSwitchModel(a: AgentView, value: string) {
-  const target = value === '' ? null : value
+  // 哨兵值代表"跟随全局默认"，要翻译成 null 传给后端
+  const target = value === DEFAULT_SENTINEL ? null : value
   switching.value = a.id
   try {
     const r = await setAgentModel(a.id, target)

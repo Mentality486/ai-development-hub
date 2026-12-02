@@ -45,4 +45,17 @@ public interface AgentRegistryMapper extends BaseMapper<AgentRegistry> {
      */
     @Update("UPDATE agent_registry SET model = #{model}, updated_at = NOW() WHERE id = #{id}")
     int updateModel(@Param("id") Long id, @Param("model") String model);
+
+    /**
+     * 强制写入 last_error，允许写入 NULL 表示"现在没有错误"。
+     *
+     * <p><b>为什么必须单独一条 SQL</b>：探测成功时 {@code r.error()} 是 null，
+     * 而 {@code updateById} 默认跳过 null 字段（FieldStrategy.NOT_NULL），
+     * 于是上一次失败的错误信息会<b>永远挂在页面上</b>。
+     * 实测后果：三个 Agent 明明都是 ONLINE，Codex 卡片上却还挂着一条
+     * {@code "magpie knows no model \"deepseek-v4-pro\""} 的旧错误，
+     * 让人以为它现在是坏的 —— 这种"看起来还在报错其实早好了"的假象最难排查。
+     */
+    @Update("UPDATE agent_registry SET last_error = #{error}, updated_at = NOW() WHERE id = #{id}")
+    int updateLastError(@Param("id") Long id, @Param("error") String error);
 }
