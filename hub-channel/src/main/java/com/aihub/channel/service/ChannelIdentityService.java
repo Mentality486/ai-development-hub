@@ -91,12 +91,22 @@ public class ChannelIdentityService {
         String provided = externalUserId == null ? "" : externalUserId.trim();
         boolean inferred = provided.isEmpty();
 
-        // 拿不到标识时用默认白名单用户。注意这里**不是**随机挑一个，
-        // 而是取第一个 allowed=1 的记录 —— 单账号自用时就是唯一那条。
+        // 拿不到标识时用默认白名单用户。
+        //
+        // 取"最近还在说话的那个"，不是"第一个"。白名单按 id 升序，第一个往往
+        // 是最早调试留下的记录：实测事故里旧机器人时代的 wangchong@im.wechat
+        // 一直排在首位，重新扫码换机器人后这个标识在新机器人下已不存在，
+        // 于是任务执行成功但回推被微信拒（ret=-3 invalid arguments），
+        // 用户只看到"没收到结果"。最近活跃的那个才是真正在用的人。
         String effectiveId;
         ChannelUser member;
         if (inferred) {
-            member = userMapper.selectFirstAllowed(channel.getId());
+            member = userMapper.selectMostRecentAllowed(channel.getId());
+            if (member == null) {
+                // 白名单里有人但都还没说过话（没有会话）时，退回第一个允许的用户 ——
+                // 这是首次配置完就发消息的场景，机器人必须能应答。
+                member = userMapper.selectFirstAllowed(channel.getId());
+            }
             if (member == null) {
                 // 没有任何白名单成员时，如果渠道允许未知用户，用固定占位；
                 // 否则拒绝。默认是拒绝（allow_unknown=0）。

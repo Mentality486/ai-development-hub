@@ -14,6 +14,7 @@
         <el-menu-item index="/approvals"><el-icon><Stamp /></el-icon>审批中心</el-menu-item>
         <el-menu-item index="/memories"><el-icon><Collection /></el-icon>记忆管理</el-menu-item>
         <el-menu-item index="/monitor"><el-icon><TrendCharts /></el-icon>运行监控</el-menu-item>
+        <el-menu-item index="/audit"><el-icon><Document /></el-icon>操作日志</el-menu-item>
       </el-menu>
     </el-aside>
     <el-container>
@@ -31,7 +32,7 @@
 
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
-import { DataBoard, Cpu, SetUp, Tickets, Folder, VideoPlay, ChatDotRound, ChatLineRound, Stamp, Collection, TrendCharts } from '@element-plus/icons-vue'
+import { DataBoard, Cpu, SetUp, Tickets, Folder, VideoPlay, ChatDotRound, ChatLineRound, Stamp, Collection, TrendCharts, Document } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()

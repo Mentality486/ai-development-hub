@@ -196,13 +196,26 @@ public class ChannelTaskRouter {
         }
     }
 
+    /**
+     * 从分析摘要里取出步数。
+     *
+     * <p>摘要形如 {@code 类型=文档(DOCUMENT)，复杂度=简单(SIMPLE)，拆解 1 步}。
+     * 这里只取数字再自己拼量词 —— 早期是直接截"拆解 "之后的原文再加"步"，
+     * 结果发给用户的回执变成"已拆成 1 步 步"，两个"步"叠在一起。
+     * 文案是用户唯一会读的东西，这种错比逻辑错更扎眼。
+     */
     private static String stepWord(HubTask task) {
         String s = task.getAnalysisSummary();
         if (s == null) {
             return "几步";
         }
         int i = s.indexOf("拆解 ");
-        return i < 0 ? "几步" : s.substring(i + 3).trim() + " 步";
+        if (i < 0) {
+            return "几步";
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d+")
+                .matcher(s.substring(i + 3, Math.min(s.length(), i + 12)));
+        return m.find() ? m.group() + " 步" : "几步";
     }
 
     private String agentName(HubTask task) {

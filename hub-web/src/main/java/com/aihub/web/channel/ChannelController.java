@@ -12,6 +12,7 @@ import com.aihub.channel.service.WeChatInboundService;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
 import com.aihub.common.R;
+import com.aihub.system.audit.entity.AuditLog;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +60,7 @@ public class ChannelController {
     private final com.aihub.channel.mapper.ChannelCredentialMapper credentialMapper;
     /** 自研通道的轮询器：判断"是否在收消息"用。 */
     private final com.aihub.channel.wechat.WeChatPoller poller;
+    private final com.aihub.system.audit.AuditService audit;
 
     public ChannelController(HubChannelMapper channelMapper,
                              ChannelUserMapper channelUserMapper,
@@ -67,7 +69,8 @@ public class ChannelController {
                              WeChatInboundService inboundService,
                              ChannelSendService sendService,
                              com.aihub.channel.mapper.ChannelCredentialMapper credentialMapper,
-                             com.aihub.channel.wechat.WeChatPoller poller) {
+                             com.aihub.channel.wechat.WeChatPoller poller,
+                             com.aihub.system.audit.AuditService audit) {
         this.channelMapper = channelMapper;
         this.channelUserMapper = channelUserMapper;
         this.sessionMapper = sessionMapper;
@@ -76,6 +79,7 @@ public class ChannelController {
         this.sendService = sendService;
         this.credentialMapper = credentialMapper;
         this.poller = poller;
+        this.audit = audit;
     }
 
     /** 渠道总览：连接状态 + 白名单 + 会话，一个接口给全页面用。 */
@@ -198,6 +202,9 @@ public class ChannelController {
         u.setNote(str(req.get("note")));
         channelUserMapper.insert(u);
         log.info("白名单新增：渠道={} 用户={}", c.getChannelKey(), extId);
+        // 加白名单 = 授权某个人可以通过微信驱动 AI 干活，这是权限变更，必须留痕
+        audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_CHANNEL, c.getChannelKey(),
+                "微信白名单新增 " + extId, "备注：" + str(req.get("note")));
         return R.ok(channelUserMapper.selectByChannel(c.getId()));
     }
 
@@ -212,6 +219,10 @@ public class ChannelController {
         u.setAllowed(Boolean.TRUE.equals(v) || "true".equals(String.valueOf(v)) || "1".equals(String.valueOf(v)) ? 1 : 0);
         channelUserMapper.updateById(u);
         log.warn("白名单成员 {} 的 allowed 改为 {}", u.getExternalUserId(), u.getAllowed());
+        // 停用白名单 = 切断某个人的控制权，属于权限变更。用 WARN 级别的措辞提醒这在审计里是敏感动作
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_CHANNEL, String.valueOf(u.getChannelId()),
+                (u.getAllowed() != null && u.getAllowed() == 1 ? "启用" : "停用")
+                        + "微信白名单成员 " + u.getExternalUserId());
         return R.ok(channelUserMapper.selectByChannel(u.getChannelId()));
     }
 
@@ -223,6 +234,8 @@ public class ChannelController {
         }
         channelUserMapper.deleteById(id);
         log.warn("白名单删除：{}", u.getExternalUserId());
+        audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_CHANNEL, String.valueOf(u.getChannelId()),
+                "删除微信白名单成员 " + u.getExternalUserId());
         return R.ok(channelUserMapper.selectByChannel(u.getChannelId()));
     }
 

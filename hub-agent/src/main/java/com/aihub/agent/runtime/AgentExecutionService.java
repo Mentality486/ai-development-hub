@@ -6,6 +6,7 @@ import com.aihub.agent.mapper.*;
 import com.aihub.agent.runtime.AgentProcessPool.Pooled;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
+import com.aihub.common.AuditSink;
 import com.aihub.common.HubPaths;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -79,6 +80,21 @@ public class AgentExecutionService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     @org.springframework.context.annotation.Lazy
     private org.springframework.beans.factory.ObjectProvider<PermissionApprover> approverProvider;
+
+    /**
+     * 审计埋点。没有实现时（单独跑 hub-agent 测试）用 {@code AuditSink.NONE} 兜底 ——
+     * 审计缺失可接受，执行链路因注入失败而挂掉不可接受。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<com.aihub.common.AuditSink> auditSinkProvider;
+
+    private com.aihub.common.AuditSink auditSink() {
+        if (auditSinkProvider == null) {
+            return com.aihub.common.AuditSink.NONE;
+        }
+        com.aihub.common.AuditSink s = auditSinkProvider.getIfAvailable();
+        return s == null ? com.aihub.common.AuditSink.NONE : s;
+    }
 
     /** 单次执行超时。超过即发 session/cancel，仍不返回则判 TIMEOUT。 */
     @Value("${hub.agent.run-timeout-ms:1800000}")
@@ -538,6 +554,22 @@ public class AgentExecutionService {
                             permissionPolicy.auditLog(root, "request_permission", d);
                             allowed = d.allowed();
                             reason = d.reason();
+                        }
+                        // 被拒绝的动作必须进审计：事后要能回答"Agent 想干什么、谁拦的、为什么"。
+                        // 等待审批的不记 DENIED —— 那还没被否决，只是挂起。
+                        if (!allowed && pendingRef == null) {
+                            try {
+                                String pv = params.toString();
+                                auditSink().denied(AuditSink.ACTION_EXECUTE, AuditSink.TARGET_RUNTIME,
+                                        ctx == null || ctx.run == null ? null
+                                                : "run-" + ctx.run.getId(),
+                                        "Agent 权限请求被拒绝："
+                                                + (ctx == null || ctx.session == null ? "" : ctx.session.getAgentKey()),
+                                        reason + "；请求内容：" + (pv.length() > 500
+                                                ? pv.substring(0, 500) + "…" : pv));
+                            } catch (RuntimeException e) {
+                                log.debug("写权限拒绝审计失败，忽略", e);
+                            }
                         }
 
                         ObjectNode result = MAPPER.createObjectNode();

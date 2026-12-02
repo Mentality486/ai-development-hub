@@ -31,6 +31,19 @@ public interface ApprovalMapper extends BaseMapper<Approval> {
     int countPending();
 
     /**
+     * 取当前最大的审批单号数值部分。
+     *
+     * <p>只取后缀数字，因为单号形如 {@code APR-10001}；前缀变了也不影响排序。
+     * 用 {@code CAST(... AS UNSIGNED)} 而不是字符串比较 ——
+     * 字符串比较会把 {@code APR-9999} 排在 {@code APR-10000} 之后（"9"大于"1"），
+     * 单量一旦过万就会撞号。
+     *
+     * @return 最大序号；表里没有数据时返回 NULL
+     */
+    @Select("SELECT MAX(CAST(SUBSTRING(approval_no, 5) AS UNSIGNED)) FROM hub_approval")
+    Long selectMaxNo();
+
+    /**
      * 状态迁移（带条件）。
      *
      * <p>用 {@code WHERE status = #{from}} 而不是只按 id 更新：这是乐观锁 ——

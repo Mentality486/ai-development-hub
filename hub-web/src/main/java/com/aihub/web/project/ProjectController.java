@@ -5,6 +5,7 @@ import com.aihub.project.entity.HubProject;
 import com.aihub.project.entity.ProjectConfig;
 import com.aihub.project.service.ProjectService;
 import com.aihub.project.service.WslPath;
+import com.aihub.system.audit.entity.AuditLog;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,9 +29,12 @@ import java.util.Map;
 public class ProjectController {
 
     private final ProjectService projectService;
+    private final com.aihub.system.audit.AuditService audit;
 
-    public ProjectController(ProjectService projectService) {
+    public ProjectController(ProjectService projectService,
+                             com.aihub.system.audit.AuditService audit) {
         this.projectService = projectService;
+        this.audit = audit;
     }
 
     @GetMapping
@@ -53,18 +57,28 @@ public class ProjectController {
     public R<HubProject> create(@RequestBody HubProject req) {
         // 新建时不接受客户端指定 id，避免"新建"其实是覆盖
         req.setId(null);
-        return R.ok(projectService.save(req), "项目已注册");
+        HubProject p = projectService.save(req);
+        // 注册项目 = 把一块磁盘目录授权给 Agent 读写，这是权限边界的变更
+        audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_PROJECT, p.getProjectNo(),
+                "注册项目 " + p.getName() + "（" + p.getLocalPath() + "）");
+        return R.ok(p, "项目已注册");
     }
 
     @PutMapping("/{id}")
     public R<HubProject> update(@PathVariable Long id, @RequestBody HubProject req) {
         req.setId(id);
-        return R.ok(projectService.save(req), "已保存");
+        HubProject p = projectService.save(req);
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_PROJECT, p.getProjectNo(),
+                "修改项目配置 " + p.getName(),
+                "路径：" + p.getLocalPath() + "；构建：" + p.getBuildCommand());
+        return R.ok(p, "已保存");
     }
 
     @DeleteMapping("/{id}")
     public R<Void> delete(@PathVariable Long id) {
         projectService.delete(id);
+        audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_PROJECT, String.valueOf(id),
+                "删除项目注册记录 #" + id + "（磁盘目录未改动）");
         // 删的只是注册记录，磁盘上的代码保留 —— 这一点必须说清
         return R.ok(null, "已删除注册记录（磁盘上的项目目录未改动）");
     }

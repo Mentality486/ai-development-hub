@@ -7,6 +7,8 @@ import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
 import com.aihub.common.R;
 import com.aihub.security.JwtAuthenticationFilter.LoginUser;
+import com.aihub.system.audit.AuditService;
+import com.aihub.system.audit.entity.AuditLog;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,10 +41,13 @@ public class ApprovalController {
 
     private final ApprovalService approvalService;
     private final ApprovalExpiryJob expiryJob;
+    private final AuditService audit;
 
-    public ApprovalController(ApprovalService approvalService, ApprovalExpiryJob expiryJob) {
+    public ApprovalController(ApprovalService approvalService, ApprovalExpiryJob expiryJob,
+                              AuditService audit) {
         this.approvalService = approvalService;
         this.expiryJob = expiryJob;
+        this.audit = audit;
     }
 
     /**
@@ -77,20 +82,32 @@ public class ApprovalController {
     @PostMapping("/{id}/approve")
     public R<Approval> approve(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
         String note = body == null ? null : body.get("note");
-        return R.ok(approvalService.approve(id, currentOperator(), note), "已批准");
+        Approval a = approvalService.approve(id, currentOperator(), note);
+        // 批准 = 授权一个原本被拦下的危险动作，是最该留痕的一类操作
+        audit.ok(AuditLog.ACTION_APPROVE, AuditLog.TARGET_APPROVAL, a.getApprovalNo(),
+                "批准 " + a.getApprovalNo() + "：" + a.getTitle(),
+                "附言：" + (note == null ? "（无）" : note) + "；风险：" + a.getRiskLevel());
+        return R.ok(a, "已批准");
     }
 
     @PostMapping("/{id}/reject")
     public R<Approval> reject(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
         String note = body == null ? null : body.get("note");
-        return R.ok(approvalService.reject(id, currentOperator(), note), "已驳回");
+        Approval a = approvalService.reject(id, currentOperator(), note);
+        audit.ok(AuditLog.ACTION_REJECT, AuditLog.TARGET_APPROVAL, a.getApprovalNo(),
+                "驳回 " + a.getApprovalNo() + "：" + a.getTitle(),
+                "附言：" + (note == null ? "（无）" : note));
+        return R.ok(a, "已驳回");
     }
 
     /** 申请人撤销自己的单。 */
     @PostMapping("/{id}/cancel")
     public R<Approval> cancel(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
         String note = body == null ? null : body.get("note");
-        return R.ok(approvalService.cancel(id, currentOperator(), note), "已撤销");
+        Approval a = approvalService.cancel(id, currentOperator(), note);
+        audit.ok(AuditLog.ACTION_CANCEL, AuditLog.TARGET_APPROVAL, a.getApprovalNo(),
+                "撤销 " + a.getApprovalNo() + "：" + a.getTitle());
+        return R.ok(a, "已撤销");
     }
 
     /**
@@ -114,6 +131,9 @@ public class ApprovalController {
                 null, null, null, null,
                 // 人工单不用幂等键（同一个标题人可能真的想提两次）
                 null, null);
+        audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_APPROVAL, a.getApprovalNo(),
+                "人工提交审批单 " + a.getApprovalNo() + "：" + title,
+                "风险：" + a.getRiskLevel());
         return R.ok(a, "已提交");
     }
 

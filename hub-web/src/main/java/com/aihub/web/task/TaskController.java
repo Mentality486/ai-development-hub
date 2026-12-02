@@ -3,6 +3,8 @@ package com.aihub.web.task;
 import com.aihub.common.HubPaths;
 import com.aihub.common.R;
 import com.aihub.security.JwtAuthenticationFilter.LoginUser;
+import com.aihub.system.audit.AuditService;
+import com.aihub.system.audit.entity.AuditLog;
 import com.aihub.task.entity.HubTask;
 import com.aihub.task.entity.TaskAgent;
 import com.aihub.task.entity.TaskLog;
@@ -34,10 +36,12 @@ public class TaskController {
 
     private final TaskService taskService;
     private final TaskDispatcher dispatcher;
+    private final AuditService audit;
 
-    public TaskController(TaskService taskService, TaskDispatcher dispatcher) {
+    public TaskController(TaskService taskService, TaskDispatcher dispatcher, AuditService audit) {
         this.taskService = taskService;
         this.dispatcher = dispatcher;
+        this.audit = audit;
     }
 
     /** 建任务入参。title / 复杂度 / 类型都可省，省了由服务端推断。 */
@@ -61,6 +65,9 @@ public class TaskController {
                 body.requestId()));
         // 创建完立即尝试推进：小任务不必等 5 秒轮询，用户体验差别很大
         dispatcher.dispatchNow(t);
+        audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_TASK, t.getTaskNo(),
+                "新建任务 " + t.getTaskNo() + "：" + t.getTitle(),
+                "需求原文：" + body.requirement());
         return R.ok(view(t));
     }
 
@@ -146,18 +153,27 @@ public class TaskController {
 
     @PostMapping("/{taskNo}/cancel")
     public R<Map<String, Object>> cancel(@PathVariable String taskNo) {
-        return R.ok(view(taskService.cancel(taskNo)));
+        HubTask t = taskService.cancel(taskNo);
+        // 取消是会打断正在跑的 Agent 的动作，必须留痕：事后要能回答"谁在什么时候叫停的"
+        audit.ok(AuditLog.ACTION_CANCEL, AuditLog.TARGET_TASK, taskNo,
+                "取消任务 " + taskNo);
+        return R.ok(view(t));
     }
 
     @PostMapping("/{taskNo}/pause")
     public R<Map<String, Object>> pause(@PathVariable String taskNo) {
-        return R.ok(view(taskService.pause(taskNo)));
+        HubTask t = taskService.pause(taskNo);
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_TASK, taskNo,
+                "暂停任务 " + taskNo);
+        return R.ok(view(t));
     }
 
     @PostMapping("/{taskNo}/resume")
     public R<Map<String, Object>> resume(@PathVariable String taskNo) {
         HubTask t = taskService.resume(taskNo);
         dispatcher.dispatchNow(t);
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_TASK, taskNo,
+                "恢复任务 " + taskNo);
         return R.ok(view(t));
     }
 
@@ -170,6 +186,8 @@ public class TaskController {
             prepare = taskService.retry(taskNo);
         }
         dispatcher.dispatchNow(prepare);
+        audit.ok(AuditLog.ACTION_RETRY, AuditLog.TARGET_TASK, taskNo,
+                "重试任务 " + taskNo);
         return R.ok(view(taskService.getByNo(taskNo)));
     }
 

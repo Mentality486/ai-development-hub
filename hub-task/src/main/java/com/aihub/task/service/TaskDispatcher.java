@@ -7,6 +7,8 @@ import com.aihub.agent.mapper.AgentRegistryMapper;
 import com.aihub.agent.mapper.AgentRunMapper;
 import com.aihub.agent.runtime.AgentExecutionService;
 import com.aihub.agent.runtime.WorkspaceGuard;
+import com.aihub.project.entity.HubProject;
+import com.aihub.project.mapper.HubProjectMapper;
 import com.aihub.task.entity.HubTask;
 import com.aihub.task.entity.TaskAgent;
 import com.aihub.task.entity.TaskLog;
@@ -61,6 +63,8 @@ public class TaskDispatcher {
     private final AgentRunMapper runMapper;
     private final AgentExecutionService executionService;
     private final TaskService taskService;
+    /** 取项目配置的构建/测试命令，验收时用项目自己的规矩而不是猜。 */
+    private final HubProjectMapper projectMapper;
     /** 任务到终态时广播，供渠道（微信）回报给发起人。 */
     private final ApplicationEventPublisher events;
 
@@ -85,7 +89,8 @@ public class TaskDispatcher {
     public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
                           TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
                           AgentRunMapper runMapper, AgentExecutionService executionService,
-                          TaskService taskService, ApplicationEventPublisher events) {
+                          TaskService taskService, HubProjectMapper projectMapper,
+                          ApplicationEventPublisher events) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -93,6 +98,7 @@ public class TaskDispatcher {
         this.runMapper = runMapper;
         this.executionService = executionService;
         this.taskService = taskService;
+        this.projectMapper = projectMapper;
         this.events = events;
     }
 
@@ -379,24 +385,56 @@ public class TaskDispatcher {
     }
 
     /**
-     * 验收：编译 + Diff 统计。
+     * 验收：编译 + 测试 + Diff 统计。
      *
      * <p>绝不因为"Agent 说它编译过了"就跳过——需求原话是"Agent 完成任务后不能直接认定成功"。
-     * 不是 Maven 项目时如实记 SKIPPED，而不是假装通过。
+     *
+     * <p><b>找构建目录的顺序</b>（实测踩到）：先在项目配的 {@code build_command}
+     * 能用的情况下直接用；否则自己找 pom.xml —— 但<b>不能只看根目录</b>。
+     * 真实项目 {@code mgiot-pms} 是 {@code pms-server/} + {@code pms-web/} 的
+     * 多模块仓，根目录压根没有 pom.xml，结果验收每次都记 SKIPPED：
+     * 界面上显示"成功"，实际上一个字节都没编译过。这类"看起来验收了"比
+     * 明确失败更危险，所以这里要么真的验，要么把"没验"说得清清楚楚。
      */
     private BuildOutcome verify(HubTask task, String cwd) {
         Path dir = Path.of(cwd == null ? "" : cwd);
         String diff = diffStat(dir);
 
-        if (!Files.exists(dir.resolve("pom.xml"))) {
-            taskService.log(task.getId(), TaskLog.TYPE_BUILD, TaskLog.LEVEL_WARN,
-                    "工作目录下没有 pom.xml，跳过 Maven 编译（结果记为 SKIPPED，不代表已验证）");
-            taskService.log(task.getId(), TaskLog.TYPE_BUILD, "改动统计：" + diff);
-            return new BuildOutcome("SKIPPED", "SKIPPED", diff, "非 Maven 项目，未执行编译", "");
+        // 先定"在哪编译"，再定"编译什么"。
+        //
+        // 顺序不能反：项目配的 build_command 是 mvn -DskipTests compile，
+        // 这条命令必须在有 pom.xml 的目录里跑。mgiot-pms 的 pom 在
+        // pms-server/ 下，在仓库根目录跑直接报 "no POM in this directory"，
+        // 于是任务会被判成"编译失败"——比原来的假成功更糟。
+        Path module = findBuildModule(dir);
+        if (module != null) {
+            dir = module;
         }
 
-        taskService.log(task.getId(), TaskLog.TYPE_BUILD, "执行 mvn -DskipTests compile");
-        CmdResult r = exec(dir, List.of("mvn", "-q", "-DskipTests", "compile"), 600);
+        List<String> buildCmd = configuredCommand(task, true);
+        List<String> testCmd = configuredCommand(task, false);
+
+        if (buildCmd == null) {
+            if (module == null) {
+                taskService.log(task.getId(), TaskLog.TYPE_BUILD, TaskLog.LEVEL_WARN,
+                        "工作目录及一级子目录下都没有 pom.xml / package.json，且项目未配置构建命令。"
+                                + "未执行编译 —— 结果记为 SKIPPED，不代表已验证");
+                taskService.log(task.getId(), TaskLog.TYPE_BUILD, "改动统计：" + diff);
+                return new BuildOutcome("SKIPPED", "SKIPPED", diff,
+                        "未配置构建命令且未找到可编译的工程，未执行编译", "");
+            }
+            boolean maven = Files.exists(dir.resolve("pom.xml"));
+            buildCmd = maven
+                    ? List.of("mvn", "-q", "-DskipTests", "compile")
+                    : List.of("npm", "run", "build");
+            if (testCmd == null && maven) {
+                testCmd = List.of("mvn", "-q", "test");
+            }
+        }
+        taskService.log(task.getId(), TaskLog.TYPE_BUILD, "验收目录：" + dir);
+
+        taskService.log(task.getId(), TaskLog.TYPE_BUILD, "执行 " + String.join(" ", buildCmd));
+        CmdResult r = exec(dir, buildCmd, 600);
         if (r.exit != 0) {
             taskService.log(task.getId(), TaskLog.TYPE_BUILD, TaskLog.LEVEL_ERROR,
                     "编译失败(exit=" + r.exit + ")：\n" + truncate(r.output, 4000));
@@ -404,8 +442,13 @@ public class TaskDispatcher {
         }
         taskService.log(task.getId(), TaskLog.TYPE_BUILD, "编译通过");
 
-        taskService.log(task.getId(), TaskLog.TYPE_TEST, "执行 mvn -q test");
-        CmdResult t = exec(dir, List.of("mvn", "-q", "test"), 1200);
+        if (testCmd == null) {
+            taskService.log(task.getId(), TaskLog.TYPE_TEST, TaskLog.LEVEL_WARN,
+                    "项目没有配置测试命令，跳过测试（记 SKIPPED）");
+            return new BuildOutcome("SUCCESS", "SKIPPED", diff, "编译通过，未配置测试命令", "");
+        }
+        taskService.log(task.getId(), TaskLog.TYPE_TEST, "执行 " + String.join(" ", testCmd));
+        CmdResult t = exec(dir, testCmd, 1200);
         if (t.exit != 0) {
             taskService.log(task.getId(), TaskLog.TYPE_TEST, TaskLog.LEVEL_ERROR,
                     "测试失败(exit=" + t.exit + ")：\n" + truncate(t.output, 4000));
@@ -413,6 +456,77 @@ public class TaskDispatcher {
         }
         taskService.log(task.getId(), TaskLog.TYPE_TEST, "测试通过");
         return new BuildOutcome("SUCCESS", "SUCCESS", diff, "编译与测试均通过", "");
+    }
+
+    /**
+     * 取项目配置的构建/测试命令。没配返回 {@code null}。
+     *
+     * <p>命令串要交给 shell 执行：项目里配的是
+     * {@code mvn -DskipTests compile} 这种人写的整句，
+     * 直接当单个参数传给 ProcessBuilder 会去找名叫
+     * {@code "mvn -DskipTests compile"} 的可执行文件。
+     */
+    private List<String> configuredCommand(HubTask task, boolean build) {
+        if (task.getProjectId() == null) {
+            return null;
+        }
+        HubProject p = projectMapper.selectById(task.getProjectId());
+        if (p == null) {
+            return null;
+        }
+        String raw = build ? p.getBuildCommand() : p.getTestCommand();
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return List.of("/bin/bash", "-lc", raw.trim());
+    }
+
+    /**
+     * 找真正能编译的目录：优先根目录，其次一级子目录。
+     *
+     * <p>只找一级 —— 多模块仓的 pom 就在 {@code pms-server/} 这种位置，
+     * 再往下递归就该由项目配置显式指定了，靠猜会跑到不相关的地方去编译。
+     *
+     * <p>pom.xml 优先于 package.json：同一仓里前后端并存时
+     * （pms-web 有 package.json、pms-server 有 pom.xml），
+     * 用 pom 才能真的把编译跑起来；前端构建慢且容易因 node_modules
+     * 缺失直接失败。
+     */
+    private Path findBuildModule(Path dir) {
+        if (!Files.isDirectory(dir)) {
+            return null;
+        }
+        if (Files.exists(dir.resolve("pom.xml"))) {
+            return dir;
+        }
+        Path npmRoot = Files.exists(dir.resolve("package.json")) ? dir : null;
+
+        Path mavenChild = firstChildWith(dir, "pom.xml");
+        if (mavenChild != null) {
+            return mavenChild;
+        }
+        if (npmRoot != null) {
+            return npmRoot;
+        }
+        return firstChildWith(dir, "package.json");
+    }
+
+    private Path firstChildWith(Path dir, String fileName) {
+        try (var children = Files.list(dir)) {
+            return children
+                    .filter(Files::isDirectory)
+                    .filter(c -> {
+                        String n = c.getFileName().toString();
+                        return !n.startsWith(".") && !n.equals("node_modules") && !n.equals("target");
+                    })
+                    .filter(c -> Files.exists(c.resolve(fileName)))
+                    .sorted()
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            log.warn("扫描构建目录失败：{}", e.getMessage());
+            return null;
+        }
     }
 
     private record CmdResult(int exit, String output) {

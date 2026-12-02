@@ -4,6 +4,7 @@ import com.aihub.common.R;
 import com.aihub.memory.entity.Memory;
 import com.aihub.memory.service.MemoryService;
 import com.aihub.security.JwtAuthenticationFilter.LoginUser;
+import com.aihub.system.audit.entity.AuditLog;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,9 +42,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class MemoryController {
 
     private final MemoryService memoryService;
+    private final com.aihub.system.audit.AuditService audit;
 
-    public MemoryController(MemoryService memoryService) {
+    public MemoryController(MemoryService memoryService,
+                            com.aihub.system.audit.AuditService audit) {
         this.memoryService = memoryService;
+        this.audit = audit;
     }
 
     /**
@@ -79,24 +83,35 @@ public class MemoryController {
 
     @PostMapping
     public R<Memory> create(@RequestBody Memory body) {
-        return R.ok(memoryService.create(body, currentOperator()), "已记住");
+        Memory m = memoryService.create(body, currentOperator());
+        // 记忆会进 system prompt 影响 AI 的判断，写进去什么必须能追溯是谁写的
+        audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_MEMORY, String.valueOf(m.getId()),
+                "新增记忆[" + m.getScope() + "] " + m.getTitle());
+        return R.ok(m, "已记住");
     }
 
     @PutMapping("/{id}")
     public R<Memory> update(@PathVariable Long id, @RequestBody Memory body) {
-        return R.ok(memoryService.update(id, body, currentOperator()), "已保存");
+        Memory m = memoryService.update(id, body, currentOperator());
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_MEMORY, String.valueOf(id),
+                "修改记忆[" + m.getScope() + "] " + m.getTitle());
+        return R.ok(m, "已保存");
     }
 
     /** 归档 —— 界面上默认操作。记忆是经验，一般不真删。 */
     @PostMapping("/{id}/archive")
     public R<Void> archive(@PathVariable Long id) {
         memoryService.archive(id, currentOperator());
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_MEMORY, String.valueOf(id),
+                "归档记忆 #" + id);
         return R.ok(null, "已归档");
     }
 
     @PostMapping("/{id}/restore")
     public R<Void> restore(@PathVariable Long id) {
         memoryService.restore(id, currentOperator());
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_MEMORY, String.valueOf(id),
+                "恢复记忆 #" + id);
         return R.ok(null, "已恢复");
     }
 
@@ -108,6 +123,9 @@ public class MemoryController {
     @DeleteMapping("/{id}")
     public R<Void> delete(@PathVariable Long id) {
         memoryService.delete(id, currentOperator());
+        // 不可逆操作，审计里单独记 DELETE
+        audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_MEMORY, String.valueOf(id),
+                "彻底删除记忆 #" + id);
         return R.ok(null, "已彻底删除");
     }
 

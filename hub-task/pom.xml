@@ -12,5 +12,11 @@
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-common</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>com.aihub</groupId><artifactId>hub-agent</artifactId><version>${project.version}</version></dependency>
+    <!--
+      验收要用项目自己配的 build_command / test_command。
+      依赖方向 hub-task → hub-project 是单向的：hub-project 只依赖 hub-common，
+      不依赖 task，所以不会成环。
+    -->
+    <dependency><groupId>com.aihub</groupId><artifactId>hub-project</artifactId><version>${project.version}</version></dependency>
   </dependencies>
 </project>

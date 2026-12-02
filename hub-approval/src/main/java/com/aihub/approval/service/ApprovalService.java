@@ -46,8 +46,18 @@ public class ApprovalService {
     /** 默认审批时限：30 分钟。太短来不及看，太长会堵住执行队列。 */
     private static final int DEFAULT_EXPIRE_MINUTES = 30;
 
-    /** 单号自增序列。进程内计数，重启后从数据库最大值续上。 */
-    private final AtomicLong seq = new AtomicLong(0);
+    /**
+     * 单号自增序列。
+     *
+     * <p><b>初值必须从数据库最大号续上</b>：原来固定从 0 起，每次重启都会重新发
+     * {@code APR-10001}，而库里已经有一张 → 撞 {@code uk_approval_no} 唯一键，
+     * 建单直接 500。重启一次就复发一次，越用越容易撞。
+     *
+     * <p>用 {@link AtomicLong} 因为 {@code nextNo()} 会被多线程调用（微信入站、定时任务、HTTP）。
+     * 这里不追求跨进程唯一 —— 单实例部署，且表上有唯一键兜底；
+     * 真需要多实例时应该换成数据库序列或雪花号，不是加锁。
+     */
+    private final AtomicLong seq = new AtomicLong(-1);
 
     private final ApprovalMapper approvalMapper;
     private final ApprovalActionMapper actionMapper;
@@ -242,8 +252,25 @@ public class ApprovalService {
     }
 
     private String nextNo() {
-        long n = seq.incrementAndGet();
-        return String.format("APR-%05d", 10000 + n);
+        // 首次调用时（seq 还是 -1）从库里捞一次最大值续上，之后纯内存自增。
+        // 存的是**完整体单号数值**（如 10001），不是偏移量 ——
+        // 这样 format 里不用再做 +10000 的补偿，少一处算错的机会。
+        // 用 CAS 而不是 synchronized：只在初始化那一次有竞争，之后都是无锁自增。
+        if (seq.get() < 0) {
+            long max = 10000L;
+            try {
+                Long dbMax = approvalMapper.selectMaxNo();
+                if (dbMax != null && dbMax > max) {
+                    max = dbMax;
+                }
+            } catch (RuntimeException e) {
+                // 查不到就保守按当前时间推一个够大的号，宁可断号也不能撞号
+                log.warn("读取审批单号最大值失败，改用时间戳兜底：{}", e.toString());
+                max = 10000L + System.currentTimeMillis() % 1_000_000_000L;
+            }
+            seq.compareAndSet(-1L, max);
+        }
+        return String.format("APR-%05d", seq.incrementAndGet());
     }
 
     /** 状态的中文名。页面与微信消息都用它，避免各处写死一套翻译。 */

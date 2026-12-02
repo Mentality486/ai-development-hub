@@ -30,4 +30,27 @@ public interface ChannelUserMapper extends BaseMapper<ChannelUser> {
     @Select("SELECT * FROM hub_channel_user WHERE channel_id = #{channelId} AND allowed = 1 "
             + "ORDER BY id LIMIT 1")
     ChannelUser selectFirstAllowed(@Param("channelId") Long channelId);
+
+    /**
+     * 最近还在说话的允许用户。HTTP 模式拿不到发送者 ID 时用它代替
+     * {@link #selectFirstAllowed}。
+     *
+     * <p><b>为什么不能用"第一个"</b>：白名单是按 id 升序存的，第一个往往是最早
+     * 那次调试留下的记录。实测事故：旧机器人时代留下的
+     * {@code wangchong@im.wechat} 一直排在第一位，重新扫码换了机器人之后这个
+     * 用户标识在新机器人下已经不存在，于是每次回推都被微信拒
+     * （{@code ret=-3 invalid arguments}），而任务本身执行成功 ——
+     * 用户只看到"没收到结果"，日志里也只有一句 invalid arguments。
+     *
+     * <p>换成"最近活跃"之后，选中的是真正刚跟机器人说过话的那个人，
+     * 也就是唯一合理的默认身份。
+     *
+     * <p>并列时按会话 id 倒序：后建的会话属于当前的机器人，旧的属于上一台。
+     */
+    @Select("SELECT u.* FROM hub_channel_user u "
+            + "JOIN hub_channel_session s ON s.channel_id = u.channel_id "
+            + "  AND s.external_user_id = u.external_user_id "
+            + "WHERE u.channel_id = #{channelId} AND u.allowed = 1 "
+            + "ORDER BY s.last_message_at DESC, s.id DESC LIMIT 1")
+    ChannelUser selectMostRecentAllowed(@Param("channelId") Long channelId);
 }

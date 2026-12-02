@@ -67,7 +67,7 @@ class ChannelIdentityServiceTest {
         ChannelUserMapper um = mock(ChannelUserMapper.class);
         ChannelSessionMapper sm = mock(ChannelSessionMapper.class);
         when(cm.selectDefault()).thenReturn(channel(false));
-        when(um.selectFirstAllowed(1L)).thenReturn(member("me@im.wechat", true));
+        when(um.selectMostRecentAllowed(1L)).thenReturn(member("me@im.wechat", true));
         when(sm.selectByKey(anyString())).thenReturn(null);
 
         var svc = new ChannelIdentityService(cm, um, sm);
@@ -76,6 +76,46 @@ class ChannelIdentityServiceTest {
         assertTrue(r.inferred(), "没带标识就该标记为推断");
         assertEquals("me@im.wechat", r.externalUserId());
         assertEquals(ChannelSession.SOURCE_INFERRED, r.session().getIdentitySource());
+    }
+
+    @Test
+    @DisplayName("默认用户取「最近说过话的」，不是「最早那条白名单」")
+    void infersMostRecentUserNotOldest() {
+        // 真实事故：白名单第一条是旧机器人时代的 wangchong@im.wechat。
+        // 换机器人重新扫码后这个标识已不存在，回推被微信拒（ret=-3
+        // invalid arguments），任务却执行成功 —— 用户只看到"没收到结果"。
+        // 因此必须在有会话数据时选最近活跃的那个，而不是 id 最小的那个。
+        HubChannelMapper cm = mock(HubChannelMapper.class);
+        ChannelUserMapper um = mock(ChannelUserMapper.class);
+        ChannelSessionMapper sm = mock(ChannelSessionMapper.class);
+        when(cm.selectDefault()).thenReturn(channel(false));
+        when(um.selectMostRecentAllowed(1L)).thenReturn(member("new@im.wechat", true));
+        // 旧的那个仍然存在，但不应被选中
+        when(um.selectFirstAllowed(1L)).thenReturn(member("stale@im.wechat", true));
+        when(sm.selectByKey(anyString())).thenReturn(null);
+
+        var svc = new ChannelIdentityService(cm, um, sm);
+        var r = svc.resolve(null, null);
+
+        assertEquals("new@im.wechat", r.externalUserId(), "应选最近活跃的用户");
+        verify(um, never()).selectFirstAllowed(anyLong());
+    }
+
+    @Test
+    @DisplayName("还没人说过话时退回第一条白名单，保证首次配置后机器人能应答")
+    void fallsBackToFirstAllowedWhenNoSessionsYet() {
+        HubChannelMapper cm = mock(HubChannelMapper.class);
+        ChannelUserMapper um = mock(ChannelUserMapper.class);
+        ChannelSessionMapper sm = mock(ChannelSessionMapper.class);
+        when(cm.selectDefault()).thenReturn(channel(false));
+        when(um.selectMostRecentAllowed(1L)).thenReturn(null);
+        when(um.selectFirstAllowed(1L)).thenReturn(member("first@im.wechat", true));
+        when(sm.selectByKey(anyString())).thenReturn(null);
+
+        var svc = new ChannelIdentityService(cm, um, sm);
+        var r = svc.resolve(null, null);
+
+        assertEquals("first@im.wechat", r.externalUserId());
     }
 
     @Test

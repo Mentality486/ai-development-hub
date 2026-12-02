@@ -21,7 +21,8 @@ const routes: RouteRecordRaw[] = [
       { path: 'wechat', name: 'wechat', component: () => import('@/views/channel/WeChat.vue'), meta: { title: '微信连接' } },
       { path: 'approvals', name: 'approvals', component: () => import('@/views/approval/ApprovalList.vue'), meta: { title: '审批中心' } },
       { path: 'memories', name: 'memories', component: () => import('@/views/memory/MemoryList.vue'), meta: { title: '记忆管理' } },
-      { path: 'monitor', name: 'monitor', component: () => import('@/views/monitor/Monitor.vue'), meta: { title: '运行监控' } }
+      { path: 'monitor', name: 'monitor', component: () => import('@/views/monitor/Monitor.vue'), meta: { title: '运行监控' } },
+      { path: 'audit', name: 'audit', component: () => import('@/views/system/AuditLog.vue'), meta: { title: '操作日志' } }
     ]
   }
 ]

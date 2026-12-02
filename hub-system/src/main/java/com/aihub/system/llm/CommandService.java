@@ -79,22 +79,47 @@ public class CommandService {
     /** 意图判定结果。reason 用于在前端/日志里解释"为什么这么判"。 */
     public record IntentResult(Intent intent, String reason, String extracted) {}
 
-    private static final String[] QUERY_HINTS = {
-            "任务", "进度", "状态", "怎么样了", "到哪了", "agent", "Agent", "在线",
-            "有没有", "多少", "列表", "看看", "查一下", "查查"
+    /**
+     * 强动作词：出现即说明用户要改代码，几乎不可能是在问状态。
+     *
+     * <p>这些词与 {@link #STATUS_HINTS} 有本质区别：「修复」「新增」描述的是
+     * 一个要落地的改动，而「任务」「进度」描述的是一个要回答的事实。
+     */
+    private static final String[] WORK_HINTS = {
+            "修改", "改一下", "新增", "增加", "添加", "加个", "加一个", "实现", "开发", "修复",
+            "优化", "重构", "写一个", "写个", "删除", "替换", "升级",
+            "检查一下", "分析一下", "跑一下", "编译", "测试", "部署",
+            "找一下", "查找", "定位", "排查"
     };
 
-    private static final String[] TASK_HINTS = {
-            "帮我", "修改", "改一下", "新增", "增加", "添加", "实现", "开发", "修复",
-            "优化", "重构", "写一个", "写个", "删除", "替换", "升级",
-            "检查一下", "分析一下", "跑一下", "编译", "测试"
+    /**
+     * 状态词：出现说明用户在问"现在怎么样了"。
+     *
+     * <p>刻意<b>不含</b>「有没有」「看看」「查一下」这三个。
+     * 它们字面上像查询，实际更常出现在"帮我去代码里找"这类要干活的句子里。
+     * 曾经把它们放进查询词，结果「帮我在 pms-server 里找一下有没有叫
+     * PmsServerApplication 的启动类」被判成查询，小明回了一段任务概况，
+     * 用户要的答案一个字都没有 —— 这类请求被静默吞掉，比明确失败更难发现。
+     */
+    private static final String[] STATUS_HINTS = {
+            "任务", "进度", "状态", "怎么样了", "到哪了", "agent", "Agent", "在线",
+            "多少", "几个", "列表"
     };
 
     /**
      * 判定用户这句话想干什么。
      *
-     * <p>判定顺序刻意是"先查后做"：用户说"帮我看看任务怎么样了"里既有"帮我"也有"任务"，
-     * 这种句子要当成查询，不能当建任务 —— 否则会凭空造出一个"查看任务"的任务。
+     * <p>判定顺序的每一档都有事故背景，改动前请先看注释：
+     * <ol>
+     *   <li><b>强动作词优先于状态词</b>：用户说"帮我修改一下任务列表的排序"，
+     *       里面有「任务」也有「修改」，要当建任务 —— 他确实要改代码。
+     *       反过来把状态词放前面，这句话会变成"查任务"，然后什么也不做。</li>
+     *   <li><b>状态词优先于弱查询词</b>：用户说"帮我看看任务怎么样了"，
+     *       里面有「看看」（弱）和「任务」「怎么样了」（强状态），要当查询，
+     *       否则会凭空造出一个"查看任务"的任务，派给 Agent 去翻日志。</li>
+     *   <li>都没有 → 当聊天。宁可聊天也不乱派活：派错的代价是一个
+     *       worktree、一次编译、一条误导性的回报。</li>
+     * </ol>
      */
     public IntentResult detect(String text) {
         if (text == null || text.isBlank()) {
@@ -107,15 +132,14 @@ public class CommandService {
             return new IntentResult(Intent.QUERY, "斜杠命令", t);
         }
 
-        for (String h : QUERY_HINTS) {
-            if (t.contains(h)) {
-                // 查询里带"帮我查"这类，仍然是查询
-                return new IntentResult(Intent.QUERY, "命中查询词：" + h, t);
-            }
-        }
-        for (String h : TASK_HINTS) {
+        for (String h : WORK_HINTS) {
             if (t.contains(h)) {
                 return new IntentResult(Intent.CREATE_TASK, "命中动作词：" + h, t);
+            }
+        }
+        for (String h : STATUS_HINTS) {
+            if (t.contains(h)) {
+                return new IntentResult(Intent.QUERY, "命中状态词：" + h, t);
             }
         }
         // 看不出要干活，就当聊天
