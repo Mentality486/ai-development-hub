@@ -20,7 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PermissionPolicyTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final String ROOT = "/home/wangchong/ai-hub/worktrees/task-1";
+    /**
+     * 合成的工作区路径。{@link PermissionPolicy#decide} 只做字符串/路径比较、不碰文件系统，
+     * 所以这里不需要真实目录；但仍然从 HubPaths 派生，避免出现"只在某个用户目录下成立"的字面量。
+     */
+    private static final String ROOT = com.aihub.common.HubPaths.worktrees().resolve("task-1").toString();
 
     private final PermissionPolicy policy = new PermissionPolicy();
 
@@ -31,6 +35,7 @@ class PermissionPolicyTest {
     @Test
     @DisplayName("工作区内编辑放行 —— Codex 改文件前必问，一律回 cancelled 会让它零改动")
     void allowsEditInsideWorkspace() throws Exception {
+        String inside = ROOT + "/Calc.java";
         JsonNode params = req("""
                 {
                   "sessionId": "s1",
@@ -38,15 +43,15 @@ class PermissionPolicyTest {
                     "kind": "edit",
                     "status": "pending",
                     "title": "Edit Calc.java",
-                    "locations": [{"path": "/home/wangchong/ai-hub/worktrees/task-1/Calc.java"}],
-                    "content": [{"type": "diff", "path": "/home/wangchong/ai-hub/worktrees/task-1/Calc.java"}]
+                    "locations": [{"path": "%s"}],
+                    "content": [{"type": "diff", "path": "%s"}]
                   },
                   "options": [
                     {"optionId": "approved", "kind": "allow_once"},
                     {"optionId": "abort", "kind": "reject_once"}
                   ]
                 }
-                """);
+                """.formatted(inside, inside));
         PermissionPolicy.Decision d = policy.decide(params, ROOT);
         assertTrue(d.allowed(), d.reason());
         assertEquals("approved", policy.pickOptionId(params.path("options"), true));
@@ -55,11 +60,12 @@ class PermissionPolicyTest {
     @Test
     @DisplayName("工作区外写入必须拒绝 —— 实测 Agent 能把文件写到边界之外")
     void deniesWriteOutsideWorkspace() throws Exception {
+        // 用一个明确在工作区之外、且任何用户环境下都存在的路径
         JsonNode params = req("""
                 {
                   "toolCall": {
                     "kind": "edit",
-                    "locations": [{"path": "/home/wangchong/projects/mgiot-pms/pom.xml"}]
+                    "locations": [{"path": "/etc/passwd"}]
                   }
                 }
                 """);
@@ -74,7 +80,7 @@ class PermissionPolicyTest {
     void deniesDangerousCommands() throws Exception {
         for (String cmd : new String[]{
                 "git push origin main",
-                "rm -rf /home/wangchong/projects",
+                "rm -rf /",
                 "mysql -h 10.7.0.185 -u root -p pms_db",
                 "redis-cli flushall",
                 "mvn deploy -DskipTests"}) {
@@ -140,7 +146,7 @@ class PermissionPolicyTest {
     @Test
     @DisplayName("路径规范化：.. 穿越必须被判为越界")
     void resolvesTraversal() {
-        assertFalse(policy.within(ROOT, ROOT + "/../../../projects/mgiot-pms/pom.xml"));
+        assertFalse(policy.within(ROOT, ROOT + "/../../../etc/passwd"));
         assertTrue(policy.within(ROOT, ROOT + "/src/main/App.java"));
     }
 }

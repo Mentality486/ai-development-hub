@@ -1,13 +1,16 @@
 package com.aihub.agent.runtime;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.List;
-import java.util.Map;
+import com.aihub.common.HubPaths;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,8 +28,44 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       想从直连 DeepSeek 换到 magpie 网关必须改代码重新打包。
  *       修复的关键是这三项都由配置驱动。</li>
  * </ol>
+ *
+ * <p><b>为什么要把 aihub.home 指到临时目录</b>：这些用例会真的往
+ * {@code <home>/runtime/agent-profiles/<agent>} 写配置文件。早期根目录被写死成
+ * {@code /home/wangchong/ai-hub}，本机跑没问题，推到 CI（用户是 /home/runner）
+ * 全线失败 —— 写配置抛 IOException、降级成原生模式，所有 {@code relayed()==true}
+ * 的断言一起挂。把根目录指到临时目录之后，测试才真正与机器环境无关。
  */
 class AgentModelRelayTest {
+
+    private static Path tmpRoot;
+    private static String originalHome;
+
+    @BeforeAll
+    static void redirectHome() throws IOException {
+        tmpRoot = Files.createTempDirectory("aihub-relay-test");
+        originalHome = System.getProperty(HubPaths.PROPERTY);
+        System.setProperty(HubPaths.PROPERTY, tmpRoot.toString());
+    }
+
+    @AfterAll
+    static void restoreHome() throws IOException {
+        if (originalHome == null) {
+            System.clearProperty(HubPaths.PROPERTY);
+        } else {
+            System.setProperty(HubPaths.PROPERTY, originalHome);
+        }
+        if (tmpRoot != null && Files.exists(tmpRoot)) {
+            try (Stream<Path> walk = Files.walk(tmpRoot)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (IOException ignored) {
+                        // 清理失败不影响断言结论
+                    }
+                });
+            }
+        }
+    }
 
     private static ModelRelayProperties props(boolean enabled, String key, String model) {
         ModelRelayProperties p = new ModelRelayProperties();
@@ -48,7 +87,7 @@ class AgentModelRelayTest {
         p.setProviderKey("magpie");
         p.setApiKeyEnv("RELAY_API_KEY");
         p.setModel("workbuddy/deepseek-v4.1-flash");
-        p.setModels(List.of("workbuddy/deepseek-v4.1-flash", "workbuddy/hy4flash-free"));
+        p.setModels(java.util.List.of("workbuddy/deepseek-v4.1-flash", "workbuddy/hy4flash-free"));
         return p;
     }
 
@@ -111,7 +150,7 @@ class AgentModelRelayTest {
         assertTrue(applied.relayed());
         try {
             String toml = Files.readString(Path.of(applied.env().get("CODEX_HOME")).resolve("config.toml"),
-                    StandardCharsets.UTF_8);
+                    java.nio.charset.StandardCharsets.UTF_8);
             assertTrue(toml.contains("[model_providers.deepseek]"), "provider 键应兜底为 deepseek，实际：" + toml);
             assertTrue(toml.contains("env_key = \"DEEPSEEK_API_KEY\""), "密钥变量名应兜底，实际：" + toml);
         } catch (IOException e) {
@@ -130,7 +169,7 @@ class AgentModelRelayTest {
         assertFalse(applied.env().containsKey("DEEPSEEK_API_KEY"), "换了密钥变量名就不该再注入旧名字");
         try {
             String toml = Files.readString(Path.of(applied.env().get("CODEX_HOME")).resolve("config.toml"),
-                    StandardCharsets.UTF_8);
+                    java.nio.charset.StandardCharsets.UTF_8);
             assertTrue(toml.contains("model = \"workbuddy/deepseek-v4.1-flash\""), toml);
             assertTrue(toml.contains("model_provider = \"magpie\""), toml);
             assertTrue(toml.contains("[model_providers.magpie]"), toml);
@@ -151,7 +190,8 @@ class AgentModelRelayTest {
         AgentModelRelay.Applied applied = relay.prepare("opencode", "group/never-stuck");
         assertTrue(applied.relayed());
         try {
-            String json = Files.readString(Path.of(applied.env().get("OPENCODE_CONFIG")), StandardCharsets.UTF_8);
+            String json = Files.readString(Path.of(applied.env().get("OPENCODE_CONFIG")),
+                    java.nio.charset.StandardCharsets.UTF_8);
             // 根 model 是 provider/模型，而模型自己已经带斜杠，所以这里会出现两条斜杠
             assertTrue(json.contains("\"model\": \"magpie/group/never-stuck\""), json);
             assertTrue(json.contains("\"group/never-stuck\""), "当前模型必须被声明进 models：" + json);
@@ -169,7 +209,7 @@ class AgentModelRelayTest {
         AgentModelRelay relay = new AgentModelRelay(magpieProps());
         AgentModelRelay.Applied applied = relay.prepare("claude-code", null);
         assertTrue(applied.relayed());
-        Map<String, String> env = applied.env();
+        java.util.Map<String, String> env = applied.env();
         assertEquals("http://127.0.0.1:3425", env.get("ANTHROPIC_BASE_URL"));
         assertEquals("workbuddy/deepseek-v4.1-flash", env.get("ANTHROPIC_MODEL"));
         // 指向不存在的小模型名字会让 Claude 启动即失败，所以两处必须一致
@@ -185,12 +225,22 @@ class AgentModelRelayTest {
         try {
             String settings = Files.readString(
                     Path.of(applied.env().get("CLAUDE_CONFIG_DIR")).resolve("settings.json"),
-                    StandardCharsets.UTF_8);
+                    java.nio.charset.StandardCharsets.UTF_8);
             // auto 模式的安全检查跑在 Anthropic 服务端，走中转时不可用，
             // 结果是一律拒绝 —— 连 javac 都跑不了。
             assertTrue(settings.contains("\"defaultMode\": \"default\""), settings);
         } catch (IOException e) {
             throw new AssertionError("读取 claude settings 失败", e);
         }
+    }
+
+    @Test
+    @DisplayName("配置文件落在 aihub.home 指定的根目录下，不再写死某台机器的绝对路径")
+    void profileLivesUnderResolvedHome() {
+        AgentModelRelay relay = new AgentModelRelay(magpieProps());
+        AgentModelRelay.Applied applied = relay.prepare("claude-code", null);
+        Path dir = Path.of(applied.env().get("CLAUDE_CONFIG_DIR"));
+        assertTrue(dir.startsWith(tmpRoot),
+                "配置目录应位于 aihub.home 下，实际：" + dir + "，根目录：" + tmpRoot);
     }
 }

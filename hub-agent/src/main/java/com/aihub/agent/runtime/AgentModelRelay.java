@@ -1,5 +1,6 @@
 package com.aihub.agent.runtime;
 
+import com.aihub.common.HubPaths;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -50,8 +51,15 @@ public class AgentModelRelay {
 
     private static final Logger log = LoggerFactory.getLogger(AgentModelRelay.class);
 
-    /** 每个 Agent 一份独立配置目录，互不干扰，也不碰用户的 ~/.claude、~/.codex。 */
-    private static final Path PROFILE_ROOT = Path.of("/home/wangchong/ai-hub/runtime/agent-profiles");
+    /**
+     * 每个 Agent 一份独立配置目录，互不干扰，也不碰用户的 ~/.claude、~/.codex。
+     *
+     * <p>从 {@link HubPaths} 解析而不是写死绝对路径：写死会让代码只能在某一台机器上跑，
+     * 一进 CI（用户是 /home/runner）所有中转测试都会因为写不进目录而失败。
+     */
+    private static Path profileRoot() {
+        return HubPaths.agentProfiles();
+    }
 
     /** 一次中转的落地结果。relayed=false 时 env 为空，Agent 按其原生方式运行。 */
     public record Applied(boolean relayed, String model, Map<String, String> env) {
@@ -138,7 +146,7 @@ public class AgentModelRelay {
         }
         String model = resolveModel(modelOverride);
         try {
-            Path dir = PROFILE_ROOT.resolve(agentKey);
+            Path dir = profileRoot().resolve(agentKey);
             Files.createDirectories(dir);
             Map<String, String> env = switch (agentKey) {
                 case "claude-code" -> claudeEnv(dir, model);

@@ -1,5 +1,6 @@
 package com.aihub.web.task;
 
+import com.aihub.common.HubPaths;
 import com.aihub.common.R;
 import com.aihub.security.JwtAuthenticationFilter.LoginUser;
 import com.aihub.task.entity.HubTask;
@@ -211,7 +212,7 @@ public class TaskController {
         }
         // 没有项目时会落到一个通用工作区，而不是当前进程目录——
         // 让 Agent 在 Hub 自己的源码目录里跑是危险的
-        return "/home/wangchong/ai-hub/worktrees/tasks";
+        return HubPaths.tasksWorktreePath();
     }
 
     private Long currentUserId() {

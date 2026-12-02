@@ -6,6 +6,7 @@ import com.aihub.agent.mapper.*;
 import com.aihub.agent.runtime.AgentProcessPool.Pooled;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
+import com.aihub.common.HubPaths;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -45,8 +46,15 @@ public class AgentExecutionService {
     private static final Logger log = LoggerFactory.getLogger(AgentExecutionService.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** 允许 Agent 工作的根目录。任何 cwd 都必须落在这个前缀下，防止误把 Hub 自己或系统目录交出去。 */
-    private static final String ALLOWED_ROOT = "/home/wangchong/ai-hub";
+    /**
+     * 允许 Agent 工作的根目录。任何 cwd 都必须落在这个前缀下，防止误把 Hub 自己或系统目录交出去。
+     *
+     * <p>从 {@link HubPaths} 解析而不是写死：写死的绝对路径会让校验逻辑只在某台机器上成立，
+     * 一换用户（CI 的 runner 是 /home/runner）就连合法的临时目录都会被判越界。
+     */
+    private static String allowedRoot() {
+        return HubPaths.homePath();
+    }
 
     private final AgentProcessPool pool;
     private final AgentRegistryMapper registryMapper;
@@ -565,7 +573,8 @@ public class AgentExecutionService {
         run.setTotalTokens(usage.path("totalTokens").isNumber() ? usage.path("totalTokens").asInt() : null);
     }
 
-    public static String normalizeCwd(String cwd) {        if (cwd == null || cwd.isBlank()) {
+    public static String normalizeCwd(String cwd) {
+        if (cwd == null || cwd.isBlank()) {
             throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID, "工作目录不能为空");
         }
         String p = cwd.trim();
@@ -577,9 +586,10 @@ public class AgentExecutionService {
             throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID, "工作目录必须是绝对路径: " + p);
         }
         Path path = Path.of(p).normalize();
-        if (!path.startsWith(ALLOWED_ROOT)) {
+        String root = allowedRoot();
+        if (!path.startsWith(root)) {
             throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID,
-                    "工作目录必须位于 " + ALLOWED_ROOT + " 下: " + path);
+                    "工作目录必须位于 " + root + " 下: " + path);
         }
         if (!Files.isDirectory(path)) {
             throw new BusinessException(ErrorCode.PROJECT_PATH_INVALID, "工作目录不存在: " + path);

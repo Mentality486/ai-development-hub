@@ -2,6 +2,7 @@ package com.aihub.system.identity;
 
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
+import com.aihub.common.HubPaths;
 import com.aihub.system.entity.HubIdentity;
 import com.aihub.system.entity.LlmProvider;
 import com.aihub.system.mapper.HubIdentityMapper;
@@ -350,8 +351,19 @@ public class IdentityService {
         }
     }
 
-    /** 身份文件根目录。 */
-    public static final String IDENTITY_ROOT = "/home/wangchong/ai-hub/identity";
+    /**
+     * 身份文件根目录。
+     *
+     * <p>从 {@link HubPaths} 取而不是写死绝对路径：写死会让"只允许改这个目录"的边界
+     * 只在某一台机器上成立 —— 换用户（CI 的 runner 是 /home/runner）后
+     * 连合法路径都会被判越界，而越界路径反而可能被放过。
+     */
+    public static String identityRoot() {
+        return HubPaths.identity().toString();
+    }
+
+    /** 兼容旧引用：需要展示"允许写哪个目录"时用。 */
+    public static final String IDENTITY_ROOT = HubPaths.identity().toString();
 
     /**
      * 判断某个路径是否允许通过后台写入。
@@ -373,7 +385,9 @@ public class IdentityService {
                 return false;
             }
             Path target = p.toAbsolutePath().normalize();
-            Path root = Path.of(IDENTITY_ROOT).toAbsolutePath().normalize();
+            // 用 identityRoot() 而不是常量：常量在类加载时就定死了，
+            // 而根目录要能被测试/部署在运行时改（aihub.home 系统属性或 AI_HUB_HOME）。
+            Path root = Path.of(identityRoot()).toAbsolutePath().normalize();
             return target.startsWith(root);
         } catch (RuntimeException e) {
             // 非法字符等畸形路径：拒绝，不抛
@@ -393,7 +407,7 @@ public class IdentityService {
         }
         if (!writablePath(pathText)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
-                    "只允许修改 " + IDENTITY_ROOT + " 下的文件，拒绝写入：" + pathText);
+                    "只允许修改 " + identityRoot() + " 下的文件，拒绝写入：" + pathText);
         }
         Path p = Path.of(pathText).toAbsolutePath().normalize();
         try {
