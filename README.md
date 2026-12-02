@@ -50,11 +50,17 @@ bash deploy/start.sh
 
 | 服务 | 地址 |
 | --- | --- |
-| **管理后台** | http://127.0.0.1:15173 |
+| **管理后台（本地）** | http://127.0.0.1:15173 |
+| **管理后台（公网）** | https://ai-development-hub.wangchong-aihub.workers.dev |
 | **后端 API** | http://127.0.0.1:18080 |
 | 健康检查 | http://127.0.0.1:18080/api/health |
 
 **默认账号：`admin` / `admin123`** —— 首次登录后请立即修改。登录页不再显示任何默认凭据。
+
+> 公网地址是 Cloudflare Worker 托管前端 + 反代 `/api` 到 WSL 里的 cloudflared 隧道。
+> 前端在 Cloudflare 边缘，**后端与 Agent 始终跑在你的 WSL 里**，所以本机关机则接口不可用。
+> 推送到 `main` 会自动跑测试并部署前端；后端由 WSL 上的 `aihub-autopull.service` 每分钟拉取更新。
+> 详见 [Cloudflare 部署说明](docs/Cloudflare部署说明.md)。
 
 ### 常用运维命令
 
