@@ -55,19 +55,27 @@ public class ChannelController {
     private final WeChatInboundService inboundService;
     /** 手动发消息用。 */
     private final ChannelSendService sendService;
+    /** 自研通道的凭据表：判断"有没有登录"用。 */
+    private final com.aihub.channel.mapper.ChannelCredentialMapper credentialMapper;
+    /** 自研通道的轮询器：判断"是否在收消息"用。 */
+    private final com.aihub.channel.wechat.WeChatPoller poller;
 
     public ChannelController(HubChannelMapper channelMapper,
                              ChannelUserMapper channelUserMapper,
                              ChannelSessionMapper sessionMapper,
                              HubMessageMapper messageMapper,
                              WeChatInboundService inboundService,
-                             ChannelSendService sendService) {
+                             ChannelSendService sendService,
+                             com.aihub.channel.mapper.ChannelCredentialMapper credentialMapper,
+                             com.aihub.channel.wechat.WeChatPoller poller) {
         this.channelMapper = channelMapper;
         this.channelUserMapper = channelUserMapper;
         this.sessionMapper = sessionMapper;
         this.messageMapper = messageMapper;
         this.inboundService = inboundService;
         this.sendService = sendService;
+        this.credentialMapper = credentialMapper;
+        this.poller = poller;
     }
 
     /** 渠道总览：连接状态 + 白名单 + 会话，一个接口给全页面用。 */
@@ -81,21 +89,51 @@ public class ChannelController {
         return R.ok(ov);
     }
 
-    /** 只做连通性检查（页面上的"检查连接"按钮）。 */
+    /**
+     * 连通性检查。
+     *
+     * <p><b>按通道类型分派</b>：自研模式下探 WeClaw 的 18011 毫无意义 ——
+     * 那个端口根本不参与收发，探出"连不上"还会把错误写进 channel.last_error，
+     * 页面上就变成一条吓人的红字，而系统其实好好的。
+     * 这个坑实测踩过：切到自研后页面上仍挂着
+     * "连不上 http://127.0.0.1:18011: ConnectException（WeClaw 未启动）"。
+     */
     @PostMapping("/check")
     public R<Map<String, Object>> check(@RequestParam(required = false) String channelKey) {
-        ChannelSendService.HealthResult h = inboundService.checkGateway(channelKey);
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("reachable", h.reachable());
-        m.put("detail", h.detail());
-        // 检查结果顺手落到渠道上，这样总览页不用每次重新探
         HubChannel c = channelKey == null || channelKey.isBlank()
                 ? channelMapper.selectDefault() : channelMapper.selectByKey(channelKey);
-        if (c != null) {
-            channelMapper.updateStatus(c.getId(),
-                    h.reachable() ? HubChannel.STATUS_CONNECTED : HubChannel.STATUS_DISCONNECTED,
-                    h.reachable() ? null : h.detail());
+        if (c == null) {
+            throw new BusinessException(ErrorCode.CHANNEL_NOT_READY, "渠道未配置");
         }
+
+        Map<String, Object> m = new LinkedHashMap<>();
+        if (c.nativeTransport()) {
+            // 自研通道：看"有没有凭据 + 轮询是否在跑"，而不是探外部网关
+            var creds = credentialMapper.selectEnabled();
+            boolean loggedIn = !creds.isEmpty();
+            boolean polling = poller.isRunning();
+            m.put("reachable", loggedIn && polling);
+            if (!loggedIn) {
+                m.put("detail", "尚未扫码登录。点「扫码登录」用微信扫一下即可");
+            } else if (!polling) {
+                m.put("detail", "已登录但轮询已停止，点「启动轮询」恢复收消息");
+            } else {
+                m.put("detail", "运行正常：已登录 " + creds.get(0).getBotId() + "，轮询进行中");
+            }
+            // 自研模式不写 last_error —— 那条字段是给网关模式用的，
+            // 混用会让两条链路的错误互相覆盖，排障时看不出到底哪条出了问题
+            channelMapper.updateStatus(c.getId(),
+                    loggedIn && polling ? HubChannel.STATUS_CONNECTED : HubChannel.STATUS_DISCONNECTED,
+                    null);
+            return R.ok(m);
+        }
+
+        ChannelSendService.HealthResult h = inboundService.checkGateway(channelKey);
+        m.put("reachable", h.reachable());
+        m.put("detail", h.detail());
+        channelMapper.updateStatus(c.getId(),
+                h.reachable() ? HubChannel.STATUS_CONNECTED : HubChannel.STATUS_DISCONNECTED,
+                h.reachable() ? null : h.detail());
         return R.ok(m);
     }
 

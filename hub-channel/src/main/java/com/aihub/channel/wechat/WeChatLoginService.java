@@ -110,8 +110,12 @@ public class WeChatLoginService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("loginId", loginId);
         m.put("qrcode", qr.qrcode());
-        // qrcode_img_content 可能是图片内容，也可能是 URL —— 原样给前端自己判断
-        m.put("qrcodeImage", qr.qrcodeImgContent());
+        // 微信返回的 qrcode_img_content 是**要编码进二维码的内容**（一个 liteapp URL），
+        // 不是图片。直接当 <img src> 会裂图 —— 实测该 URL 返回 Content-Type: text/html。
+        // 所以这里在服务端画成 PNG 的 data URI 给前端直接用。
+        m.put("qrcodeImage", QrCodeGenerator.toDataUri(qr.qrcodeImgContent()));
+        // 原文也带着：万一画图失败（内容过长等），前端还能降级显示，不至于完全没法用
+        m.put("qrcodeContent", qr.qrcodeImgContent());
         m.put("status", session.status);
         return m;
     }

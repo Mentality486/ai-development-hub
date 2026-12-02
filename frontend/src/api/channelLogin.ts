@@ -14,7 +14,10 @@ export interface LoginStatus {
 export interface LoginStart {
   loginId: string
   qrcode: string
+  /** 服务端画好的 PNG data URI */
   qrcodeImage: string | null
+  /** 二维码原文（liteapp URL），画图失败时降级用 */
+  qrcodeContent?: string | null
   status: string
 }
 

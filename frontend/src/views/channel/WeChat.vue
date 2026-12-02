@@ -48,8 +48,10 @@
             <div v-else class="qr-wrap">
               <img v-if="qrImageSrc" :src="qrImageSrc" alt="微信登录二维码" class="qr" />
               <div v-else class="qr-fallback">
-                <p class="muted">二维码内容：</p>
-                <code class="qr-code">{{ qrcode }}</code>
+                <p class="muted">
+                  二维码图片生成失败，请用手机浏览器打开下面的链接完成扫码：
+                </p>
+                <code class="qr-code">{{ qrContent || qrcode }}</code>
               </div>
               <div class="qr-state">
                 <el-tag :type="qrTagType" size="small">{{ qrLabel }}</el-tag>
@@ -314,6 +316,8 @@ const poller = ref<PollerStatus>({ running: false, credentialCount: 0 })
 const loginStarting = ref(false)
 const qrcode = ref('')
 const qrImage = ref<string | null>(null)
+/** 二维码的原文（liteapp URL）。画图失败时降级显示它。 */
+const qrContent = ref('')
 const qrStatus = ref('wait')
 const qrError = ref<string | null>(null)
 let loginId = ''
@@ -338,15 +342,11 @@ const qrTagType = computed(() => {
 /**
  * 二维码图片源。
  *
- * 微信返回的 qrcode_img_content 可能是 data URI、也可能是纯 base64、也可能是 URL。
- * 三种都试一下，避免因为格式判断错而显示不出图。
+ * 后端已经在服务端把「要编码的内容」画成了 PNG 的 data URI
+ * （微信返回的是 liteapp 网页链接，不是图片，直接当 <img src> 会裂图）。
+ * 所以这里直接用，不再猜格式。
  */
-const qrImageSrc = computed(() => {
-  const v = qrImage.value
-  if (!v) return ''
-  if (v.startsWith('data:') || v.startsWith('http://') || v.startsWith('https://')) return v
-  return `data:image/png;base64,${v}`
-})
+const qrImageSrc = computed(() => qrImage.value || '')
 
 async function loadLogin() {
   try {
@@ -372,6 +372,7 @@ async function onStartLogin() {
     loginId = r.loginId
     qrcode.value = r.qrcode
     qrImage.value = r.qrcodeImage
+    qrContent.value = r.qrcodeContent || ''
     qrStatus.value = r.status || 'wait'
     // 每 2 秒查一次。服务端做的是单次查询，不用长轮询堆连接。
     stopPoll()
@@ -387,6 +388,7 @@ async function onStartLogin() {
           await load()
           qrcode.value = ''
           qrImage.value = null
+          qrContent.value = ''
         } else if (p.status === 'expired') {
           stopPoll()
         }
