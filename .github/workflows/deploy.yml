@@ -85,8 +85,22 @@ jobs:
           mkdir -p deploy/cloudflare/dist
           cp -r frontend/dist/. deploy/cloudflare/dist/
 
+      # 没配 secret 时让后续部署步骤跳过，而不是把整条流水线标红。
+      # 编译与测试已经是质量门槛；部署失败属于"环境还没配好"，不是代码问题。
+      - name: 检查部署凭据
+        id: creds
+        run: |
+          if [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then
+            echo "::warning::未配置 CLOUDFLARE_API_TOKEN，跳过 Cloudflare 部署"
+            echo "::warning::配置方法见 docs/Cloudflare部署说明.md 的「CI/CD 前置配置」"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 部署到 Cloudflare Workers
         id: deploy
+        if: steps.creds.outputs.ready == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -98,5 +112,5 @@ jobs:
           command: deploy --var HUB_ORIGIN:${{ secrets.HUB_ORIGIN }}
 
       - name: 部署结果
+        if: steps.creds.outputs.ready == 'true'
         run: echo "已部署 → ${{ steps.deploy.outputs.deployment-url }}"
-        continue-on-error: true

@@ -108,6 +108,63 @@ bash deploy/cloudflare/deploy.sh
 `wrangler login` 后 `deploy.sh` 会正常部署到你自己的账号；未登录时脚本会降级用
 `--temporary`（临时预览账号，**本次实测被 WAF 挑战拦截，见第四节**）。
 
+## 三之二、CI/CD：推代码就自动更新
+
+推送到 `main` 后，GitHub Actions 自动做三件事，`WSL` 侧再由 `autopull` 跟上后端：
+
+```
+git push origin main
+   │
+   ├─► GitHub Actions（.github/workflows/deploy.yml）
+   │     ① 后端：mvn compile → mvn test → package（失败即停，不部署）
+   │     ② 前端：npm ci → npm run build → vue-tsc 类型检查
+   │     ③ 部署：把 dist 推到 Cloudflare Workers
+   │
+   └─► WSL 上的 aihub-autopull.service（每 60 秒轮询 origin/main）
+         发现 hub-*/pom/database 有变化 → mvn package → 重启后端 → 健康检查
+```
+
+**为什么后端不让 Actions 部署**：Actions 跑在云上的容器里，碰不到你 WSL 里的
+Agent 子进程、Maven 私服和项目代码。所以后端只能由本机自己拉取更新。
+
+### CI/CD 前置配置（三个 secret，一次配好）
+
+在 GitHub 仓库 → Settings → Secrets and variables → Actions 里加：
+
+| Secret | 从哪里拿 | 必须 |
+|---|---|---|
+| `CLOUDFLARE_API_TOKEN` | Cloudflare 控制台 → My Profile → API Tokens → Create Token，选 "Edit Cloudflare Workers" 模板 | 是 |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 控制台 → Workers & Pages 右侧的 Account ID | 是 |
+| `HUB_ORIGIN` | `cat ~/ai-hub/runtime/cloudflare-tunnel.url`（隧道地址） | 是 |
+
+**没配 secret 时不会让流水线变红**：workflow 里有一步 `检查部署凭据`，
+secret 为空就输出 warning 并跳过部署步骤。编译与测试仍然照跑——
+代码质量的门槛和"环境还没配好"是两件事，不该混成一个红叉。
+
+> ⚠️ `HUB_ORIGIN` 用的是免费 quick tunnel，**重启 WSL 或重启 cloudflared 后地址会变**。
+> 变了要重新执行 `cat ~/ai-hub/runtime/cloudflare-tunnel.url` 并更新这个 secret，
+> 否则线上页面能打开但所有接口 502。要长期稳定见第六节第 3 条。
+
+### WSL 侧自动更新
+
+```bash
+bash deploy/autopull.sh --install    # 装成 systemd 用户服务，开机自启（已装好）
+bash deploy/autopull.sh --once       # 手动跑一轮，排查用
+bash deploy/autopull.sh --uninstall  # 卸载
+systemctl --user status aihub-autopull.service
+tail -f ~/ai-hub/runtime/autopull.log
+```
+
+保护措施（都是实测踩出来的）：
+
+- **有未提交改动就跳过本轮**，绝不覆盖你正在调试的代码。
+- **只认快进合并**（`--ff-only`），本地有分叉就跳过等人工处理。
+- **构建失败不重启**：`mvn package` 失败时保留旧进程继续服务，日志写 `/tmp/autopull-mvn.log`。
+- **先停再启**：jar 被运行中的 JVM 占用时覆盖，会导致 classpath 混合而崩溃
+  （曾报 `NoClassDefFoundError: org/apache/catalina/Lifecycle$SingleUse`）。
+- **重启后验健康**：`/api/health` 里 `"status":"UP"` 才算成功。
+- **只改前端/文档不重建后端**，省掉无谓的编译等待。
+
 ### 安装 cloudflared
 
 ```bash
