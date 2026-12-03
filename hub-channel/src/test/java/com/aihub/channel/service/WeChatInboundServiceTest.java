@@ -355,10 +355,13 @@ class WeChatInboundServiceTest {
         service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-13",
                 "那它的登录模块在哪", TOKEN, baseUrl(), BOT_ID);
 
-        // 三个都要验：会话键照旧、用户键带渠道前缀（记忆分层要用）、项目 id 透传。
+        // 三个都要验：会话键照旧、用户键<b>裸值不带前缀</b>、项目 id 透传。
+        // 用户键这个断言改过一次：原本写的是 eq("wx:" + SENDER)，但生产代码
+        // 刻意去掉了前缀（记忆页让人填裸值，代码加前缀就永远查不到，且不报错）。
+        // 测试跟着旧行为走，就等于在锁死一个已知缺陷。
         // 第一个参数（系统账号 id）这里恰好是 null —— 这条用例的白名单成员没绑账号，
         // 正好说明"没绑账号就退回兜底身份"这条路径没有被绑账号的改动破坏。
-        verify(commandService).chatOnceFor(any(), any(), eq("wx:" + SENDER), eq(7L), any(), any());
+        verify(commandService).chatOnceFor(any(), any(), eq(SENDER), eq(7L), any(), any());
     }
 
     @Test

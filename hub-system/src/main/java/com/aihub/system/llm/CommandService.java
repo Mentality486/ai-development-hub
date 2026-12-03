@@ -29,26 +29,42 @@ import java.util.Map;
  *        └─ 要干活   → 交给 TaskService，立刻返回"已派单"，不阻塞对话
  * </pre>
  *
- * <p>会话上下文用内存 LRU 保存最近若干轮。刻意不落库：第一阶段先把"能对话、
- * 能派活"跑通，真正的会话持久化在 hub_conversation/hub_message 表，
- * 属于第六阶段微信接入时一起做，现在提前做会返工。
+ * <p>会话上下文<b>落库</b>（{@code hub_conversation} / {@code hub_conversation_message}）。
+ * 早先只放内存 LRU，注释写着"真正的会话持久化属于第六阶段一起做"，实际跑了几天
+ * 暴露出三个后果：后端一重启就全忘；前端「重新开始」只清界面、后端历史还在；
+ * 网页端和微信端互相看不到对方说过什么。这三个问题都不是"改内存结构"能解决的 ——
+ * 内存里本来就没有地方可以存。
+ *
+ * <p>内存里仍留一份最近的读缓存（{@link #sessions}），但<b>它不再是真源</b>：
+ * 只是省掉"同一个会话连续追问"时那次多余的查询，丢了大不了回库里读。
  */
 @Service
 public class CommandService {
 
     private static final Logger log = LoggerFactory.getLogger(CommandService.class);
 
-    /** 每个会话保留的消息条数。太长会让 token 成本线性上涨，而且早期上下文信噪比很低。 */
+    /** 每轮送进模型的历史条数。太长会让 token 成本线性上涨，而且早期上下文信噪比很低。 */
     private static final int HISTORY_LIMIT = 20;
 
-    /** 最多保留多少个会话。防止内存无上限增长。 */
+    /** 最多缓存多少个会话的最近历史。只为省一次查询，不是真源。 */
     private static final int SESSION_LIMIT = 200;
 
     private final LlmClient llmClient;
     private final IdentityService identityService;
     private final LlmUsageRecorder usageRecorder;
+    private final com.aihub.system.conversation.ConversationService conversation;
+    /**
+     * 记忆写入口子。用 ObjectProvider 而不是直接注入：
+     * 单测只跑 hub-system 时没有 hub-memory，直接注入会让测试起不来。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter> memoryWriter;
 
-    /** sessionKey → 消息列表。用 LinkedHashMap 的 accessOrder 实现 LRU。 */
+    /**
+     * sessionKey → 最近的历史（读缓存）。
+     *
+     * <p>写的时候同步更新，读的时候先看这里。<b>任何时候都可以把它清空</b> ——
+     * 清了只是下一次多一条 SQL，不会丢数据。这是它敢做成 LRU 的前提。
+     */
     private final Map<String, List<LlmClient.Msg>> sessions =
             new LinkedHashMap<>(16, 0.75f, true) {
                 @Override
@@ -58,10 +74,14 @@ public class CommandService {
             };
 
     public CommandService(LlmClient llmClient, IdentityService identityService,
-                          LlmUsageRecorder usageRecorder) {
+                          LlmUsageRecorder usageRecorder,
+                          com.aihub.system.conversation.ConversationService conversation,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter> memoryWriter) {
         this.llmClient = llmClient;
         this.identityService = identityService;
         this.usageRecorder = usageRecorder;
+        this.conversation = conversation;
+        this.memoryWriter = memoryWriter;
     }
 
     /**
@@ -76,11 +96,31 @@ public class CommandService {
         CHAT,          // 闲聊、问答
         QUERY,         // 查状态（任务、Agent、项目）
         CREATE_TASK,   // 要干活
+        REMEMBER,      // 让我记住一件事
         UNKNOWN
     }
 
     /** 意图判定结果。reason 用于在前端/日志里解释"为什么这么判"。 */
     public record IntentResult(Intent intent, String reason, String extracted) {}
+
+    /**
+     * 「记住」类指令的前缀。
+     *
+     * <p>为什么这类必须先于动作词判定：用户说「记住：我在做订单模块重构，
+     * 版本号 v3.2」时，「重构」在 {@link #WORK_HINTS} 里，于是被判成派活，
+     * 真建了一个任务、开了一个 worktree、拉起 Claude Code 去改代码 ——
+     * 而用户只是想让小明记住一句话。代价是一个 worktree、一次编译、
+     * 一条误导性的回报，还有用户对"它到底在干什么"的怀疑。
+     *
+     * <p>任何在描述<b>自己正在做的事</b>时用到「重构/优化/分析一下」的句子
+     * 都会踩这个坑，所以不能只补几个词，得让「记住」这类明确的祈使句先短路。
+     */
+    private static final String[] REMEMBER_PREFIXES = {
+            "记住", "请记住", "帮我记住", "记一下", "帮我记一下", "记下来", "帮我记下来",
+            "你要记住", "得记住"
+    };
+    // 刻意不含「记得」：「记得上次那个任务吗」是问句，不是让我记事。
+    // 「记得」这两个字出现在疑问句里的频率比在祈使句里高得多。
 
     /**
      * 强动作词：出现即说明用户要改代码，几乎不可能是在问状态。
@@ -136,6 +176,21 @@ public class CommandService {
         // 斜杠命令优先，明确无歧义
         if (t.startsWith("/")) {
             return new IntentResult(Intent.QUERY, "斜杠命令", t);
+        }
+
+        // 「记住 XXX」优先于一切动作词。
+        // 事故背景见 REMEMBER_PREFIXES 的注释：一句话里出现「重构」不等于要改代码，
+        // 「记住我在做订单模块重构」是让你记事，不是让你动手。
+        for (String prefix : REMEMBER_PREFIXES) {
+            if (t.startsWith(prefix)) {
+                String body = t.substring(prefix.length());
+                // 去掉紧跟的冒号/逗号/句号/空格：「记住：」「记一下，」
+                body = body.replaceFirst("^[\\s：:，,。.、]+", "").trim();
+                if (body.isEmpty()) {
+                    return new IntentResult(Intent.CHAT, "只说了「" + prefix + "」没说内容", t);
+                }
+                return new IntentResult(Intent.REMEMBER, "命中记忆指令：" + prefix, body);
+            }
         }
 
         for (String h : WORK_HINTS) {
@@ -220,14 +275,31 @@ public class CommandService {
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
 
-        List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
+        // 先把这句存下来再调模型：万一进程在中途被杀，至少要留下"用户说过这句话"。
+        // 只存 assistant 那条的话，用户会看到自己的话凭空消失。
+        com.aihub.system.conversation.HubConversation conv =
+                conversation.appendUser(sessionKey, userId, channelOf(sessionKey),
+                        projectId, userText, 0);
+
+        // 「记住 XXX」不走模型：用户明确要的是"存下来"，不是"聊一聊"。
+        // 让模型回一句"好的记住了"但它其实什么都没存，比直接不回复更糟。
+        IntentResult remembered = detect(userText);
+        if (remembered.intent() == Intent.REMEMBER) {
+            String reply = rememberAndReply(userKey, remembered.extracted());
+            conversation.appendAssistant(conv, reply, 0, 0);
+            rememberHistory(sessionKey, userText, reply);
+            // 流式接口也要把整段推出去，否则前端一个字都收不到
+            if (onDelta != null) {
+                onDelta.accept(reply);
+            }
+            return reply;
+        }
+
+        List<LlmClient.Msg> history = historyOf(sessionKey);
         List<LlmClient.Msg> messages = new ArrayList<>();
         messages.add(LlmClient.Msg.system(
                 identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
-        // 只取最近 HISTORY_LIMIT 条，且必须成对（user/assistant 交替），
-        // 否则部分网关会因为"连续两条 user"报 400。
-        int from = Math.max(0, history.size() - HISTORY_LIMIT);
-        messages.addAll(history.subList(from, history.size()));
+        messages.addAll(history);
         messages.add(LlmClient.Msg.user(userText));
 
         String reply;
@@ -236,6 +308,7 @@ public class CommandService {
             LlmClient.Result r = llmClient.chatStream(provider, model, messages, null, 0.7, onDelta);
             reply = r.content();
             usageRecorder.success(LlmUsage.SCENE_STREAM, userId, projectId, sessionKey, r);
+            conversation.appendAssistant(conv, reply, r.promptTokens(), r.completionTokens());
         } catch (RuntimeException e) {
             // 失败也要记账：上游可能已经算了一半再断，那笔钱是真花了的。
             usageRecorder.failure(LlmUsage.SCENE_STREAM, userId, projectId, sessionKey,
@@ -243,12 +316,87 @@ public class CommandService {
             throw e;
         }
 
+        rememberHistory(sessionKey, userText, reply);
+        return reply;
+    }
+
+    /**
+     * 读这段对话的历史：先看内存缓存，没有再回库。
+     *
+     * <p>先看缓存是因为"连着追问"是最常见的情形，那一轮库里刚写完，
+     * 再查一次是白花一次往返。缓存里没有（进程刚重启、或 LRU 把它挤掉了）
+     * 就回库读 —— <b>这正是落库解决的那个问题</b>。
+     */
+    private List<LlmClient.Msg> historyOf(String sessionKey) {
+        List<LlmClient.Msg> cached = sessions.get(sessionKey);
+        if (cached != null) {
+            int from = Math.max(0, cached.size() - HISTORY_LIMIT);
+            return new ArrayList<>(cached.subList(from, cached.size()));
+        }
+        List<LlmClient.Msg> fromDb = conversation.recentMessages(sessionKey, HISTORY_LIMIT);
+        // 回填缓存，下一轮就不用查了
+        if (!fromDb.isEmpty()) {
+            sessions.put(sessionKey, new ArrayList<>(fromDb));
+        }
+        return fromDb;
+    }
+
+    /** 把这一轮追加进内存缓存（库已经写过，这里只是让它立刻可读）。 */
+    private void rememberHistory(String sessionKey, String userText, String reply) {
+        if (sessionKey == null) {
+            return;
+        }
+        List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
         history.add(LlmClient.Msg.user(userText));
-        history.add(LlmClient.Msg.assistant(reply));
+        history.add(LlmClient.Msg.assistant(reply == null ? "" : reply));
         if (history.size() > HISTORY_LIMIT * 2) {
             history.subList(0, history.size() - HISTORY_LIMIT).clear();
         }
-        return reply;
+    }
+
+    /**
+     * 从会话键推断来源渠道。
+     *
+     * <p>只用于统计和列表展示，判错了不影响对话本身 ——
+     * 所以这里用前缀猜而不是要求调用方传参（那会让所有调用点都改一遍签名）。
+     */
+    private static String channelOf(String sessionKey) {
+        if (sessionKey == null) {
+            return com.aihub.system.conversation.HubConversation.CHANNEL_WEB;
+        }
+        if (sessionKey.startsWith("web:")) {
+            return com.aihub.system.conversation.HubConversation.CHANNEL_WEB;
+        }
+        if (sessionKey.startsWith("openai:")) {
+            return com.aihub.system.conversation.HubConversation.CHANNEL_OPENAI;
+        }
+        // 微信侧的会话键是 sha1 哈希（40 位十六进制），认不出前缀
+        return com.aihub.system.conversation.HubConversation.CHANNEL_WECHAT;
+    }
+
+    /**
+     * 把「记住 XXX」真正存下来，并回一句用户能核对的话。
+     *
+     * <p><b>回执必须带原文</b>：只说"好的记住了"，用户无法判断存进去的是不是他想的。
+     * 记忆会进系统提示词影响后续所有判断，存错比不存更麻烦 ——
+     * 把原文回显出来，用户一眼就能看出漏字、串行、被截断。
+     */
+    private String rememberAndReply(String userKey, String content) {
+        if (content == null || content.isBlank()) {
+            return "要记什么？说得具体一点我就存下来。";
+        }
+        if (memoryWriter == null) {
+            return "记忆模块没有启用，这条没存。";
+        }
+        com.aihub.common.MemoryWriter w = memoryWriter.getIfAvailable();
+        if (w == null || !w.available()) {
+            return "记忆模块没有启用，这条没存。";
+        }
+        String error = w.remember(userKey, content, "AGENT");
+        if (error != null) {
+            return "没存成：" + error;
+        }
+        return "记下了：「" + content + "」\n以后这件事你直接说，不用重复背景。在「记忆管理」里能看到和改。";
     }
 
     /**
@@ -294,12 +442,23 @@ public class CommandService {
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
 
-        List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
+        com.aihub.system.conversation.HubConversation conv =
+                conversation.appendUser(sessionKey, userId, channelOf(sessionKey),
+                        projectId, userText, 0);
+
+        // 与流式那条一致：「记住 XXX」直接落库，不叫模型
+        IntentResult remembered = detect(userText);
+        if (remembered.intent() == Intent.REMEMBER) {
+            String reply = rememberAndReply(userKey, remembered.extracted());
+            conversation.appendAssistant(conv, reply, 0, 0);
+            rememberHistory(sessionKey, userText, reply);
+            return reply;
+        }
+
         List<LlmClient.Msg> messages = new ArrayList<>();
         messages.add(LlmClient.Msg.system(
                 identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
-        int from = Math.max(0, history.size() - HISTORY_LIMIT);
-        messages.addAll(history.subList(from, history.size()));
+        messages.addAll(historyOf(sessionKey));
         messages.add(LlmClient.Msg.user(userText));
 
         long started = System.currentTimeMillis();
@@ -307,13 +466,13 @@ public class CommandService {
         try {
             r = llmClient.chat(provider, model, messages, null, 0.7);
             usageRecorder.success(LlmUsage.SCENE_ONESHOT, userId, projectId, sessionKey, r);
+            conversation.appendAssistant(conv, r.content(), r.promptTokens(), r.completionTokens());
         } catch (RuntimeException e) {
             usageRecorder.failure(LlmUsage.SCENE_ONESHOT, userId, projectId, sessionKey,
                     provider, model, System.currentTimeMillis() - started, e);
             throw e;
         }
-        history.add(LlmClient.Msg.user(userText));
-        history.add(LlmClient.Msg.assistant(r.content()));
+        rememberHistory(sessionKey, userText, r.content());
         return r.content();
     }
 
@@ -338,13 +497,17 @@ public class CommandService {
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
 
-        List<LlmClient.Msg> history = sessions.computeIfAbsent(sessionKey, k -> new ArrayList<>());
+        boolean withImages = imageDataUrls != null && !imageDataUrls.isEmpty();
+        // 库里只记"带了几张图"，不存图本身。下一轮从库里读历史时，
+        // ConversationService 会把它还原成「原来那句话（附 N 张图片）」。
+        com.aihub.system.conversation.HubConversation conv =
+                conversation.appendUser(sessionKey, userId, channelOf(sessionKey),
+                        projectId, userText, withImages ? imageDataUrls.size() : 0);
+
         List<LlmClient.Msg> messages = new ArrayList<>();
         messages.add(LlmClient.Msg.system(
                 identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
-        int from = Math.max(0, history.size() - HISTORY_LIMIT);
-        messages.addAll(history.subList(from, history.size()));
-        boolean withImages = imageDataUrls != null && !imageDataUrls.isEmpty();
+        messages.addAll(historyOf(sessionKey));
         messages.add(withImages
                 ? LlmClient.Msg.userWithImages(userText, imageDataUrls)
                 : LlmClient.Msg.user(userText));
@@ -356,20 +519,32 @@ public class CommandService {
             // 看图单独一个场景：一张图的输入 token 往往比十轮文字对话还多，
             // 混在 oneshot 里统计，就没法回答"钱是不是都花在图上了"。
             usageRecorder.success(LlmUsage.SCENE_VISION, userId, projectId, sessionKey, r);
+            conversation.appendAssistant(conv, r.content(), r.promptTokens(), r.completionTokens());
         } catch (RuntimeException e) {
             usageRecorder.failure(LlmUsage.SCENE_VISION, userId, projectId, sessionKey,
                     provider, model, System.currentTimeMillis() - started, e);
             throw e;
         }
-        // 历史只记文本，并注明当时带了图，便于后续追问时模型知道上下文
-        history.add(LlmClient.Msg.user(withImages ? userText + "（附 " + imageDataUrls.size() + " 张图片）" : userText));
-        history.add(LlmClient.Msg.assistant(r.content()));
+        // 缓存里也只记文本，并注明当时带了图，便于后续追问时模型知道上下文
+        rememberHistory(sessionKey,
+                withImages ? userText + "（附 " + imageDataUrls.size() + " 张图片）" : userText,
+                r.content());
         return r.content();
     }
 
-    /** 清空某个会话的上下文。用户说"我们重新开始"时用。 */
-    public void reset(String sessionKey) {
+    /**
+     * 清空某个会话的上下文（「重新开始」）。
+     *
+     * <p>这里必须同时清两处：内存缓存和库里的活跃对话。
+     * 只清内存的话，下一轮会从库里把历史读回来 —— 用户点了「重新开始」，
+     * 却发现小明还记得，这比没有这个按钮更让人困惑。
+     *
+     * <p><b>不删历史</b>：把旧对话置 CLOSED 并保留消息，下次说话自动开新的。
+     * "上周说过什么"是有价值的记录，删掉就查不到了。
+     */
+    public int reset(String sessionKey) {
         sessions.remove(sessionKey);
+        return conversation.reset(sessionKey);
     }
 
     /** 大模型连通性自检，给设置页的"测试连接"按钮用。 */

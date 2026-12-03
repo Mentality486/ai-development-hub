@@ -20,7 +20,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class CommandServiceIntentTest {
 
-    private final CommandService service = new CommandService(null, null, null);
+    /**
+     * 只测意图判定，所以依赖全部传 null。
+     *
+     * <p>{@code detect} 是纯字符串判定、不碰任何注入的字段，传 null 安全。
+     * 这也意味着<b>构造器一旦加参数这里就要跟着改</b>——已经在记忆写入和会话
+     * 这两次扩展上各踩过一次（编译能过、跑测试报 NoSuchMethod，因为
+     * 类被重新编译而测试类还是旧签名）。
+     * 传 null 而不是 mock：意义明确，且不会因为某个依赖新增方法而失效。
+     */
+    private final CommandService service = new CommandService(null, null, null, null, null);
 
     @Test
     @DisplayName("状态词优先于弱查询词：帮我看看任务怎么样了 → QUERY")
@@ -122,5 +131,69 @@ class CommandServiceIntentTest {
             assertEquals(CommandService.Intent.CHAT, result,
                     "只问文件是什么，不该派活：" + s);
         }
+    }
+
+    /**
+     * 「记住 XXX」必须判成 REMEMBER，不能因为句子里有动作词就派活。
+     *
+     * <p>真事故：用户说「记住：我现在正在做的是『订单模块重构』，版本号 v3.2」，
+     * 因为「重构」在动作词表里，被判成 CREATE_TASK，真建了一个任务、
+     * 开了一个 git worktree、拉起 Claude Code 去改代码。用户只是想让小明记句话。
+     *
+     * <p>这条测试盯的不是"记住"这一个词，而是<b>优先级</b>：只要句首是记忆指令，
+     * 后面哪怕全是动作词也不许派活。任何描述自己工作内容的句子都会踩这个坑。
+     */
+    @Test
+    @DisplayName("「记住 XXX」优先于动作词：不许因为句中有「重构」就派活")
+    void rememberWinsOverActionWords() {
+        for (String s : new String[]{
+                "记住：我现在正在做的是『订单模块重构』，版本号 v3.2",
+                "记一下，我们的编译命令是 mvn -DskipTests package",
+                "帮我记住：这个项目只支持 JDK 21，不要用 17",
+                "记下来：部署前必须先跑数据库迁移",
+                "请记住测试环境的入口是 18080"
+        }) {
+            CommandService.IntentResult r = service.detect(s);
+            assertEquals(CommandService.Intent.REMEMBER, r.intent(),
+                    "应判为记忆而非派活：" + s + "（实际原因：" + r.reason() + "）");
+        }
+    }
+
+    @Test
+    @DisplayName("记忆指令要把内容抠出来，不能把「记住：」也存进去")
+    void rememberExtractsContent() {
+        CommandService.IntentResult r = service.detect("记住：这个项目只支持 JDK 21");
+        assertEquals(CommandService.Intent.REMEMBER, r.intent());
+        assertEquals("这个项目只支持 JDK 21", r.extracted(),
+                "提取到的应是记忆正文，不含前缀与冒号");
+
+        // 中文逗号、句号、空格都可能是分隔符
+        assertEquals("以后一律先跑测试",
+                service.detect("记一下，以后一律先跑测试").extracted());
+        assertEquals("小明是我给这个系统起的名字",
+                service.detect("帮我记住 小明是我给这个系统起的名字").extracted());
+    }
+
+    @Test
+    @DisplayName("只说了「记住」没内容 → 当聊天，别存一条空记忆")
+    void rememberWithoutContentIsChat() {
+        for (String s : new String[]{"记住", "记住：", "记一下。", "请记住   "}) {
+            assertEquals(CommandService.Intent.CHAT, service.detect(s).intent(),
+                    "没内容不该判 REMEMBER：" + s);
+        }
+    }
+
+    @Test
+    @DisplayName("「记得」不算记忆指令 —— 它多半出现在问句里")
+    void plainJideIsNotRemember() {
+        // 「记得上次那个任务吗」是问句。把「记得」加进前缀表，
+        // 这类问句会被当成"让我记事"，然后存下一条毫无意义的记忆。
+        //
+        // 注意这里只断言"不是 REMEMBER"，不断言具体是哪个：
+        // 这句话里有「任务」，判成 QUERY 是合理的（用户确实在问任务的事）。
+        // 钉死成 CHAT 反而会把一条正确的判定判成错。
+        CommandService.Intent result = service.detect("你记得上次那个任务吗").intent();
+        assertEquals(false, result == CommandService.Intent.REMEMBER,
+                "问句不该被当成记忆指令，实际：" + result);
     }
 }

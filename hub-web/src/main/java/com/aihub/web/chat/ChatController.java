@@ -240,6 +240,37 @@ public class ChatController {
     }
 
     /**
+     * 重新开始：关掉当前这段对话，下一句话自动开新的。
+     *
+     * <p><b>为什么必须有这个接口</b>：前端原来的「重新开始」只做了
+     * {@code messages.value = []} —— 清了界面，后端历史一个字没动。
+     * 用户以为自己从头开始了，接着问「我们刚才说到哪」，小明照样答得出来。
+     * 界面上的状态和真实状态不一致，是这个按钮最坏的一种失败方式。
+     *
+     * <p><b>为什么不删历史</b>：置 CLOSED 保留消息。"上周那件事怎么说的"
+     * 是有价值的记录，删了就查不到了。
+     *
+     * @return 被关闭的对话条数（0 表示本来就没有活跃对话）
+     */
+    @PostMapping("/api/chat/reset")
+    public R<Map<String, Object>> resetChat(@RequestBody(required = false) Map<String, String> body) {
+        String sessionKey = body == null ? null : body.get("sessionKey");
+        if (sessionKey == null || sessionKey.isBlank()) {
+            sessionKey = "default";
+        }
+        // 和 /api/chat/stream 用同一套前缀规则，否则清的不是正在用的那段
+        Long userId = WhoAmI.userId();
+        String scopedKey = userId == null ? sessionKey : "web:" + userId + ":" + sessionKey;
+        int closed = commandService.reset(scopedKey);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("sessionKey", scopedKey);
+        m.put("closed", closed);
+        return R.ok(m, closed > 0 ? "已重新开始" : "本来就是新对话");
+    }
+
+    /**
+
+    /**
      * 保存人格文件。
      *
      * <p>一人一个 AI 之后这里收得更紧：以前只校验"在 identity 目录下"，

@@ -156,15 +156,24 @@ public class WeChatInboundService {
     /**
      * 记忆要用的用户标识。
      *
-     * <p>用渠道前缀而不是裸 externalUserId：同一个人在网页端和微信端是两个
-     * 不同的 userKey，缀上渠道名可以让人看出"这条记忆来自微信"，
-     * 也避免将来接入第二个渠道时两边 id 撞车。
+     * <p><b>这里曾经缀了 "wx:" 前缀，是个真实事故</b>：本意是"让人看出这条记忆来自微信"。
+     * 但记忆页给用户的填写提示是「填微信里看到的那串，如 wangchong@im.wechat」，
+     * 用户照着填了裸值，代码却拿 {@code "wx:" + externalUserId} 去查 ——
+     * 前缀一加就永远查不到。库里有「王冲喜欢直接给结论，不要铺垫」这条记忆，
+     * 小明在微信里却一直答"不记得我"，而 {@code hit_count} 停在 1 从没涨过。
+     * 这类故障没有任何报错：记忆没命中只是"少了段上下文"，看起来就像模型记性差。
+     *
+     * <p>所以现在<b>用裸 externalUserId</b>，和库里存的值、和页面上让人填的值保持一致。
+     * 同一个 key 只允许有一种写法 —— 只要有两处各自拼一次，迟早会分叉。
+     *
+     * <p>网页端用的是系统用户名（{@code WhoAmI.username()}），微信端是
+     * {@code xxx@im.wechat} 这种形态，两者天然不撞。
      */
     private static String channelUserKey(ChannelSession session) {
         if (session == null || session.getExternalUserId() == null) {
             return null;
         }
-        return "wx:" + session.getExternalUserId();
+        return session.getExternalUserId();
     }
 
     /** 处理结果。 */

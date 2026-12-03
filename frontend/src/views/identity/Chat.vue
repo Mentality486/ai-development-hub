@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
-  getIdentity, selfTest, detectIntent, openChatStream, intentLabel, getSessionContext,
+  getIdentity, selfTest, detectIntent, openChatStream, intentLabel, getSessionContext, resetChat,
   type IdentityView, type IntentName, type SelfTestResult, type SessionContext
 } from '@/api/identity'
 
@@ -156,9 +156,24 @@ async function onSend() {
   )
 }
 
-function onReset() {
-  messages.value = []
-  ElMessage.success('已清空对话')
+/**
+ * 重新开始。
+ *
+ * 以前这里只做了 `messages.value = []` —— 清了界面，后端历史一个字没动。
+ * 用户以为自己从头开始了，接着问"我们刚才说到哪"，小明照样答得出来，
+ * 于是会怀疑这个按钮是不是假的。现在必须先让后端把这段对话关掉，
+ * 成功之后再清界面；后端失败就保留界面，至少不会让用户误以为重置成功。
+ */
+async function onReset() {
+  try {
+    await resetChat(sessionKey)
+    messages.value = []
+    ElMessage.success('已重新开始')
+    // 新对话的上下文占用是 0，刷新一下右栏
+    void loadContext()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
 }
 
 onMounted(async () => {

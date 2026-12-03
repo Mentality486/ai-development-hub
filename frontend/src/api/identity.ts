@@ -46,7 +46,7 @@ export interface SelfTestResult {
   error?: string
 }
 
-export type IntentName = 'CHAT' | 'QUERY' | 'CREATE_TASK' | 'UNKNOWN'
+export type IntentName = 'CHAT' | 'QUERY' | 'CREATE_TASK' | 'REMEMBER' | 'UNKNOWN'
 
 export interface IntentResult {
   intent: IntentName
@@ -182,6 +182,8 @@ export function intentLabel(i: IntentName): { text: string; type: 'success' | 'w
   switch (i) {
     case 'CREATE_TASK':
       return { text: '要干活', type: 'warning' }
+    case 'REMEMBER':
+      return { text: '让我记住', type: 'success' }
     case 'QUERY':
       return { text: '查状态', type: 'info' }
     case 'CHAT':
@@ -189,6 +191,16 @@ export function intentLabel(i: IntentName): { text: string; type: 'success' | 'w
     default:
       return { text: '不确定', type: 'danger' }
   }
+}
+
+/**
+ * 重新开始：让后端把当前这段对话关掉（历史保留，下一句自动开新的）。
+ *
+ * 必须真的打到后端。以前前端只清了界面数组，后端历史还在，
+ * 用户以为重置了、接着追问，小明却照样答得出来。
+ */
+export function resetChat(sessionKey: string) {
+  return http.post<{ sessionKey: string; closed: number }>('/chat/reset', { sessionKey })
 }
 
 /**
