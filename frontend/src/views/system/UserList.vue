@@ -698,7 +698,13 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
   margin-bottom: 14px; gap: 10px; flex-wrap: wrap;
 }
 .head-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.user-cell { display: flex; align-items: center; gap: 6px; }
+/*
+ * 登录名单元格：图标 + 名字 + 「我」/「团队长」两个标记。
+ * 所有子项都设 flex: none —— 默认 flex-shrink 是 1，列一挤就把
+ * 「团队长」压成「团队」，右侧还硬切一刀，看起来像数据被截断了。
+ */
+.user-cell { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.user-cell > * { flex: none; }
 .muted { color: #909399; font-size: 12px; }
 .hint { color: #909399; font-size: 12px; margin-top: 4px; }
 .perm-box { max-height: 380px; overflow-y: auto; width: 100%; }
