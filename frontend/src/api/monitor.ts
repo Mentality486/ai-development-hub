@@ -130,3 +130,32 @@ export function getTaskRows(status?: string, limit = 20) {
 export function getAlerts() {
   return http.get<Alert[]>('/monitor/alerts')
 }
+
+/** 自检项的三种状态。bad 才会让 ready 变 false */
+export type CheckLevel = 'ok' | 'warn' | 'bad'
+
+/**
+ * 一项自检结果。
+ *
+ * `fix` 是这个接口存在的意义：只说"数据库连不上"，用户还是要去翻文档。
+ * 每条非 ok 的项都带一句具体动作，照着做就能好。
+ */
+export interface CheckItem {
+  name: string
+  level: CheckLevel
+  detail: string
+  fix: string | null
+}
+
+export interface SelfCheckReport {
+  ready: boolean
+  okCount: number
+  warnCount: number
+  badCount: number
+  items: CheckItem[]
+}
+
+/** 启动自检：回答"现在到底能不能干活"。WSL 重启后第一时间该看的就是它 */
+export function getSelfCheck() {
+  return http.get<SelfCheckReport>('/monitor/self-check')
+}

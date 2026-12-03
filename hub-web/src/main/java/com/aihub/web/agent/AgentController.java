@@ -7,6 +7,8 @@ import com.aihub.agent.entity.AgentStatus;
 import com.aihub.agent.entity.AgentStatusHistory;
 import com.aihub.agent.service.AgentQueryService;
 import com.aihub.common.R;
+import com.aihub.system.audit.AuditService;
+import com.aihub.system.audit.entity.AuditLog;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.Data;
@@ -23,10 +25,13 @@ public class AgentController {
 
     private final AgentQueryService queryService;
     private final AgentDiscoveryService discoveryService;
+    private final AuditService audit;
 
-    public AgentController(AgentQueryService queryService, AgentDiscoveryService discoveryService) {
+    public AgentController(AgentQueryService queryService, AgentDiscoveryService discoveryService,
+                           AuditService audit) {
         this.queryService = queryService;
         this.discoveryService = discoveryService;
+        this.audit = audit;
     }
 
     @GetMapping
@@ -76,6 +81,10 @@ public class AgentController {
     public R<Void> updateWeight(@PathVariable Long id, @PathVariable Long capabilityId,
                                 @RequestBody WeightRequest req) {
         queryService.updateCapabilityWeight(id, capabilityId, req.getWeight());
+        // 能力权重直接决定调度器把任务派给谁，改它等于改"这个活谁干"，必须留痕
+        AgentRegistry a = queryService.getById(id);
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_AGENT, a.getAgentKey(),
+                "调整能力权重：capabilityId=" + capabilityId + " → " + req.getWeight());
         return R.ok(null, "已保存");
     }
 
@@ -92,6 +101,10 @@ public class AgentController {
         queryService.setEnabled(id, enabled);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("enabled", enabled);
+        // 停用等于"以后别让它接活"，是很强的动作，单独记一条
+        AgentRegistry target = queryService.getById(id);
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_AGENT, target.getAgentKey(),
+                (enabled ? "启用" : "停用") + "了 Agent " + target.getDisplayName());
         if (enabled) {
             // 重新上线必须验证，否则又回到"页面显示在线、实际干不了活"的老问题。
             AgentRegistry a = queryService.getById(id);
@@ -118,6 +131,9 @@ public class AgentController {
         data.put("agentKey", a.getAgentKey());
         data.put("modelOverride", a.getModelOverride());
         data.put("model", queryService.effectiveModel(a));
+        // 换模型直接影响产出质量与费用，记下"谁把哪个 Agent 从什么模型换成了什么模型"
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_AGENT, a.getAgentKey(),
+                "切换模型：" + a.getAgentKey() + " → " + queryService.effectiveModel(a));
         return R.ok(data, "已切换");
     }
 

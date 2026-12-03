@@ -2,6 +2,7 @@ package com.aihub.web.monitor;
 
 import com.aihub.common.R;
 import com.aihub.monitor.service.MonitorService;
+import com.aihub.monitor.service.StartupSelfCheck;
 import com.aihub.monitor.vo.Alert;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,9 +24,22 @@ import org.springframework.web.bind.annotation.RestController;
 public class MonitorController {
 
     private final MonitorService monitorService;
+    private final StartupSelfCheck selfCheck;
 
-    public MonitorController(MonitorService monitorService) {
+    public MonitorController(MonitorService monitorService, StartupSelfCheck selfCheck) {
         this.monitorService = monitorService;
+        this.selfCheck = selfCheck;
+    }
+
+    /**
+     * 启动自检：把"现在能不能干活"一次性说清楚。
+     *
+     * <p>WSL 重启、Windows 重启、MySQL 容器没起来这些情况下，服务照样能启动、健康检查照样 200，
+     * 但一个任务也跑不了。这个接口就是用来在第一时间把那种状态暴露出来的。
+     */
+    @GetMapping("/self-check")
+    public R<Map<String, Object>> selfCheck() {
+        return R.ok(selfCheck.asMap(selfCheck.run()));
     }
 
     /** 首页总览：一次拿全，前端只发一个请求。 */

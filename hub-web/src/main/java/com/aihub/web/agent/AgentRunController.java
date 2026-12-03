@@ -12,6 +12,8 @@ import com.aihub.agent.runtime.RunEventBroadcaster;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
 import com.aihub.common.R;
+import com.aihub.system.audit.AuditService;
+import com.aihub.system.audit.entity.AuditLog;
 import com.aihub.web.agent.AgentRunViews.LogView;
 import com.aihub.web.agent.AgentRunViews.RunSummary;
 import com.aihub.web.agent.AgentRunViews.RunView;
@@ -38,17 +40,20 @@ public class AgentRunController {
     private final AgentRunMapper runMapper;
     private final AgentRunLogMapper logMapper;
     private final RunEventBroadcaster broadcaster;
+    private final AuditService audit;
 
     public AgentRunController(AgentExecutionService executionService,
                               AgentSessionMapper sessionMapper,
                               AgentRunMapper runMapper,
                               AgentRunLogMapper logMapper,
-                              RunEventBroadcaster broadcaster) {
+                              RunEventBroadcaster broadcaster,
+                              AuditService audit) {
         this.executionService = executionService;
         this.sessionMapper = sessionMapper;
         this.runMapper = runMapper;
         this.logMapper = logMapper;
         this.broadcaster = broadcaster;
+        this.audit = audit;
     }
 
     // ---------------------------------------------------------- 会话
@@ -108,6 +113,11 @@ public class AgentRunController {
             }
         }
         AgentRun run = executionService.startRun(sessionKey, req.prompt());
+        // 从这里开始 Agent 会真的去动文件，必须留痕。记的是"谁让哪个 Agent 在哪个目录干了什么"，
+        // 光有 runNo 不够 —— 事后追责要能直接看到命令原文和目录。
+        audit.ok(AuditLog.ACTION_EXECUTE, AuditLog.TARGET_AGENT, run.getRunNo(),
+                "向 " + req.agentKey() + " 下发指令，工作目录 " + req.cwd()
+                        + "：" + truncate(req.prompt(), 300));
         return R.ok(RunView.of(run), "已开始执行 " + run.getRunNo());
     }
 
@@ -134,6 +144,9 @@ public class AgentRunController {
     public R<Void> cancel(@PathVariable String runNo) {
         AgentRun run = requireRun(runNo);
         executionService.cancel(run.getId());
+        // 取消也要记：中途终止是人为干预，复盘时"为什么这次没跑完"必须能查到是谁停的
+        audit.ok(AuditLog.ACTION_CANCEL, AuditLog.TARGET_AGENT, runNo,
+                "取消了执行 " + runNo + "（" + run.getAgentKey() + "）");
         return R.ok(null, "已发送取消请求");
     }
 
@@ -193,6 +206,14 @@ public class AgentRunController {
             throw new BusinessException(ErrorCode.NOT_FOUND, "执行记录不存在: " + runNo);
         }
         return run;
+    }
+
+    /** 审计只存摘要，太长的指令截断 —— 但保留开头，够用来辨认是哪个任务。 */
+    private static String truncate(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= max ? text : text.substring(0, max) + "…";
     }
 
     private AgentSession findReusable(String agentKey, String cwd) {

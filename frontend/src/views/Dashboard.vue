@@ -1,5 +1,41 @@
 <template>
   <div v-loading="loading">
+    <!-- 自检横幅：只在"不能干活"或"有毛病"时出现。
+         全绿时整块隐藏 —— 天天挂一句"一切正常"会让人学会无视它 -->
+    <el-alert
+      v-if="check && !check.ready"
+      type="error"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 8px"
+    >
+      <template #title>
+        <b>现在不能正常接任务</b>
+        <span class="alert-hint">{{ check.badCount }} 项阻断</span>
+      </template>
+      <div v-for="(it, i) in badItems" :key="`bad-${i}`" class="check-row">
+        <b>{{ it.name }}</b>：{{ it.detail }}
+        <div v-if="it.fix" class="check-fix">↳ {{ it.fix }}</div>
+      </div>
+    </el-alert>
+
+    <el-alert
+      v-else-if="check && check.warnCount > 0"
+      type="warning"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 8px"
+    >
+      <template #title>
+        <b>有 {{ check.warnCount }} 项需要注意</b>
+        <span class="alert-hint">不阻断，但会影响部分功能</span>
+      </template>
+      <div v-for="(it, i) in warnItems" :key="`warn-${i}`" class="check-row">
+        <b>{{ it.name }}</b>：{{ it.detail }}
+        <div v-if="it.fix" class="check-fix">↳ {{ it.fix }}</div>
+      </div>
+    </el-alert>
+
     <!-- 告警横幅：每条都带「该干什么」，否则它和背景噪音没区别 -->
     <el-alert
       v-for="(a, i) in alerts"
@@ -118,10 +154,21 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getOverview, type Alert, type Overview } from '@/api/monitor'
+import {
+  getOverview,
+  getSelfCheck,
+  type Alert,
+  type CheckItem,
+  type Overview,
+  type SelfCheckReport
+} from '@/api/monitor'
 
 const data = ref<Overview | null>(null)
 const loading = ref(false)
+/** 自检结果。为 null 表示还没查过（不显示任何横幅，避免闪一下"一切正常"） */
+const check = ref<SelfCheckReport | null>(null)
+const badItems = computed(() => (check.value?.items ?? []).filter((i) => i.level === 'bad'))
+const warnItems = computed(() => (check.value?.items ?? []).filter((i) => i.level === 'warn'))
 
 const alerts = computed<Alert[]>(() => data.value?.alerts ?? [])
 
@@ -161,11 +208,21 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
+  // 自检单独一个请求且不阻塞总览：它答的是"能不能干活"，跟统计数据是两回事。
+  // 失败也不弹错 —— overview 已经能反映大部分问题，这里静默降级即可
+  try {
+    check.value = await getSelfCheck()
+  } catch {
+    check.value = null
+  }
 })
 </script>
 
 <style scoped>
 .alert-hint { margin-left: 8px; font-size: 12px; opacity: 0.85; }
+/* 自检明细：fix 缩进一级，让"是什么问题"和"该怎么做"一眼分得开 */
+.check-row { margin-top: 6px; font-size: 13px; line-height: 1.6; }
+.check-fix { padding-left: 18px; font-size: 12px; opacity: 0.9; }
 .stat-card { margin-bottom: 16px; }
 .stat-card .label { color: #86909c; font-size: 13px; }
 .stat-card .value { font-size: 28px; font-weight: 600; margin-top: 8px; }

@@ -2,6 +2,8 @@ package com.aihub.web.runtime;
 
 import com.aihub.common.R;
 import com.aihub.runtime.worktree.WorktreeService;
+import com.aihub.system.audit.AuditService;
+import com.aihub.system.audit.entity.AuditLog;
 import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -27,10 +29,13 @@ public class RuntimeController {
 
     private final WorktreeService worktreeService;
     private final EnvironmentProbe environmentProbe;
+    private final AuditService audit;
 
-    public RuntimeController(WorktreeService worktreeService, EnvironmentProbe environmentProbe) {
+    public RuntimeController(WorktreeService worktreeService, EnvironmentProbe environmentProbe,
+                             AuditService audit) {
         this.worktreeService = worktreeService;
         this.environmentProbe = environmentProbe;
+        this.audit = audit;
     }
 
     /** 某项目当前的所有 worktree（含主工作副本）。 */
@@ -42,8 +47,12 @@ public class RuntimeController {
     /** 为一个任务号创建独立工作区。 */
     @PostMapping("/worktrees")
     public R<WorktreeService.WorktreeResult> createWorktree(@RequestBody CreateWorktreeRequest req) {
-        return R.ok(worktreeService.create(req.projectPath(), req.taskNo(), req.baseBranch(),
-                req.createBranch() == null || req.createBranch()));
+        WorktreeService.WorktreeResult r = worktreeService.create(req.projectPath(), req.taskNo(),
+                req.baseBranch(), req.createBranch() == null || req.createBranch());
+        // 建工作区会真的在磁盘上复制一份代码并开分支，属于"改了本机状态"
+        audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_RUNTIME, req.taskNo(),
+                "为 " + req.projectPath() + " 创建工作区 " + r.path());
+        return R.ok(r);
     }
 
     /** 清理任务工作区。force=false 时若有未提交改动会被拒绝。 */
@@ -52,6 +61,9 @@ public class RuntimeController {
                                   @RequestParam String taskNo,
                                   @RequestParam(defaultValue = "false") boolean force) {
         worktreeService.remove(projectPath, taskNo, force);
+        // 删工作区会连带丢掉里面的未提交改动，必须能查到是谁删的、是不是强删的
+        audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_RUNTIME, taskNo,
+                "清理工作区 " + taskNo + (force ? "（强制，丢弃了未提交改动）" : ""));
         return R.ok(null, "已清理");
     }
 
