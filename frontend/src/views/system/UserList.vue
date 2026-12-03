@@ -9,6 +9,7 @@ import {
   createRole, updateRole, deleteRole,
   type HubUser, type HubRole, type HubPermission
 } from '@/api/user'
+import { listWhitelist, bindWhitelistUser, listChannels, type ChannelUser } from '@/api/channel'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
@@ -75,7 +76,81 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(() => {
+  void reload()
+  void loadWhitelist()
+})
+
+// ------------------------------------------------------------------ 微信绑定
+//
+// 一个系统账号 ↔ 一个微信。两边的数据在两张表上：
+//   hub_channel_user.user_id  —— 谁的微信（消息进来时按它找 AI 总管）
+//   hub_channel.owner_user_id —— 谁的机器人（默认给谁用）
+// 这里只管前者：白名单成员绑到账号上，之后他说话走他自己的小明。
+//
+// 为什么放在「用户与角色」页而不是微信页：
+// 这件事的提问方式是"给张三绑哪个微信"，主语是人不是号。
+// 微信页那边是"这个号归谁"，主语是号，两处都要有入口，各自顺着自己的主语走。
+
+const whitelist = ref<ChannelUser[]>([])
+const bindDlg = ref(false)
+const bindTarget = ref<HubUser | null>(null)
+const bindChoice = ref<number | null>(null)
+const binding = ref(false)
+
+/** userId → 白名单成员，反查某人绑了哪个微信。 */
+const boundByUser = computed(() => {
+  const m = new Map<number, ChannelUser>()
+  for (const w of whitelist.value) {
+    if (w.userId != null) m.set(w.userId, w)
+  }
+  return m
+})
+
+async function loadWhitelist() {
+  try {
+    // 把每个渠道的白名单都拉一遍：一个人可能在不同微信号里各有一条记录。
+    const channels = await listChannels()
+    const lists = await Promise.all(
+      channels.map((c) => listWhitelist(c.channelKey).catch(() => [] as ChannelUser[]))
+    )
+    whitelist.value = lists.flat()
+  } catch {
+    // 白名单拿不到不该让整页报错 —— 它是附加信息
+    whitelist.value = []
+  }
+}
+
+function openBind(u: HubUser) {
+  bindTarget.value = u
+  bindChoice.value = boundByUser.value.get(u.id)?.id ?? null
+  bindDlg.value = true
+}
+
+async function submitBind() {
+  if (!bindTarget.value) return
+  binding.value = true
+  try {
+    const userId = bindTarget.value.id
+    // 先解绑这个账号原有的（后端有唯一索引，不解会撞）
+    const exists = boundByUser.value.get(userId)
+    if (exists && exists.id !== bindChoice.value) {
+      await bindWhitelistUser(exists.id, null)
+    }
+    if (bindChoice.value != null) {
+      await bindWhitelistUser(bindChoice.value, userId)
+      ElMessage.success('已绑定')
+    } else {
+      ElMessage.success('已解绑')
+    }
+    bindDlg.value = false
+    await loadWhitelist()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    binding.value = false
+  }
+}
 
 // ------------------------------------------------------------------ 用户表单
 
@@ -324,6 +399,16 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
         <el-table-column prop="phone" label="手机" min-width="120">
           <template #default="{ row }">{{ row.phone || '—' }}</template>
         </el-table-column>
+        <el-table-column label="绑定微信" min-width="200">
+          <template #default="{ row }">
+            <template v-if="boundByUser.get(row.id)">
+              <el-tag size="small" type="success" effect="plain">
+                {{ boundByUser.get(row.id)!.displayName || boundByUser.get(row.id)!.externalUserId }}
+              </el-tag>
+            </template>
+            <span v-else class="muted">未绑定</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip>
           <template #default="{ row }">{{ row.remark || '—' }}</template>
         </el-table-column>
@@ -342,9 +427,10 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
             <span class="muted">{{ row.lastLoginAt || '从未登录' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="270" fixed="right">
+        <el-table-column label="操作" width="330" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :disabled="!canManage" @click="openEdit(row)">编辑</el-button>
+            <el-button link type="primary" :disabled="!canManage" @click="openBind(row)">绑定微信</el-button>
             <el-button
               link
               type="primary"
@@ -445,6 +531,56 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
       </template>
     </el-dialog>
 
+    <!-- 绑定微信 -->
+    <el-dialog v-model="bindDlg" :title="`绑定微信：${bindTarget?.displayName || bindTarget?.username || ''}`" width="520px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 14px"
+        title="绑定之后，这个人从那个微信发消息，用的是他自己的 AI 总管"
+        description="职责、性格、规则都是他自己的那一份，与别人的互不影响。不绑也能用，只是会用兜底身份回复。"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="微信">
+          <el-select
+            v-model="bindChoice"
+            clearable
+            filterable
+            placeholder="不选 = 解绑"
+            style="width: 100%"
+            :no-data-text="whitelist.length ? '没有匹配的' : '还没有任何微信成员，先去「微信连接」让人给你发一条消息'"
+          >
+            <el-option
+              v-for="w in whitelist"
+              :key="w.id"
+              :value="w.id"
+              :label="w.displayName || w.externalUserId"
+            >
+              <div class="opt">
+                <span>{{ w.displayName || '（未命名）' }}</span>
+                <span class="opt-note">{{ w.externalUserId }}</span>
+              </div>
+            </el-option>
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-alert
+        v-if="bindChoice != null && whitelist.find((w) => w.id === bindChoice)?.userId != null
+          && whitelist.find((w) => w.id === bindChoice)!.userId !== bindTarget?.id"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 6px"
+        title="这个微信已经绑了别人"
+        description="保存会把它改绑到当前这个人身上 —— 原来那位会退回兜底身份。一个微信只能对一个人。"
+      />
+      <template #footer>
+        <el-button @click="bindDlg = false">取消</el-button>
+        <el-button type="primary" :loading="binding" @click="submitBind">保存</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 角色抽屉 -->
     <el-dialog
       v-model="roleDialog"
@@ -497,4 +633,6 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
 .perm-group { margin-bottom: 14px; }
 .perm-group-title { font-weight: 600; font-size: 13px; margin-bottom: 4px; color: #303133; }
 .perm-code { color: #c0c4cc; font-size: 11px; margin-left: 4px; }
+.opt { display: flex; justify-content: space-between; gap: 12px; }
+.opt-note { color: #909399; font-size: 12px; }
 </style>

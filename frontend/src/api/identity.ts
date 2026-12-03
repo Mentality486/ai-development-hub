@@ -19,6 +19,17 @@ export interface IdentityView {
   llmProvider?: string
   llmModel?: string
   status?: string
+  /**
+   * 这个身份是否归属于当前登录账号。
+   *
+   * 后端 `forUser()` 在账号还没有自己的 AI 总管时会懒建一个，
+   * 而库里始终保留一条 user_id 为空的兜底身份（升级前的小明）。
+   * 兜底身份返回 owned=false —— 前端据此把人格文件锁成只读。
+   *
+   * 只在前端拦是不够的（后端 writeFileFor 也会拒），但前端不拦的后果
+   * 是用户改了半天点保存才看到失败，白费力气。
+   */
+  owned?: boolean
   files?: Record<string, IdentityFile>
   systemPrompt?: string
 }

@@ -17,6 +17,15 @@ const testing = ref(false)
 const testResult = ref<SelfTestResult | null>(null)
 const saving = ref<string | null>(null)
 
+/**
+ * 人格文件是否只读。
+ *
+ * 判断依据是后端给的 owned，不是"有没有登录"：
+ * 登录了但系统给的是兜底身份时，后端 writeFileFor 会用 writablePathFor 拒绝写入，
+ * 前端再把输入框放开就成了骗人 —— 用户改完点保存，弹一个红条，白改一遍。
+ */
+const readonly = computed(() => identity.value?.owned === false)
+
 const activeFile = ref('profile')
 const fileDraft = reactive<Record<string, string>>({})
 /** 只在第一次加载时灌草稿，之后用户改到一半不能被后台刷新冲掉。 */
@@ -278,6 +287,16 @@ async function onDeleteModel(m: ModelItem) {
     />
 
     <template v-else-if="identity">
+      <el-alert
+        v-if="identity.owned === false"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        title="这是系统兜底身份，不属于任何账号"
+        description="你现在看到的是升级前那套公用身份。它的人格文件不能在页面上改 —— 改了会让所有还没自己身份的人一起变。切到自己的账号再进这一页，系统会给你建一份独立的。"
+      />
+
       <div class="grid">
         <!-- 左：身份卡 -->
         <el-card shadow="never">
@@ -445,12 +464,19 @@ async function onDeleteModel(m: ModelItem) {
               <el-tag v-if="!identity.files?.[k]?.exists" type="warning" size="small">文件不存在</el-tag>
             </div>
             <div class="file-hint">{{ FILE_META[k].hint }}</div>
-            <el-input v-model="fileDraft[k]" type="textarea" :rows="16" resize="vertical" />
+            <el-input v-model="fileDraft[k]" type="textarea" :rows="16" resize="vertical" :readonly="readonly" />
             <div class="file-actions">
-              <el-button size="small" type="primary" :loading="saving === k" @click="onSaveFile(k)">
+              <el-button
+                size="small"
+                type="primary"
+                :loading="saving === k"
+                :disabled="readonly"
+                @click="onSaveFile(k)"
+              >
                 保存
               </el-button>
-              <el-button size="small" :icon="Refresh" @click="onResetFile(k)">还原</el-button>
+              <el-button size="small" :icon="Refresh" :disabled="readonly" @click="onResetFile(k)">还原</el-button>
+              <span v-if="readonly" class="tiny">只读：这是系统兜底身份</span>
             </div>
           </el-tab-pane>
         </el-tabs>
