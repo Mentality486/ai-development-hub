@@ -127,7 +127,12 @@ public class SandboxLauncher {
         // 可写区：任务工作区与自己那份 HOME 都在 AI Hub 根目录下。
         bind(a, hubHome);
         // 人格文件单独盖回只读：Agent 不能改自己的规则，也不能改别人的。
-        roBind(a, HubPaths.identity());
+        //
+        // 这里必须用 roBindGuarded 而不是 roBind：identity 目录在全新部署上还不存在，
+        // 而 roBind 遇到不存在的路径是"跳过"，于是这个挂载消失、identity 被留在
+        // 上面那条可写的 hubHome 里 —— 只读保护静默失效，Agent 反而能改自己的规则。
+        // 本地目录早就存在所以一直没暴露，CI 上（干净 HOME）从沙箱那个提交起就红。
+        roBindGuarded(a, HubPaths.identity(), hubHome);
 
         a.add("--unshare-pid");
         a.add("--unshare-ipc");
@@ -168,6 +173,39 @@ public class SandboxLauncher {
     private void roBind(List<String> a, Path src) {
         if (src == null || !Files.exists(src)) {
             return;
+        }
+        a.add("--ro-bind");
+        a.add(src.toString());
+        a.add(src.toString());
+    }
+
+    /**
+     * 只读挂载一个"必须只读"的目录；目录不存在就先建出来。
+     *
+     * <p>与 {@link #roBind} 的区别在于：{@code roBind} 对不存在的路径是静默跳过，
+     * 这在工具链（{@code ~/.npm-global} 没装就没有）上是合理的，但在
+     * <b>安全边界</b>上是错的 —— 跳过意味着该路径落在上一层可写挂载里，保护直接消失
+     * 且没有任何报错。
+     *
+     * <p>实测：全新部署里 {@code ~/ai-hub/identity} 还不存在（人格文件由用户首次打开
+     * 「AI 身份」页才生成），于是 identity 被包在可写的 hubHome 里，
+     * Agent 能改自己的规则。本机目录早就存在，所以这个问题只在 CI 上暴露。
+     *
+     * @param src     要只读挂载的目录
+     * @param parent  它所属的可写挂载点，仅在创建失败时用于提示
+     */
+    private void roBindGuarded(List<String> a, Path src, Path parent) {
+        if (src == null) {
+            return;
+        }
+        if (!Files.exists(src)) {
+            try {
+                Files.createDirectories(src);
+            } catch (IOException e) {
+                // 建不出来只能跳过，但必须显著告警：这是"隔离生效了"的假象
+                log.error("无法创建 {}（{}），本次沙箱内它可能落在可写区 {}", src, e.getMessage(), parent);
+                return;
+            }
         }
         a.add("--ro-bind");
         a.add(src.toString());
