@@ -229,8 +229,23 @@ public class TaskController {
             return cwd;
         }
         // 没有项目时会落到一个通用工作区，而不是当前进程目录——
-        // 让 Agent 在 Hub 自己的源码目录里跑是危险的
-        return HubPaths.tasksWorktreePath();
+        // 让 Agent 在 Hub 自己的源码目录里跑是危险的。
+        String path = HubPaths.tasksWorktreePath();
+        // 目录不存在就建出来。
+        //
+        // 踩到的场景：全新环境第一次建任务，直接报「工作目录不存在:
+        // /home/wangchong/ai-hub/worktrees/tasks」—— 用户什么都没做错，
+        // 只是从来没建过这个目录，而它本来就是系统自己该准备的。
+        // 压测时 50 个任务全被这条拒绝，才注意到默认工作区根本没人创建。
+        try {
+            java.nio.file.Files.createDirectories(java.nio.file.Path.of(path));
+        } catch (java.io.IOException e) {
+            throw new com.aihub.common.BusinessException(
+                    com.aihub.common.ErrorCode.PROJECT_PATH_INVALID,
+                    "无法创建任务工作目录 " + path + "：" + e.getMessage()
+                            + "。请确认该路径可写，或到「项目管理」指定一个已存在的目录");
+        }
+        return path;
     }
 
     private Long currentUserId() {
