@@ -287,38 +287,38 @@ defineExpose({ loading, saving })
 .grp-title {
   font-size: 15px;
   font-weight: 600;
-  color: #1f2329;
+  color: var(--ink-900);
 }
 
 .grp-sub {
   margin-left: 10px;
   font-size: 12px;
-  color: #8a919f;
+  color: var(--ink-500);
 }
 
 .item-label {
   font-size: 13px;
-  color: #1f2329;
+  color: var(--ink-900);
 }
 
 .item-hint {
   margin-top: 2px;
   font-size: 12px;
   line-height: 1.5;
-  color: #8a919f;
+  color: var(--ink-500);
 }
 
 .eff-val {
   font-size: 15px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: #1f2329;
+  color: var(--ink-900);
 }
 
 .eff-unit {
   margin-left: 2px;
   font-size: 12px;
-  color: #8a919f;
+  color: var(--ink-500);
 }
 
 .edit-row {
@@ -365,7 +365,7 @@ defineExpose({ loading, saving })
 .note-text code {
   padding: 1px 4px;
   border-radius: 3px;
-  background: #f2f3f5;
+  background: var(--ink-100);
   font-size: 11px;
 }
 

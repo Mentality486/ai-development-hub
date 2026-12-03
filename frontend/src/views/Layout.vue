@@ -1,39 +1,73 @@
 <template>
   <el-container class="layout">
-    <el-aside width="220px">
-      <div class="logo">🤖 AI 研发中枢</div>
-      <el-menu :default-active="route.path" router background-color="#1d2129" text-color="#c9cdd4" active-text-color="#409eff">
-        <el-menu-item index="/dashboard"><el-icon><DataBoard /></el-icon>系统首页</el-menu-item>
-        <el-menu-item index="/chat"><el-icon><ChatDotRound /></el-icon>跟小明说话</el-menu-item>
-        <el-menu-item index="/identity"><el-icon><Avatar /></el-icon>AI 身份</el-menu-item>
-        <el-menu-item index="/agents"><el-icon><Cpu /></el-icon>Agent 管理</el-menu-item>
-        <el-menu-item index="/agents/console"><el-icon><VideoPlay /></el-icon>执行台</el-menu-item>
-        <el-menu-item index="/agents/capabilities"><el-icon><SetUp /></el-icon>能力配置</el-menu-item>
-        <el-menu-item index="/tasks"><el-icon><Tickets /></el-icon>任务管理</el-menu-item>
-        <el-menu-item index="/projects"><el-icon><Folder /></el-icon>项目管理</el-menu-item>
-        <el-menu-item index="/wechat"><el-icon><ChatLineRound /></el-icon>微信连接</el-menu-item>
-        <el-menu-item index="/approvals"><el-icon><Stamp /></el-icon>审批中心</el-menu-item>
-        <el-menu-item index="/memories"><el-icon><Collection /></el-icon>记忆管理</el-menu-item>
-        <el-menu-item index="/monitor"><el-icon><TrendCharts /></el-icon>运行监控</el-menu-item>
-        <el-menu-item index="/usage"><el-icon><Coin /></el-icon>Token 用量</el-menu-item>
-        <el-menu-item index="/dispatch-rules"><el-icon><SetUp /></el-icon>调度规则</el-menu-item>
-        <el-menu-item index="/system-config"><el-icon><Setting /></el-icon>系统配置</el-menu-item>
-        <el-menu-item index="/audit"><el-icon><Document /></el-icon>操作日志</el-menu-item>
-        <el-menu-item v-if="auth.can('user:view')" index="/users"><el-icon><UserFilled /></el-icon>用户与角色</el-menu-item>
-      </el-menu>
+    <el-aside :width="asideWidth" class="aside" :class="{ 'is-collapsed': collapsed }">
+      <div class="brand" @click="collapsed = !collapsed">
+        <span class="brand__mark">中</span>
+        <span v-if="!collapsed" class="brand__text">
+          <b>AI 研发中枢</b>
+          <i>AI Development Hub</i>
+        </span>
+      </div>
+
+      <el-scrollbar class="nav-scroll">
+        <!--
+          菜单按"我在干什么"分组，而不是按模块罗列。
+          改造前是 17 个平级条目一气排到底：找「能力配置」要从头扫到尾，
+          而且「执行台」和「Agent 管理」摆在一起，看不出前者是后者的下钻。
+        -->
+        <el-menu
+          :default-active="route.path"
+          :collapse="collapsed"
+          :collapse-transition="false"
+          router
+          class="nav"
+        >
+          <template v-for="group in visibleGroups" :key="group.title">
+            <div v-if="!collapsed" class="nav__group">{{ group.title }}</div>
+            <div v-else class="nav__divider" />
+            <el-menu-item v-for="item in group.items" :key="item.path" :index="item.path">
+              <el-icon><component :is="item.icon" /></el-icon>
+              <template #title>{{ item.label }}</template>
+            </el-menu-item>
+          </template>
+        </el-menu>
+      </el-scrollbar>
+
+      <div class="aside__foot">
+        <button class="collapse-btn" :title="collapsed ? '展开侧栏' : '收起侧栏'" @click="collapsed = !collapsed">
+          <el-icon><component :is="collapsed ? Expand : Fold" /></el-icon>
+        </button>
+      </div>
     </el-aside>
-    <el-container>
-      <el-header>
-        <span>{{ (route.meta.title as string) || 'AI 研发中枢' }}</span>
-        <div class="header-right">
-          <el-tag v-if="auth.roleCodes.length" size="small" effect="plain" type="info">
-            {{ roleText }}
-          </el-tag>
-          <span>{{ auth.username }}</span>
-          <el-button text @click="logout">退出</el-button>
+
+    <el-container class="main-wrap">
+      <el-header class="header">
+        <div class="header__left">
+          <span class="header__title">{{ pageTitle }}</span>
+          <span v-if="pageDesc" class="header__desc">{{ pageDesc }}</span>
+        </div>
+        <div class="header__right">
+          <el-tooltip v-if="healthText" :content="healthText" placement="bottom">
+            <span class="health" :class="`health--${healthTone}`">
+              <i class="health__dot" />
+              {{ healthLabel }}
+            </span>
+          </el-tooltip>
+          <el-divider direction="vertical" />
+          <el-tag v-if="auth.roleCodes.length" size="small" effect="plain" type="info">{{ roleText }}</el-tag>
+          <div class="user">
+            <span class="user__avatar">{{ (auth.username || '?').slice(0, 1).toUpperCase() }}</span>
+            <span class="user__name">{{ auth.username }}</span>
+          </div>
+          <el-button text class="header__logout" @click="logout">退出</el-button>
         </div>
       </el-header>
-      <el-main><router-view /></el-main>
+
+      <el-main class="main">
+        <router-view v-slot="{ Component }">
+          <component :is="Component" class="fade-in" />
+        </router-view>
+      </el-main>
     </el-container>
 
     <!--
@@ -79,9 +113,13 @@
 
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { DataBoard, Cpu, SetUp, Setting, Tickets, Folder, VideoPlay, ChatDotRound, ChatLineRound, Stamp, Collection, TrendCharts, Document, UserFilled, Avatar, Coin } from '@element-plus/icons-vue'
+import {
+  DataBoard, Cpu, SetUp, Setting, Tickets, Folder, VideoPlay, ChatDotRound,
+  ChatLineRound, Stamp, Collection, TrendCharts, Document, UserFilled, Avatar,
+  Coin, Fold, Expand
+} from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { changeOwnPassword } from '@/api/user'
 
@@ -89,9 +127,95 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
-const ROLE_NAMES: Record<string, string> = {
-  ADMIN: '管理员', OPERATOR: '操作员', VIEWER: '只读'
+const collapsed = ref(false)
+const asideWidth = computed(() => (collapsed.value ? 'var(--sidebar-collapsed)' : 'var(--sidebar-width)'))
+
+/**
+ * 导航分组。
+ *
+ * <p>分成六组对应六种使用场景：看总体、指挥、干活、管理、追溯、设置。
+ * 「执行台」从原来的平级条目挪到「Agent」组里 —— 它是 Agent 的运行视图，
+ * 不是独立功能；「能力配置」同理。
+ */
+const GROUPS = [
+  {
+    title: '总览',
+    items: [
+      { path: '/dashboard', label: '系统首页', icon: DataBoard }
+    ]
+  },
+  {
+    title: '指挥',
+    items: [
+      { path: '/chat', label: '跟小明说话', icon: ChatDotRound },
+      { path: '/identity', label: 'AI 身份', icon: Avatar },
+      { path: '/wechat', label: '微信连接', icon: ChatLineRound }
+    ]
+  },
+  {
+    title: '干活',
+    items: [
+      { path: '/tasks', label: '任务管理', icon: Tickets },
+      { path: '/projects', label: '项目管理', icon: Folder }
+    ]
+  },
+  {
+    title: 'Agent',
+    items: [
+      { path: '/agents', label: 'Agent 管理', icon: Cpu },
+      { path: '/agents/console', label: '执行台', icon: VideoPlay },
+      { path: '/agents/capabilities', label: '能力配置', icon: SetUp }
+    ]
+  },
+  {
+    title: '追溯',
+    items: [
+      { path: '/approvals', label: '审批中心', icon: Stamp },
+      { path: '/memories', label: '记忆管理', icon: Collection },
+      { path: '/monitor', label: '运行监控', icon: TrendCharts },
+      { path: '/usage', label: 'Token 用量', icon: Coin },
+      { path: '/audit', label: '操作日志', icon: Document }
+    ]
+  },
+  {
+    title: '设置',
+    items: [
+      { path: '/dispatch-rules', label: '调度规则', icon: SetUp },
+      { path: '/system-config', label: '系统配置', icon: Setting },
+      { path: '/users', label: '用户与角色', icon: UserFilled, perm: 'user:view' }
+    ]
+  }
+]
+
+const visibleGroups = computed(() =>
+  GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !i.perm || auth.can(i.perm)) }))
+    .filter((g) => g.items.length)
+)
+
+const pageTitle = computed(() => (route.meta.title as string) || 'AI 研发中枢')
+const pageDesc = computed(() => (route.meta.desc as string) || '')
+
+/** 顶栏健康指示：只看后端是否可达，不阻塞页面。 */
+const healthTone = ref<'ok' | 'bad' | 'idle'>('idle')
+const healthLabel = computed(() =>
+  healthTone.value === 'ok' ? '服务正常' : healthTone.value === 'bad' ? '服务异常' : ''
+)
+const healthText = ref('')
+
+async function checkHealth() {
+  try {
+    const res = await fetch('/api/health', { signal: AbortSignal.timeout(4000) })
+    const body = await res.json()
+    const db = body?.data?.database === 'UP'
+    healthTone.value = db ? 'ok' : 'bad'
+    healthText.value = db ? 'Hub 与数据库均正常' : 'Hub 可达，但数据库不通'
+  } catch {
+    healthTone.value = 'bad'
+    healthText.value = '连不上 Hub 后端'
+  }
 }
+
+const ROLE_NAMES: Record<string, string> = { ADMIN: '管理员', OPERATOR: '操作员', VIEWER: '只读' }
 const roleText = computed(() => auth.roleCodes.map((c) => ROLE_NAMES[c] || c).join(' / '))
 
 // ---------------------------------------------------------------- 强制改密
@@ -133,13 +257,261 @@ function logout() {
   auth.logout()
   router.push('/login')
 }
+
+// 每 60 秒刷一次健康状态。间隔不能太短：这个接口会真的打数据库。
+checkHealth()
+const timer = setInterval(checkHealth, 60000)
+onUnmounted(() => clearInterval(timer))
 </script>
 
 <style scoped>
-.layout { height: 100%; }
-.el-aside { background: #1d2129; }
-.logo { height: 60px; line-height: 60px; text-align: center; color: #fff; font-weight: bold; font-size: 16px; border-bottom: 1px solid #30353d; }
-.el-header { background: #fff; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #e5e6eb; }
-.header-right { display: flex; align-items: center; gap: 12px; }
-.el-main { background: #f5f7fa; padding: 20px; }
+.layout {
+  height: 100%;
+}
+
+/* ------------------------------------------------------------------ 侧栏 */
+.aside {
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  transition: width 0.18s ease;
+  overflow: hidden;
+}
+
+.brand {
+  height: var(--header-height);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  flex: none;
+}
+.brand__mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px rgba(61, 106, 245, 0.28);
+}
+.brand__text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.brand__text b {
+  font-size: var(--text-base);
+  font-weight: 650;
+  color: var(--ink-900);
+  letter-spacing: -0.01em;
+}
+.brand__text i {
+  font-size: 10px;
+  font-style: normal;
+  color: var(--ink-400);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.nav-scroll {
+  flex: 1;
+  min-height: 0;
+}
+
+.nav {
+  border-right: none;
+  padding: var(--space-2) var(--space-2) var(--space-4);
+  --el-menu-bg-color: transparent;
+  --el-menu-hover-bg-color: var(--bg-hover);
+  --el-menu-text-color: var(--ink-600);
+  --el-menu-active-color: var(--brand-600);
+  --el-menu-item-height: 38px;
+}
+
+.nav__group {
+  padding: var(--space-3) var(--space-3) var(--space-1);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-400);
+  letter-spacing: 0.06em;
+}
+.nav__group:first-child {
+  padding-top: var(--space-1);
+}
+.nav__divider {
+  height: 1px;
+  margin: var(--space-2) var(--space-2);
+  background: var(--border);
+}
+
+.nav :deep(.el-menu-item) {
+  border-radius: var(--radius-sm);
+  margin-bottom: 1px;
+  font-size: var(--text-sm);
+}
+.nav :deep(.el-menu-item.is-active) {
+  background: var(--brand-50);
+  font-weight: 600;
+}
+.nav :deep(.el-menu-item.is-active)::before {
+  /* 左侧 3px 竖条：比只换颜色更容易一眼定位 */
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--brand-500);
+}
+.nav :deep(.el-menu-item .el-icon) {
+  font-size: 16px;
+  color: var(--ink-400);
+}
+.nav :deep(.el-menu-item.is-active .el-icon) {
+  color: var(--brand-600);
+}
+
+.aside__foot {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: var(--space-2);
+  display: flex;
+  justify-content: flex-end;
+}
+.is-collapsed .aside__foot {
+  justify-content: center;
+}
+.collapse-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-400);
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.collapse-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink-700);
+}
+
+/* ------------------------------------------------------------------ 顶栏 */
+.main-wrap {
+  min-width: 0;
+}
+
+.header {
+  height: var(--header-height);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 0 var(--space-5);
+  flex: none;
+}
+.header__left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.header__title {
+  font-size: var(--text-md);
+  font-weight: 650;
+  color: var(--ink-900);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.header__desc {
+  font-size: var(--text-xs);
+  color: var(--ink-400);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.header__right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.header__logout {
+  color: var(--ink-500);
+  font-size: var(--text-sm);
+}
+
+.health {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+}
+.health__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-400);
+}
+.health--ok .health__dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.12);
+}
+.health--ok {
+  color: var(--success-dark);
+  background: var(--success-bg);
+}
+.health--bad .health__dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
+}
+.health--bad {
+  color: var(--danger-dark);
+  background: var(--danger-bg);
+}
+
+.user {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.user__avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--brand-50);
+  color: var(--brand-600);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+.user__name {
+  font-size: var(--text-sm);
+  color: var(--ink-700);
+}
+
+/* ------------------------------------------------------------------ 内容区 */
+.main {
+  background: var(--bg-app);
+  padding: var(--space-5);
+  overflow-y: auto;
+}
 </style>

@@ -365,11 +365,11 @@ onBeforeUnmount(() => {
 .task-no {
   font-size: 15px;
   font-weight: 600;
-  color: #303133;
+  color: var(--ink-900);
 }
 .task-title {
   font-size: 13px;
-  color: #606266;
+  color: var(--ink-600);
 }
 .head-right {
   display: flex;
@@ -386,12 +386,12 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 .hint {
-  color: #909399;
+  color: var(--ink-500);
   font-size: 12px;
 }
 .quote {
-  background: #f5f7fa;
-  border-left: 3px solid #409eff;
+  background: var(--bg-subtle);
+  border-left: 3px solid var(--brand-500);
   padding: 10px 14px;
   border-radius: 4px;
   font-size: 13px;
@@ -403,25 +403,25 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.75;
-  color: #303133;
+  color: var(--ink-900);
   white-space: pre-wrap;
   word-break: break-word;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: #fafafa;
+  background: var(--bg-subtle);
   padding: 10px 12px;
   border-radius: 4px;
 }
 .analysis {
   font-size: 13px;
-  color: #606266;
+  color: var(--ink-600);
 }
 .lbl {
-  color: #909399;
+  color: var(--ink-500);
 }
 .dep {
   margin-left: 6px;
   font-size: 11px;
-  color: #e6a23c;
+  color: var(--warning);
 }
 .gates {
   display: flex;
@@ -435,13 +435,13 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 .gl {
-  color: #909399;
+  color: var(--ink-500);
 }
 .summary {
   margin: 0;
   font-size: 12.5px;
   line-height: 1.8;
-  color: #303133;
+  color: var(--ink-900);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -451,7 +451,7 @@ onBeforeUnmount(() => {
 }
 .agent-row {
   padding: 8px 0;
-  border-bottom: 1px dashed #ebeef5;
+  border-bottom: 1px dashed var(--border);
 }
 .agent-row:last-child {
   border-bottom: none;
@@ -469,12 +469,12 @@ onBeforeUnmount(() => {
 .ar-score {
   margin-left: auto;
   font-size: 12px;
-  color: #409eff;
+  color: var(--brand-500);
 }
 .ar-detail {
   margin-top: 4px;
   font-size: 11.5px;
-  color: #909399;
+  color: var(--ink-500);
   line-height: 1.6;
   word-break: break-word;
 }
@@ -487,7 +487,7 @@ onBeforeUnmount(() => {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .empty {
-  color: #a8abb2;
+  color: var(--ink-400);
   font-size: 13px;
   padding: 16px 0;
   text-align: center;
@@ -518,11 +518,11 @@ onBeforeUnmount(() => {
   color: #dcdcaa;
 }
 .link {
-  color: #409eff;
+  color: var(--brand-500);
   font-size: 12px;
 }
 .muted {
-  color: #909399;
+  color: var(--ink-500);
   font-size: 12px;
 }
 </style>

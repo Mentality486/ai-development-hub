@@ -10,15 +10,26 @@
         v-model="form.requirement"
         type="textarea"
         :rows="2"
+        resize="none"
         placeholder="例如：给 MathUtil 增加一个静态方法 multiply(int a,int b)，返回 a*b"
         @keydown.ctrl.enter="onCreate"
       />
       <div class="new-actions">
-        <el-select v-model="form.preferredAgentKey" clearable placeholder="不指定 Agent" style="width: 180px">
+        <el-select
+          v-model="form.preferredAgentKey"
+          clearable
+          placeholder="不指定 Agent"
+          class="new-actions__agent"
+        >
           <el-option v-for="a in dispatchable" :key="a.agentKey" :label="a.displayName" :value="a.agentKey" />
         </el-select>
-        <el-input v-model="form.cwd" placeholder="工作目录（留空用默认）" style="width: 320px" />
-        <el-button type="primary" :loading="creating" :disabled="!form.requirement.trim()" @click="onCreate">
+        <el-input v-model="form.cwd" placeholder="工作目录（留空用默认）" class="new-actions__cwd" />
+        <el-button
+          type="primary"
+          :loading="creating"
+          :disabled="!form.requirement.trim()"
+          @click="onCreate"
+        >
           创建任务
         </el-button>
         <span class="hint">Ctrl + Enter 提交</span>
@@ -30,18 +41,20 @@
       <template #header>
         <div class="list-head">
           <div class="tabs">
-            <span
+            <button
               v-for="t in tabs"
               :key="t.key"
               class="tab"
-              :class="{ active: filter === t.key }"
+              :class="{ 'is-active': filter === t.key }"
               @click="setFilter(t.key)"
             >
-              {{ t.label }}<em v-if="countOf(t.key)">{{ countOf(t.key) }}</em>
-            </span>
+              {{ t.label }}
+              <em v-if="countOf(t.key)">{{ countOf(t.key) }}</em>
+            </button>
           </div>
           <div class="head-right">
-            <span class="dispatcher" :class="{ off: !dispatcher.enabled }">
+            <span class="dispatcher" :class="{ 'is-off': !dispatcher.enabled }">
+              <i class="dispatcher__dot" />
               调度器 {{ dispatcher.enabled ? '运行中' : '已停用' }}
               <template v-if="dispatcher.inFlight">· 执行 {{ dispatcher.inFlight }}</template>
             </span>
@@ -50,69 +63,92 @@
         </div>
       </template>
 
-      <el-table :data="tasks" v-loading="loading" size="small" empty-text="还没有任务" @row-click="openDetail">
-        <el-table-column prop="taskNo" label="编号" width="110">
-          <template #default="{ row }"><code>{{ row.taskNo }}</code></template>
+      <el-table
+        :data="tasks"
+        v-loading="loading"
+        size="small"
+        empty-text="还没有任务"
+        row-key="taskNo"
+        @row-click="openDetail"
+      >
+        <el-table-column prop="taskNo" label="编号" width="112">
+          <template #default="{ row }">
+            <span class="mono">{{ row.taskNo }}</span>
+          </template>
         </el-table-column>
-        <el-table-column prop="title" label="任务" min-width="260" show-overflow-tooltip />
-        <el-table-column label="类型" width="100">
+        <el-table-column prop="title" label="任务" min-width="240" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="title-cell">{{ row.title }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="96">
           <template #default="{ row }">
             <span class="muted">{{ row.taskTypeLabel }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="复杂度" width="80">
+        <el-table-column label="复杂度" width="82">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.complexity === 'COMPLEX' ? 'danger' : row.complexity === 'MEDIUM' ? 'warning' : 'info'">
+            <el-tag
+              size="small"
+              effect="light"
+              :type="
+                row.complexity === 'COMPLEX' ? 'danger' : row.complexity === 'MEDIUM' ? 'warning' : 'info'
+              "
+            >
               {{ row.complexityLabel }}
             </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag size="small" :type="statusTagType(row.status)">{{ row.statusLabel }}</el-tag>
+            <el-tag size="small" effect="light" :type="statusTagType(row.status)">
+              {{ row.statusLabel }}
+            </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="执行 Agent" width="140">
+        <el-table-column label="执行 Agent" width="132">
           <template #default="{ row }">
             <span class="muted">{{ agentName(row.primaryAgentId) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="创建时间" width="150">
+        <el-table-column label="创建时间" width="146">
           <template #default="{ row }">
-            <span class="muted">{{ fmtTime(row.createdAt) }}</span>
+            <span class="muted time">{{ fmtTime(row.createdAt) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="190" align="right">
+        <el-table-column label="操作" width="128" align="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click.stop="openDetail(row)">详情</el-button>
-            <el-button
-              v-if="isActive(row.status)"
-              link
-              type="warning"
-              size="small"
-              @click.stop="onPause(row)"
-            >暂停</el-button>
-            <el-button
-              v-if="row.status === 'PAUSED'"
-              link
-              type="primary"
-              size="small"
-              @click.stop="onResume(row)"
-            >恢复</el-button>
-            <el-button
-              v-if="isActive(row.status) || row.status === 'PAUSED'"
-              link
-              type="danger"
-              size="small"
-              @click.stop="onCancel(row)"
-            >取消</el-button>
-            <el-button
-              v-if="row.status === 'FAILED' || row.status === 'CANCELLED'"
-              link
-              type="primary"
-              size="small"
-              @click.stop="onRetry(row)"
-            >重试</el-button>
+            <!--
+              以前一行的 5 个动作按钮全部平铺，宽屏下能占满 190px，
+              窄屏直接换行把表格撑高。主操作「详情」留在外面，
+              其余收进下拉 —— 同一时刻最多只有 2 个动作是有效的。
+            -->
+            <el-dropdown trigger="click" @command="(c: string) => onCommand(c, row)">
+              <el-button link size="small" class="more-btn" @click.stop>
+                更多
+                <el-icon><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="isActive(row.status)" command="pause">暂停</el-dropdown-item>
+                  <el-dropdown-item v-if="row.status === 'PAUSED'" command="resume">恢复</el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="row.status === 'FAILED' || row.status === 'CANCELLED'"
+                    command="retry"
+                  >
+                    重试
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    v-if="isActive(row.status) || row.status === 'PAUSED'"
+                    command="cancel"
+                    divided
+                  >
+                    <span class="danger-text">取消任务</span>
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>
@@ -124,6 +160,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowDown } from '@element-plus/icons-vue'
 import {
   cancelTask,
   createTask,
@@ -209,6 +246,14 @@ function setFilter(k: string) {
 
 function openDetail(row: TaskView) {
   router.push(`/tasks/${row.taskNo}`)
+}
+
+/** 下拉命令分发。放一个函数里做，比在模板里挂四个 handler 干净。 */
+function onCommand(cmd: string, row: TaskView) {
+  if (cmd === 'pause') onPause(row)
+  else if (cmd === 'resume') onResume(row)
+  else if (cmd === 'retry') onRetry(row)
+  else if (cmd === 'cancel') onCancel(row)
 }
 
 async function onCreate() {
@@ -300,74 +345,137 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .new-card {
-  margin-bottom: 16px;
+  margin-bottom: var(--space-4);
 }
 .new-head {
   display: flex;
   align-items: baseline;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+.new-head b {
+  font-size: var(--text-md);
+  color: var(--ink-900);
 }
 .new-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 10px;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
   flex-wrap: wrap;
 }
-.hint {
-  color: #909399;
-  font-size: 12px;
+.new-actions__agent {
+  width: 176px;
 }
+.new-actions__cwd {
+  width: 300px;
+}
+@media (max-width: 860px) {
+  .new-actions__agent,
+  .new-actions__cwd {
+    width: 100%;
+  }
+}
+
+.hint {
+  color: var(--ink-400);
+  font-size: var(--text-xs);
+}
+
 .list-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
+
+/* 筛选 tab：用真实的 button 而不是 span，键盘可聚焦 */
 .tabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   flex-wrap: wrap;
 }
 .tab {
-  padding: 4px 12px;
-  border-radius: 14px;
-  font-size: 13px;
-  color: #606266;
+  border: none;
+  background: transparent;
+  padding: 5px 11px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-sm);
+  color: var(--ink-600);
   cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+  font-family: inherit;
 }
 .tab:hover {
-  background: #f5f7fa;
+  background: var(--bg-hover);
 }
-.tab.active {
-  background: #ecf5ff;
-  color: #409eff;
+.tab.is-active {
+  background: var(--brand-50);
+  color: var(--brand-600);
   font-weight: 600;
 }
 .tab em {
   font-style: normal;
-  margin-left: 4px;
-  color: #a8abb2;
-  font-size: 12px;
+  margin-left: 5px;
+  color: var(--ink-400);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
+.tab.is-active em {
+  color: var(--brand-500);
+}
+
 .head-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .dispatcher {
-  font-size: 12px;
-  color: #67c23a;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  color: var(--success-dark);
+  background: var(--success-bg);
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
 }
-.dispatcher.off {
-  color: #f56c6c;
+.dispatcher__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
 }
+.dispatcher.is-off {
+  color: var(--ink-500);
+  background: var(--ink-100);
+}
+.dispatcher.is-off .dispatcher__dot {
+  background: var(--ink-400);
+}
+
 .muted {
-  color: #909399;
+  color: var(--ink-500);
+  font-size: var(--text-sm);
+}
+.title-cell {
+  color: var(--ink-800);
+}
+.time {
+  font-variant-numeric: tabular-nums;
+}
+.danger-text {
+  color: var(--danger);
+}
+.more-btn {
+  margin-left: 2px;
+}
+.more-btn :deep(.el-icon) {
+  margin-left: 2px;
   font-size: 12px;
 }
+
 :deep(.el-table__row) {
   cursor: pointer;
 }

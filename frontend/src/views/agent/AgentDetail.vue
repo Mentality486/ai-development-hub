@@ -167,14 +167,14 @@ onMounted(load)
 .title-row h2 { margin: 0; font-size: 18px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; }
 .dot { width: 10px; height: 10px; border-radius: 50%; }
-.dot-success { background: #00b42a; }
-.dot-warning { background: #ff7d00; }
-.dot-danger { background: #f53f3f; }
-.dot-info { background: #86909c; }
-code { background: #f2f3f5; padding: 1px 6px; border-radius: 3px; font-size: 12px; }
+.dot-success { background: var(--success); }
+.dot-warning { background: var(--warning); }
+.dot-danger { background: var(--danger); }
+.dot-info { background: var(--ink-500); }
+code { background: var(--ink-100); padding: 1px 6px; border-radius: 3px; font-size: 12px; }
 .code { font-size: 11px; }
-.tip { color: #86909c; font-size: 12px; margin-top: 10px; }
+.tip { color: var(--ink-500); font-size: 12px; margin-top: 10px; }
 .hist { display: flex; align-items: center; gap: 6px; }
-.from { color: #86909c; font-size: 12px; }
-.reason { color: #4e5969; font-size: 12px; margin-top: 4px; }
+.from { color: var(--ink-500); font-size: 12px; }
+.reason { color: var(--ink-600); font-size: 12px; margin-top: 4px; }
 </style>

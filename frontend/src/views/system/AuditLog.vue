@@ -366,19 +366,19 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 .stat {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 12px 16px;
-  background: #fff;
+  background: var(--bg-surface);
 }
 .stat.ok {
-  border-left: 3px solid #67c23a;
+  border-left: 3px solid var(--success);
 }
 .stat.warn {
-  border-left: 3px solid #e6a23c;
+  border-left: 3px solid var(--warning);
 }
 .stat.bad {
-  border-left: 3px solid #f56c6c;
+  border-left: 3px solid var(--danger);
 }
 .stat-num {
   font-size: 24px;
@@ -387,19 +387,19 @@ onMounted(() => {
 }
 .stat-label {
   font-size: 12px;
-  color: #606266;
+  color: var(--ink-600);
   margin-top: 2px;
 }
 .stat-hint {
   font-size: 11px;
-  color: #a8abb2;
+  color: var(--ink-400);
   margin-top: 2px;
   min-height: 14px;
 }
 
 .denied-box {
-  border: 1px solid #fde2e2;
-  background: #fef0f0;
+  border: 1px solid var(--danger-bg);
+  background: var(--danger-bg);
   border-radius: 6px;
   padding: 10px 14px;
   margin-bottom: 16px;
@@ -407,7 +407,7 @@ onMounted(() => {
 .db-title {
   font-size: 13px;
   font-weight: 600;
-  color: #c45656;
+  color: var(--danger-dark);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -420,15 +420,15 @@ onMounted(() => {
 }
 .db-item {
   font-size: 12px;
-  color: #606266;
+  color: var(--ink-600);
 }
 .db-item b {
-  color: #c45656;
+  color: var(--danger-dark);
 }
 .db-hint {
   margin-top: 6px;
   font-size: 11px;
-  color: #909399;
+  color: var(--ink-500);
 }
 
 .bar {
@@ -445,26 +445,26 @@ onMounted(() => {
 }
 
 .muted {
-  color: #c0c4cc;
+  color: var(--ink-300);
 }
 .fail {
-  color: #f56c6c;
+  color: var(--danger);
 }
 
 .d-section {
   margin: 18px 0 6px;
   font-size: 13px;
   font-weight: 600;
-  color: #303133;
+  color: var(--ink-900);
 }
 .d-text {
   font-size: 13px;
-  color: #606266;
+  color: var(--ink-600);
   white-space: pre-wrap;
   word-break: break-all;
 }
 .d-detail {
-  background: #f5f7fa;
+  background: var(--bg-subtle);
   border-radius: 4px;
   padding: 10px 12px;
   font-size: 12px;

@@ -1,0 +1,345 @@
+/**
+ * 基础层：把 Element Plus 的调色板挂到我们的令牌上，再补几条全局规则。
+ *
+ * <p>这是本次改造里<b>性价比最高</b>的一处：Element Plus 全量引入后，
+ * 所有按钮、标签、输入框、分页、表格都读 --el-* 变量。只改这一层，
+ * 21 个页面立刻从"默认蓝灰"变成统一品牌色，而不用逐个页面改模板。
+ *
+ * <p>反过来，如果只在各页面写 <style scoped> 覆写，会变成 21 份各自为政的
+ * 补丁 —— 那正是改造前 300 多处硬编码颜色的由来。
+ */
+
+/* ------------------------------------------------------------------ Element Plus 变量映射 */
+:root {
+  /* 主色阶：EP 需要 3/5/7/8/9 五档浅色用于 hover、选中底、禁用 */
+  --el-color-primary: var(--brand-500);
+  --el-color-primary-light-3: #6b8ef8;
+  --el-color-primary-light-5: #8fa9fa;
+  --el-color-primary-light-7: #b8c7fc;
+  --el-color-primary-light-8: #d3dcfd;
+  --el-color-primary-light-9: var(--brand-50);
+  --el-color-primary-dark-2: var(--brand-600);
+
+  --el-color-success: var(--success);
+  --el-color-success-light-9: var(--success-bg);
+  --el-color-warning: var(--warning);
+  --el-color-warning-light-9: var(--warning-bg);
+  --el-color-danger: var(--danger);
+  --el-color-danger-light-9: var(--danger-bg);
+  --el-color-error: var(--danger);
+  --el-color-error-light-9: var(--danger-bg);
+  --el-color-info: var(--info);
+  --el-color-info-light-9: var(--info-bg);
+
+  /* 文字：EP 的四档正好对应我们的四档灰 */
+  --el-text-color-primary: var(--ink-900);
+  --el-text-color-regular: var(--ink-700);
+  --el-text-color-secondary: var(--ink-500);
+  --el-text-color-placeholder: var(--ink-400);
+  --el-text-color-disabled: var(--ink-400);
+
+  /* 描边 */
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
+  --el-border-color-extra-light: var(--ink-100);
+  --el-border-color-dark: var(--border-strong);
+  --el-border-color-hover: var(--border-strong);
+
+  /* 填充 */
+  --el-fill-color: var(--ink-100);
+  --el-fill-color-light: var(--bg-subtle);
+  --el-fill-color-lighter: var(--ink-50);
+  --el-fill-color-blank: var(--bg-surface);
+  --el-bg-color: var(--bg-surface);
+  --el-bg-color-page: var(--bg-app);
+  --el-bg-color-overlay: var(--bg-surface);
+
+  /* 圆角统一到 8px，比 EP 默认的 4px 更贴现代后台 */
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 6px;
+  --el-border-radius-round: var(--radius-full);
+
+  --el-font-family: var(--font-sans);
+  --el-font-size-base: var(--text-base);
+
+  --el-box-shadow-light: var(--shadow-sm);
+  --el-box-shadow: var(--shadow-md);
+  --el-box-shadow-dark: var(--shadow-lg);
+}
+
+/* ------------------------------------------------------------------ 全局基础 */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-app);
+  color: var(--ink-700);
+  font-size: var(--text-base);
+  line-height: 1.6;
+  /* 中文字体在小字号下容易发虚，压一点字重变化 */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 数字对齐：表格里的编号、时间、成功率不跳动 */
+.tabular,
+.el-table td .cell {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 滚动条：默认的 Windows 宽条在深色侧栏上很突兀 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-300) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--ink-300);
+  border-radius: var(--radius-full);
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-400);
+}
+
+/* ------------------------------------------------------------------ 卡片
+   统一卡片的视觉语言：白底 + 1px 描边 + 10px 圆角，不靠阴影分层。
+   项目里 21 个页面几乎每页都有 el-card，全部覆写在这里。 */
+.el-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: none !important;
+  transition: border-color 0.16s ease;
+}
+.el-card__header {
+  border-bottom: 1px solid var(--border);
+  padding: var(--space-3) var(--space-4);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+
+/* ------------------------------------------------------------------ 表格
+   去掉 EP 默认的实线网格，改成"只有行分隔线"，密度提高一档。 */
+.el-table {
+  --el-table-border-color: var(--border);
+  --el-table-header-bg-color: var(--bg-subtle);
+  --el-table-row-hover-bg-color: var(--bg-hover);
+  font-size: var(--text-sm);
+}
+.el-table th.el-table__cell {
+  background: var(--bg-subtle);
+  color: var(--ink-600);
+  font-weight: 600;
+  font-size: var(--text-xs);
+  letter-spacing: 0.02em;
+  height: 38px;
+  padding: 0;
+}
+.el-table td.el-table__cell {
+  padding: 9px 0;
+  color: var(--ink-700);
+}
+.el-table__inner-wrapper::before {
+  /* EP 在表格底部画一条 1px 的伪元素，和容器描边重叠 */
+  display: none;
+}
+
+/* ------------------------------------------------------------------ 标签
+   EP 的 tag 默认是浅底 + 同色文字，这里保持，但把圆角改成胶囊。 */
+.el-tag {
+  border-radius: var(--radius-full);
+  font-weight: 500;
+  /* 纯大写英文标签（ONLINE / FAILED）需要一点字距才好读 */
+  letter-spacing: 0.01em;
+}
+
+/* ------------------------------------------------------------------ 按钮 */
+.el-button {
+  font-weight: 500;
+}
+.el-button--primary {
+  box-shadow: 0 1px 2px rgba(61, 106, 245, 0.2);
+}
+/* 表格行内的文字按钮：默认有 8px 水平内边距，一行放三个就挤 */
+.el-table .el-button.is-text {
+  padding: 0 var(--space-1);
+  height: auto;
+}
+
+/* ------------------------------------------------------------------ 输入类 */
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  box-shadow: 0 0 0 1px var(--border) inset;
+  transition: box-shadow 0.16s ease;
+}
+.el-input__wrapper:hover,
+.el-textarea__inner:hover,
+.el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--border-strong) inset;
+}
+
+/* ------------------------------------------------------------------ 弹层 */
+.el-dialog {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+.el-dialog__header {
+  padding: var(--space-4) var(--space-5) var(--space-3);
+  margin-right: 0;
+  border-bottom: 1px solid var(--border);
+}
+.el-dialog__title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+.el-dialog__body {
+  padding: var(--space-5);
+}
+.el-drawer__header {
+  margin-bottom: 0;
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border);
+  color: var(--ink-900);
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ 提示条
+   EP 的 el-alert 每页都在用，默认的浅底配深色文字在 #fff 卡片上偏灰。 */
+.el-alert {
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+}
+.el-alert__title {
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+.el-alert__description {
+  font-size: var(--text-sm);
+  margin: var(--space-1) 0 0;
+}
+
+/* ------------------------------------------------------------------ 空状态 */
+.el-empty {
+  padding: var(--space-8) 0;
+}
+.el-empty__description p {
+  color: var(--ink-500);
+  font-size: var(--text-sm);
+}
+
+/* ------------------------------------------------------------------ 描述列表
+   ProjectList / AgentDetail / TaskDetail 大量用它，默认 label 太窄会换行。 */
+.el-descriptions__label.el-descriptions__cell.is-bordered-label {
+  background: var(--bg-subtle);
+  color: var(--ink-500);
+  font-weight: 500;
+  font-size: var(--text-sm);
+}
+.el-descriptions__content.el-descriptions__cell.is-bordered-content {
+  color: var(--ink-700);
+}
+
+/* ------------------------------------------------------------------ 通用工具类
+   只加真正重复出现的：页头、区块标题、等宽小字、次要说明。 */
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.page-head__title {
+  font-size: var(--text-lg);
+  font-weight: 650;
+  color: var(--ink-900);
+  letter-spacing: -0.01em;
+}
+.page-head__desc {
+  font-size: var(--text-sm);
+  color: var(--ink-500);
+  margin-top: 2px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.muted {
+  color: var(--ink-500);
+}
+.muted-sm {
+  color: var(--ink-500);
+  font-size: var(--text-sm);
+}
+
+/* 长路径、错误信息这类需要换行又需要等宽的场合 */
+.pre-wrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+/* 平滑出现，避免页面切换时内容"闪一下" */
+.fade-in {
+  animation: fade-in 0.18s ease;
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 尊重系统的"减少动态效果"设置 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ------------------------------------------------------------------ 响应式
+   驾驶舱场景（平板/手机看进度）之前完全没考虑：1600px 定宽画布，
+   窗口一窄就横向滚动。这里给最基本的自适应。 */
+@media (max-width: 1280px) {
+  :root {
+    --sidebar-width: 200px;
+  }
+}
+
+@media (max-width: 960px) {
+  :root {
+    --sidebar-width: var(--sidebar-collapsed);
+  }
+  /* 窄屏下多列卡片堆成一列 */
+  .el-row {
+    row-gap: var(--space-3);
+  }
+}

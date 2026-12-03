@@ -285,24 +285,24 @@ onMounted(load)
   line-height: 1.8;
 }
 .acard {
-  background: #fff;
-  border: 1px solid #ebeef5;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
   border-left-width: 4px;
   border-radius: 8px;
   padding: 14px 16px;
   margin-bottom: 12px;
 }
 .acard.risk-critical {
-  border-left-color: #f56c6c;
+  border-left-color: var(--danger);
 }
 .acard.risk-high {
-  border-left-color: #e6a23c;
+  border-left-color: var(--warning);
 }
 .acard.risk-medium {
-  border-left-color: #409eff;
+  border-left-color: var(--brand-500);
 }
 .acard.risk-low {
-  border-left-color: #909399;
+  border-left-color: var(--ink-500);
 }
 .ac-head {
   display: flex;
@@ -318,7 +318,7 @@ onMounted(load)
 }
 .ac-no {
   font-family: monospace;
-  color: #909399;
+  color: var(--ink-500);
   font-size: 12px;
 }
 .ac-name {
@@ -331,15 +331,15 @@ onMounted(load)
   flex-wrap: wrap;
   margin-top: 10px;
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-500);
 }
 .ac-meta .warn {
-  color: #e6a23c;
+  color: var(--warning);
 }
 .ac-detail {
   margin-top: 10px;
   padding: 10px 12px;
-  background: #f5f7fa;
+  background: var(--bg-subtle);
   border-radius: 6px;
   font-size: 12px;
   line-height: 1.7;
@@ -351,12 +351,12 @@ onMounted(load)
 .ac-rule {
   margin-top: 8px;
   font-size: 12px;
-  color: #e6a23c;
+  color: var(--warning);
 }
 .ac-note {
   margin-top: 8px;
   font-size: 12px;
-  color: #606266;
+  color: var(--ink-600);
 }
 .ac-actions {
   margin-top: 12px;
@@ -370,17 +370,17 @@ onMounted(load)
 }
 .tl-op {
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-500);
 }
 .tl-note {
   font-size: 12px;
-  color: #606266;
+  color: var(--ink-600);
   margin-top: 4px;
 }
 .tiny {
   font-size: 12px;
 }
 .muted {
-  color: #909399;
+  color: var(--ink-500);
 }
 </style>

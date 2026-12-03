@@ -586,25 +586,25 @@ async function onDeleteModel(m: ModelItem) {
 @media (max-width: 1100px) { .grid { grid-template-columns: 1fr; } }
 .who { display: flex; gap: 14px; align-items: center; }
 .avatar {
-  width: 56px; height: 56px; border-radius: 50%; background: #409eff; color: #fff;
+  width: 56px; height: 56px; border-radius: 50%; background: var(--brand-500); color: var(--bg-surface);
   display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 600;
   flex-shrink: 0;
 }
 .who-name { font-size: 18px; font-weight: 600; }
-.who-pos { color: #606266; font-size: 13px; margin-top: 2px; }
-.who-no { color: #909399; font-size: 12px; margin-top: 4px; }
+.who-pos { color: var(--ink-600); font-size: 13px; margin-top: 2px; }
+.who-no { color: var(--ink-500); font-size: 12px; margin-top: 4px; }
 .card-hd { display: flex; justify-content: space-between; align-items: center; }
 .field { margin-bottom: 12px; }
-.field-lb { display: block; font-size: 12px; color: #909399; margin-bottom: 4px; }
+.field-lb { display: block; font-size: 12px; color: var(--ink-500); margin-bottom: 4px; }
 .opt { display: flex; justify-content: space-between; gap: 12px; }
-.opt-note { color: #a8abb2; font-size: 12px; }
-.tip { color: #909399; font-size: 12px; margin-top: 6px; line-height: 1.6; }
-.tiny { color: #a8abb2; font-size: 12px; font-weight: normal; }
+.opt-note { color: var(--ink-400); font-size: 12px; }
+.tip { color: var(--ink-500); font-size: 12px; margin-top: 6px; line-height: 1.6; }
+.tiny { color: var(--ink-400); font-size: 12px; font-weight: normal; }
 .test-row { display: flex; gap: 8px; margin-top: 10px; }
 .file-meta { margin-bottom: 6px; }
-.file-meta code { color: #909399; font-size: 12px; }
-.file-hint { color: #606266; font-size: 12px; margin-bottom: 8px; }
+.file-meta code { color: var(--ink-500); font-size: 12px; }
+.file-hint { color: var(--ink-600); font-size: 12px; margin-bottom: 8px; }
 .file-actions { margin-top: 10px; display: flex; gap: 8px; }
-.dlg-tip { color: #909399; font-size: 12px; margin-top: 10px; line-height: 1.7; }
-.dlg-tip code { background: #f5f7fa; padding: 1px 4px; border-radius: 3px; }
+.dlg-tip { color: var(--ink-500); font-size: 12px; margin-top: 10px; line-height: 1.7; }
+.dlg-tip code { background: var(--bg-subtle); padding: 1px 4px; border-radius: 3px; }
 </style>

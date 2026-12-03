@@ -433,12 +433,12 @@ onBeforeUnmount(closeStream)
   align-items: center;
 }
 .warn-line {
-  color: #e6a23c;
+  color: var(--warning);
   font-size: 12px;
   line-height: 1.6;
 }
 .hint-line {
-  color: #909399;
+  color: var(--ink-500);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -452,7 +452,7 @@ onBeforeUnmount(closeStream)
   padding: 12px 16px;
 }
 .empty {
-  color: #a8abb2;
+  color: var(--ink-400);
   font-size: 13px;
   padding: 24px 0;
   text-align: center;
@@ -465,10 +465,10 @@ onBeforeUnmount(closeStream)
   border: 1px solid transparent;
 }
 .run-item:hover {
-  background: #f5f7fa;
+  background: var(--bg-subtle);
 }
 .run-item.active {
-  background: #ecf5ff;
+  background: var(--brand-50);
   border-color: #b3d8ff;
 }
 .run-line1 {
@@ -479,7 +479,7 @@ onBeforeUnmount(closeStream)
 }
 .run-prompt {
   font-size: 12px;
-  color: #606266;
+  color: var(--ink-600);
   margin: 4px 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -489,14 +489,14 @@ onBeforeUnmount(closeStream)
   display: flex;
   gap: 12px;
   font-size: 12px;
-  color: #a8abb2;
+  color: var(--ink-400);
 }
 
 .stat-row {
   margin-bottom: 12px;
 }
 .stat {
-  background: #f7f9fc;
+  background: var(--bg-subtle);
   border-radius: 6px;
   padding: 10px;
   text-align: center;
@@ -504,17 +504,17 @@ onBeforeUnmount(closeStream)
 .stat-val {
   font-size: 20px;
   font-weight: 600;
-  color: #303133;
+  color: var(--ink-900);
 }
 .stat-val.ok {
-  color: #67c23a;
+  color: var(--success);
 }
 .stat-val.bad {
-  color: #f56c6c;
+  color: var(--danger);
 }
 .stat-lb {
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-500);
   margin-top: 2px;
 }
 
@@ -529,36 +529,36 @@ onBeforeUnmount(closeStream)
 .block-title {
   font-size: 13px;
   font-weight: 600;
-  color: #303133;
+  color: var(--ink-900);
   margin-bottom: 6px;
 }
 .tiny {
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-500);
 }
 .prompt-text {
-  background: #f7f9fc;
-  border-left: 3px solid #409eff;
+  background: var(--bg-subtle);
+  border-left: 3px solid var(--brand-500);
   padding: 8px 12px;
   font-size: 13px;
-  color: #303133;
+  color: var(--ink-900);
   white-space: pre-wrap;
   word-break: break-word;
 }
 .output-text {
-  background: #f0f9eb;
-  border-left: 3px solid #67c23a;
+  background: var(--success-bg);
+  border-left: 3px solid var(--success);
   padding: 8px 12px;
   font-size: 13px;
   white-space: pre-wrap;
   word-break: break-word;
 }
 .error-text {
-  background: #fef0f0;
-  border-left: 3px solid #f56c6c;
+  background: var(--danger-bg);
+  border-left: 3px solid var(--danger);
   padding: 8px 12px;
   font-size: 13px;
-  color: #c45656;
+  color: var(--danger-dark);
   white-space: pre-wrap;
   word-break: break-word;
 }

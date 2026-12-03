@@ -1,0 +1,106 @@
+/**
+ * 设计令牌。
+ *
+ * <p><b>为什么要有这个文件</b>：改造前全项目手工写死了 300 多处颜色，而且混着两套色板
+ * —— Element Plus 的 #909399/#606266/#409eff 和 Arco 的 #86909c/#4e5969/#1d2129。
+ * 同一个"次要文字"在不同页面是三种灰，同一个"危险"是 #f56c6c 和 #f53f3f 两种红。
+ * 这不是审美问题：用户看到"红色"时会判断"出事了"，两套红让人分不清哪个更严重。
+ *
+ * <p>规则：组件里<b>不要再写颜色字面量</b>，一律 var(--xxx)。
+ * 只有极少数需要动态拼接的场景（ECharts 配置、canvas）才允许读 token 后传进去。
+ */
+
+:root {
+  /* ---------------------------------------------------------------- 品牌色
+     六档，够用且不至于失控。500 是主色，600 是 hover，700 是 active。 */
+  --brand-50: #eef3ff;
+  --brand-100: #dfe8ff;
+  --brand-200: #c3d3ff;
+  --brand-500: #3d6af5;
+  --brand-600: #2f57db;
+  --brand-700: #2745b0;
+
+  /* ---------------------------------------------------------------- 中性色
+     统一到 slate 系。原来 EP 的 #303133/#606266/#909399/#c0c4cc 和
+     Arco 的 #1d2129/#4e5969/#86909c/#c9cdd4 是两套，这里只留一套。 */
+  --ink-900: #0f172a; /* 标题 */
+  --ink-800: #1e293b;
+  --ink-700: #334155; /* 正文 */
+  --ink-600: #475569; /* 次要正文 */
+  --ink-500: #64748b; /* 辅助说明 */
+  --ink-400: #94a3b8; /* 占位、禁用 */
+  --ink-300: #cbd5e1; /* 分隔线（重） */
+  --ink-200: #e2e8f0; /* 分隔线 */
+  --ink-100: #f1f5f9; /* 浅底 */
+  --ink-50: #f8fafc; /* 更浅底 */
+
+  /* ---------------------------------------------------------------- 语义色
+     每个语义只给三档：浅底（tag/banner）、主色、深色（hover/文字）。 */
+  --success-bg: #e8f7ee;
+  --success: #16a34a;
+  --success-dark: #15803d;
+
+  --warning-bg: #fef6e7;
+  --warning: #d97706;
+  --warning-dark: #b45309;
+
+  --danger-bg: #fdecec;
+  --danger: #dc2626;
+  --danger-dark: #b91c1c;
+
+  --info-bg: #eff2f7;
+  --info: #64748b;
+  --info-dark: #475569;
+
+  /* ---------------------------------------------------------------- 表面与描边 */
+  --bg-app: #f5f7fb; /* 内容区背景 */
+  --bg-surface: #ffffff; /* 卡片 */
+  --bg-subtle: #f8fafc; /* 表头、只读块 */
+  --bg-hover: #f1f5f9;
+  --border: #e4e9f2;
+  --border-strong: #d3dae6;
+
+  /* ---------------------------------------------------------------- 圆角 */
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --radius-full: 999px;
+
+  /* ---------------------------------------------------------------- 阴影
+     克制。卡片默认几乎不用阴影，靠描边分层；只有浮起（悬停、弹层）才加。 */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.1), 0 2px 8px rgba(15, 23, 42, 0.05);
+
+  /* ---------------------------------------------------------------- 间距
+     4 的倍数。组件里 padding: 20px 这种散值逐步改成 var(--space-5)。 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* ---------------------------------------------------------------- 字号 */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-2xl: 28px;
+  --text-3xl: 34px;
+
+  /* ---------------------------------------------------------------- 布局尺寸 */
+  --sidebar-width: 232px;
+  --sidebar-collapsed: 64px;
+  --header-height: 56px;
+
+  /* ---------------------------------------------------------------- 字体 */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+}

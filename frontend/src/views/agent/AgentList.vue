@@ -287,26 +287,26 @@ onMounted(async () => {
 <style scoped>
 .bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }
 .bar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.hint { color: #86909c; font-size: 13px; }
+.hint { color: var(--ink-500); font-size: 13px; }
 .agent-card { margin-bottom: 16px; }
 .agent-card.disabled { opacity: 0.6; }
 .card-head { display: flex; align-items: center; justify-content: space-between; }
 .name { display: flex; align-items: center; gap: 8px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.dot-success { background: #00b42a; }
-.dot-warning { background: #ff7d00; }
-.dot-danger { background: #f53f3f; }
-.dot-info { background: #86909c; }
-.dot-disabled { background: #c9cdd4; }
-.kv { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #4e5969; margin-bottom: 6px; }
-.kv > span:first-child { color: #86909c; min-width: 44px; }
-.kv code { background: #f2f3f5; padding: 1px 6px; border-radius: 3px; font-size: 12px; }
-.tiny { color: #a9aeb8; font-size: 12px; }
-.path { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #86909c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dot-success { background: var(--success); }
+.dot-warning { background: var(--warning); }
+.dot-danger { background: var(--danger); }
+.dot-info { background: var(--ink-500); }
+.dot-disabled { background: var(--ink-300); }
+.kv { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-600); margin-bottom: 6px; }
+.kv > span:first-child { color: var(--ink-500); min-width: 44px; }
+.kv code { background: var(--ink-100); padding: 1px 6px; border-radius: 3px; font-size: 12px; }
+.tiny { color: var(--ink-400); font-size: 12px; }
+.path { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--ink-500); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .actions { display: flex; gap: 8px; margin-top: 12px; }
-.ok { color: #00b42a; }
-.warn { color: #ff7d00; }
+.ok { color: var(--success); }
+.warn { color: var(--warning); }
 .checks { font-size: 13px; line-height: 1.9; }
 .check-line { display: flex; gap: 8px; }
-.idx { color: #409eff; font-weight: 600; flex: 0 0 16px; }
+.idx { color: var(--brand-500); font-weight: 600; flex: 0 0 16px; }
 </style>

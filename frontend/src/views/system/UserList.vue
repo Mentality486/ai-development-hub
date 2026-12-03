@@ -705,12 +705,12 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
  */
 .user-cell { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
 .user-cell > * { flex: none; }
-.muted { color: #909399; font-size: 12px; }
-.hint { color: #909399; font-size: 12px; margin-top: 4px; }
+.muted { color: var(--ink-500); font-size: 12px; }
+.hint { color: var(--ink-500); font-size: 12px; margin-top: 4px; }
 .perm-box { max-height: 380px; overflow-y: auto; width: 100%; }
 .perm-group { margin-bottom: 14px; }
-.perm-group-title { font-weight: 600; font-size: 13px; margin-bottom: 4px; color: #303133; }
-.perm-code { color: #c0c4cc; font-size: 11px; margin-left: 4px; }
+.perm-group-title { font-weight: 600; font-size: 13px; margin-bottom: 4px; color: var(--ink-900); }
+.perm-code { color: var(--ink-300); font-size: 11px; margin-left: 4px; }
 .opt { display: flex; justify-content: space-between; gap: 12px; }
-.opt-note { color: #909399; font-size: 12px; }
+.opt-note { color: var(--ink-500); font-size: 12px; }
 </style>

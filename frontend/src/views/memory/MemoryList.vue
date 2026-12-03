@@ -392,7 +392,7 @@ onMounted(reload)
   border-radius: 8px;
   padding: 14px 16px;
   margin-bottom: 12px;
-  background: #fff;
+  background: var(--bg-surface);
 }
 .mcard.archived {
   opacity: 0.62;

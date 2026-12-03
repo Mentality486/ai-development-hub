@@ -115,9 +115,9 @@ onMounted(load)
 <style scoped>
 .head { display: flex; align-items: center; justify-content: space-between; }
 .head-right { display: flex; align-items: center; gap: 12px; }
-.hint { color: #86909c; font-size: 12px; }
+.hint { color: var(--ink-500); font-size: 12px; }
 .cap-name { font-weight: 500; }
-.cap-code { color: #a9aeb8; font-size: 11px; font-family: ui-monospace, Menlo, monospace; }
+.cap-code { color: var(--ink-400); font-size: 11px; font-family: ui-monospace, Menlo, monospace; }
 .cell { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .foot { margin-top: 12px; }
 </style>

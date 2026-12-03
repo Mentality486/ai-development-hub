@@ -957,7 +957,7 @@ onUnmounted(stopPoll)
   gap: 10px;
 }
 .hint {
-  color: #606266;
+  color: var(--ink-600);
   font-size: 13px;
 }
 .grid {
@@ -966,16 +966,16 @@ onUnmounted(stopPoll)
   gap: 16px;
 }
 .card {
-  background: #fff;
+  background: var(--bg-surface);
   border-radius: 8px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--border);
 }
 .card-hd {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 12px 16px;
-  border-bottom: 1px solid #f2f6fc;
+  border-bottom: 1px solid var(--brand-50);
   font-weight: 600;
   font-size: 14px;
 }
@@ -991,21 +991,21 @@ onUnmounted(stopPoll)
 }
 .kv > span:first-child {
   flex: 0 0 92px;
-  color: #909399;
+  color: var(--ink-500);
 }
 .ok {
-  color: #67c23a;
+  color: var(--success);
 }
 .bad {
-  color: #f56c6c;
+  color: var(--danger);
 }
 .tip {
   margin-top: 10px;
   padding: 8px 10px;
-  background: #fdf6ec;
+  background: var(--warning-bg);
   border-radius: 6px;
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-500);
   line-height: 1.6;
 }
 .alert-body {
@@ -1016,7 +1016,7 @@ onUnmounted(stopPoll)
   font-size: 12px;
 }
 .muted {
-  color: #909399;
+  color: var(--ink-500);
 }
 .msg {
   margin-bottom: 14px;
@@ -1025,10 +1025,10 @@ onUnmounted(stopPoll)
   max-width: 92%;
 }
 .msg-in {
-  background: #f4f4f5;
+  background: var(--ink-100);
 }
 .msg-out {
-  background: #ecf5ff;
+  background: var(--brand-50);
   margin-left: auto;
 }
 .msg-hd {
@@ -1037,7 +1037,7 @@ onUnmounted(stopPoll)
   align-items: center;
   margin-bottom: 6px;
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-500);
 }
 .msg-body {
   font-size: 13px;
@@ -1070,9 +1070,9 @@ onUnmounted(stopPoll)
   width: 180px;
   height: 180px;
   object-fit: contain;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--border);
   border-radius: 6px;
-  background: #fff;
+  background: var(--bg-surface);
 }
 .qr-fallback {
   max-width: 320px;
@@ -1081,8 +1081,8 @@ onUnmounted(stopPoll)
   display: block;
   word-break: break-all;
   font-size: 11px;
-  color: #606266;
-  background: #f5f7fa;
+  color: var(--ink-600);
+  background: var(--bg-subtle);
   padding: 6px 8px;
   border-radius: 4px;
 }
@@ -1098,7 +1098,7 @@ onUnmounted(stopPoll)
   word-break: break-all;
 }
 .copyable:hover {
-  color: #409eff;
+  color: var(--brand-500);
   text-decoration: underline;
 }
 </style>

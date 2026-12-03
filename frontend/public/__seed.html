@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>seed</title>
+</head>
+<body>
+  <!--
+    截图专用：先用真实接口登录，把令牌塞进 localStorage，再跳到目标路由。
+    没有它，无头浏览器每次都截到登录页。
+    这个文件只用于本地截图验证，不属于产品功能。
+  -->
+  <script>
+    (async function () {
+      const q = new URLSearchParams(location.search)
+      const next = q.get('next') || '/dashboard'
+      const u = q.get('u') || 'admin'
+      const p = q.get('p') || 'admin123'
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: u, password: p })
+        })
+        const body = await res.json()
+        if (body && body.code === 0 && body.data && body.data.token) {
+          const u2 = body.data.user || {}
+          localStorage.setItem('aihub_token', body.data.token)
+          // auth store 里 aihub_user 存的是显示名纯字符串
+          localStorage.setItem('aihub_user', u2.displayName || u2.username || 'admin')
+          localStorage.setItem('aihub_uid', String(u2.id || ''))
+        } else {
+          document.title = 'seed failed: ' + JSON.stringify(body)
+        }
+      } catch (e) {
+        document.title = 'seed error: ' + e
+      }
+      location.replace(next)
+    })()
+  </script>
+</body>
+</html>
