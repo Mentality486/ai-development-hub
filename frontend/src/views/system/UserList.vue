@@ -850,22 +850,22 @@ const boundCount = computed(() => users.value.filter((u) => boundByUser.value.ge
   justify-content: center;
   font-size: var(--text-xs);
   font-weight: 600;
-  color: #fff;
+  color: var(--bg-surface);
 }
 .avatar--a {
-  background: linear-gradient(135deg, #3d6af5, #2745b0);
+  background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
 }
 .avatar--b {
-  background: linear-gradient(135deg, #16a34a, #15803d);
+  background: linear-gradient(135deg, var(--success), var(--success-dark));
 }
 .avatar--c {
-  background: linear-gradient(135deg, #d97706, #b45309);
+  background: linear-gradient(135deg, var(--warning), var(--warning-dark));
 }
 .avatar--d {
-  background: linear-gradient(135deg, #7c3aed, #5b21b6);
+  background: linear-gradient(135deg, var(--violet-500), var(--violet-700));
 }
 .avatar--e {
-  background: linear-gradient(135deg, #0891b2, #0e7490);
+  background: linear-gradient(135deg, var(--teal-500), var(--teal-700));
 }
 .who__text {
   min-width: 0;
@@ -1043,7 +1043,7 @@ const boundCount = computed(() => users.value.filter((u) => boundByUser.value.ge
 }
 .tip--warn {
   background: var(--warning-bg);
-  border: 1px solid #f6e0b8;
+  border: 1px solid var(--border-warn);
   color: var(--warning-dark);
   margin-bottom: 0;
 }

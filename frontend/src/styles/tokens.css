@@ -103,4 +103,36 @@
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  /* ---------------------------------------------------------------- 终端色
+     Agent 的 stdout/stderr 是深色终端，不跟随浅色主题 —— 它展示的是别人程序的
+     原始输出，白底反而看不清。这套色只在「执行台」和「任务详情」的日志区用，
+     两处原本各写一份且已经出现差异（同一个错误提示一处 #ff7b72 一处 #f48771），
+     所以收到这里统一。 */
+  --term-bg: #16181d;
+  --term-fg: #c9d1d9;
+  --term-dim: #5a6270;
+  --term-line: #6f7d92;
+  --term-key: #79b8ff;
+  --term-meta: #8b949e;
+  --term-ok: #56d4a0;
+  --term-arg: #a5d6ff;
+  --term-tag: #d2a8ff;
+  --term-err: #ff7b72;
+  --term-warn: #e3b341;
+
+  /* ---------------------------------------------------------------- 语义描边
+     只有"淡底色 + 深一档的边"这种组合用得上；通用 --border 在这种情况下太浅。 */
+  --border-ok: #cdebd8;
+  --border-warn: #f2ddb4;
+  --border-danger: #f7d2d2;
+  --border-info: #c3d3ff;
+
+  /* ---------------------------------------------------------------- 头像配色
+     账号头像是纯装饰，但需要"十几个人一眼能分开"。只用品牌蓝一个色，
+     列表里会变成一列同样的方块；所以留五个色相，深浅成对用于渐变。 */
+  --violet-500: #7c3aed;
+  --violet-700: #5b21b6;
+  --teal-500: #0891b2;
+  --teal-700: #0e7490;
 }

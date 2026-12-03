@@ -226,7 +226,7 @@ onMounted(load)
 }
 .legend__chip--high {
   background: var(--success-bg);
-  border: 1px solid #b7e2c6;
+  border: 1px solid var(--border-ok);
 }
 .legend__chip--mid {
   background: var(--bg-subtle);
@@ -316,8 +316,8 @@ onMounted(load)
   font-size: 9px;
   padding: 1px 4px;
   border-radius: 3px;
-  background: #fff;
-  border: 1px solid #b7e2c6;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-ok);
   color: var(--success-dark);
   letter-spacing: 0.02em;
   flex: none;
@@ -325,7 +325,7 @@ onMounted(load)
 
 /* 三档底色：改的是 el-input-number 的外层 wrapper */
 .w-high :deep(.el-input__wrapper) {
-  box-shadow: 0 0 0 1px #b7e2c6 inset;
+  box-shadow: 0 0 0 1px var(--border-ok) inset;
   background: var(--success-bg);
 }
 .w-mid :deep(.el-input__wrapper) {

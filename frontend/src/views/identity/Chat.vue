@@ -395,7 +395,7 @@ onMounted(async () => {
   flex: none;
   border-radius: 9px;
   background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
-  color: #fff;
+  color: var(--bg-surface);
   font-size: var(--text-sm);
   font-weight: 650;
   display: grid;
@@ -464,7 +464,7 @@ onMounted(async () => {
   margin: 0 auto var(--space-3);
   border-radius: 12px;
   background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
-  color: #fff;
+  color: var(--bg-surface);
   font-size: var(--text-lg);
   font-weight: 650;
   display: grid;
@@ -579,7 +579,7 @@ onMounted(async () => {
 .msg.user .bubble {
   background: var(--brand-500);
   border-color: var(--brand-500);
-  color: #fff;
+  color: var(--bg-surface);
 }
 
 /* 三个跳动的点，表示还在生成 */
@@ -760,7 +760,7 @@ onMounted(async () => {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   background: var(--danger-bg);
-  border: 1px solid #f7d2d2;
+  border: 1px solid var(--border-danger);
 }
 .fail b {
   font-size: var(--text-xs);

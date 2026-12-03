@@ -331,19 +331,19 @@ onMounted(load)
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-sm);
-  color: #fff;
+  color: var(--bg-surface);
   font-size: 11px;
   font-weight: 600;
   background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
 }
 .card__mark.is-ok {
-  background: linear-gradient(135deg, #22c55e, #15803d);
+  background: linear-gradient(135deg, var(--success), var(--success-dark));
 }
 .card__mark.is-warn {
-  background: linear-gradient(135deg, #f59e0b, #b45309);
+  background: linear-gradient(135deg, var(--warning), var(--warning-dark));
 }
 .card__mark.is-bad {
-  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  background: linear-gradient(135deg, var(--danger), var(--danger-dark));
 }
 .card__mark.is-mute {
   background: linear-gradient(135deg, var(--ink-300), var(--ink-400));
@@ -674,7 +674,7 @@ onMounted(load)
 }
 .notice--bad {
   background: var(--danger-bg);
-  border: 1px solid #f7d2d2;
+  border: 1px solid var(--border-danger);
   color: var(--danger-dark);
 }
 .notice b {

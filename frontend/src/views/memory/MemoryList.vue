@@ -615,8 +615,8 @@ onMounted(reload)
   color: var(--warning-dark);
 }
 .tag--agent {
-  background: #eef2ff;
-  color: #4f46e5;
+  background: var(--brand-50);
+  color: var(--brand-700);
 }
 .tag--task {
   background: var(--ink-100);

@@ -641,7 +641,7 @@ onBeforeUnmount(closeStream)
 }
 .alert--bad {
   background: var(--danger-bg);
-  border: 1px solid #f7d2d2;
+  border: 1px solid var(--border-danger);
 }
 .alert--bad b {
   color: var(--danger-dark);
@@ -720,14 +720,14 @@ onBeforeUnmount(closeStream)
   height: 340px;
   overflow-y: auto;
   border-radius: var(--radius-sm);
-  background: #16181d;
+  background: var(--term-bg);
   padding: var(--space-2) var(--space-3);
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.7;
 }
 .log__empty {
-  color: #5a6270;
+  color: var(--term-dim);
 }
 .log__line {
   display: flex;
@@ -735,53 +735,53 @@ onBeforeUnmount(closeStream)
 }
 .log__kind {
   flex: 0 0 84px;
-  color: #6f7d92;
+  color: var(--term-line);
   text-transform: uppercase;
   letter-spacing: 0.03em;
   font-size: 10px;
   padding-top: 2px;
 }
 .log__text {
-  color: #c9d1d9;
+  color: var(--term-fg);
   white-space: pre-wrap;
   word-break: break-word;
   min-width: 0;
 }
 /* 各类日志的着色，靠左侧 kind 区分，正文保持统一浅灰 —— 正文五颜六色反而看不清 */
 .is-message .log__text {
-  color: #d4d4d4;
+  color: var(--term-fg);
 }
 .is-message .log__kind {
-  color: #79b8ff;
+  color: var(--term-key);
 }
 .is-thought .log__text {
-  color: #8b949e;
+  color: var(--term-meta);
   font-style: italic;
 }
 .is-tool .log__kind {
-  color: #56d4a0;
+  color: var(--term-ok);
 }
 .is-tool .log__text {
-  color: #a5d6ff;
+  color: var(--term-arg);
 }
 .is-permission .log__kind {
-  color: #d2a8ff;
+  color: var(--term-tag);
 }
 .is-error .log__kind,
 .is-error .log__text {
-  color: #ff7b72;
+  color: var(--term-err);
 }
 .is-fs .log__kind {
-  color: #e3b341;
+  color: var(--term-warn);
 }
 .is-usage .log__kind,
 .is-lifecycle .log__kind {
-  color: #5a6270;
+  color: var(--term-dim);
 }
 /* NOTICE：Agent 自己吐的启动告警，已从正文剥离，排障时才需要看 */
 .is-notice .log__kind,
 .is-notice .log__text {
-  color: #b5a642;
+  color: var(--term-warn);
 }
 .is-notice {
   opacity: 0.9;

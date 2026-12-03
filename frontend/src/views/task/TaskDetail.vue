@@ -549,7 +549,7 @@ onBeforeUnmount(() => {
 }
 .notice--bad {
   background: var(--danger-bg);
-  border-color: #f7d2d2;
+  border-color: var(--border-danger);
   color: var(--danger-dark);
   white-space: pre-wrap;
   word-break: break-word;
@@ -568,7 +568,7 @@ onBeforeUnmount(() => {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   background: var(--success-bg);
-  border: 1px solid #cdebd8;
+  border: 1px solid var(--border-ok);
   font-size: var(--text-xs);
   line-height: 1.8;
   color: var(--ink-800);
@@ -582,13 +582,13 @@ onBeforeUnmount(() => {
   overflow: auto;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
-  background: #16181d;
+  background: var(--term-bg);
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.8;
 }
 .log__empty {
-  color: #5a6270;
+  color: var(--term-dim);
   padding: var(--space-3) 0;
   text-align: center;
 }
@@ -598,30 +598,30 @@ onBeforeUnmount(() => {
 }
 .log__t {
   flex: 0 0 62px;
-  color: #5f7f5f;
+  color: var(--term-ok);
   font-variant-numeric: tabular-nums;
 }
 .log__k {
   flex: 0 0 72px;
-  color: #6f7d92;
+  color: var(--term-line);
   text-transform: uppercase;
   font-size: 10px;
   padding-top: 2px;
 }
 .log__c {
-  color: #c9d1d9;
+  color: var(--term-fg);
   white-space: pre-wrap;
   word-break: break-word;
   min-width: 0;
 }
 .log__line.is-error .log__c {
-  color: #ff7b72;
+  color: var(--term-err);
 }
 .log__line.is-warn .log__c {
-  color: #e3b341;
+  color: var(--term-warn);
 }
 .log__line.is-debug .log__c {
-  color: #8b949e;
+  color: var(--term-meta);
 }
 
 /* ------------------------------------------------------------------ 侧栏 */
@@ -721,7 +721,7 @@ onBeforeUnmount(() => {
 
 .btn--danger {
   color: var(--danger-dark);
-  border-color: #f0c2c2;
+  border-color: var(--border-danger);
 }
 .btn--danger:hover {
   background: var(--danger-bg);

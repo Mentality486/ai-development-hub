@@ -405,7 +405,7 @@ onMounted(reload)
   gap: 8px;
   padding: 10px 14px;
   border-radius: var(--radius);
-  border: 1px solid #cdebd8;
+  border: 1px solid var(--border-ok);
   background: var(--success-bg);
   color: var(--success-dark);
   font-size: var(--text-sm);

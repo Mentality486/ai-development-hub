@@ -622,7 +622,7 @@ async function onDeleteModel(m: ModelItem) {
 }
 .notice--warn {
   background: var(--warning-bg);
-  border: 1px solid #f2ddb4;
+  border: 1px solid var(--border-warn);
   color: var(--ink-600);
 }
 .notice--warn b {
@@ -630,7 +630,7 @@ async function onDeleteModel(m: ModelItem) {
 }
 .notice--bad {
   background: var(--danger-bg);
-  border: 1px solid #f7d2d2;
+  border: 1px solid var(--border-danger);
 }
 .notice--bad b {
   color: var(--danger-dark);
@@ -697,7 +697,7 @@ async function onDeleteModel(m: ModelItem) {
   flex: none;
   border-radius: 12px;
   background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
-  color: #fff;
+  color: var(--bg-surface);
   font-size: var(--text-xl);
   font-weight: 650;
   display: grid;
@@ -825,11 +825,11 @@ async function onDeleteModel(m: ModelItem) {
 }
 .probe--ok {
   background: var(--success-bg);
-  border: 1px solid #cdebd8;
+  border: 1px solid var(--border-ok);
 }
 .probe--bad {
   background: var(--danger-bg);
-  border: 1px solid #f7d2d2;
+  border: 1px solid var(--border-danger);
 }
 .probe__dot {
   width: 6px;

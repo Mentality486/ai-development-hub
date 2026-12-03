@@ -359,7 +359,7 @@ onMounted(load)
   padding: 0 5px;
   border-radius: var(--radius-full);
   background: var(--warning);
-  color: #fff;
+  color: var(--bg-surface);
   font-size: 11px;
   line-height: 16px;
 }

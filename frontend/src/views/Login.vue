@@ -125,7 +125,7 @@ async function submit() {
   flex-direction: column;
   justify-content: space-between;
   padding: 44px 48px;
-  color: #fff;
+  color: var(--bg-surface);
   background:
     radial-gradient(900px 520px at 8% -10%, rgba(120, 160, 255, 0.42), transparent 62%),
     radial-gradient(720px 480px at 100% 108%, rgba(60, 96, 220, 0.5), transparent 58%),
@@ -157,7 +157,7 @@ async function submit() {
   height: 40px;
   border-radius: 11px;
   background: rgba(255, 255, 255, 0.96);
-  color: #1e3a8a;
+  color: var(--brand-700);
   font-size: 20px;
   font-weight: 700;
   display: grid;
@@ -225,7 +225,7 @@ async function submit() {
   background: rgba(150, 190, 255, 0.9);
 }
 .login__points b {
-  color: #fff;
+  color: var(--bg-surface);
   font-weight: 600;
 }
 

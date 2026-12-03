@@ -295,7 +295,7 @@ onUnmounted(() => clearInterval(timer))
   flex: none;
   border-radius: 8px;
   background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
-  color: #fff;
+  color: var(--bg-surface);
   font-size: 15px;
   font-weight: 700;
   display: grid;

@@ -456,11 +456,11 @@ onMounted(reload)
 }
 .total--ok {
   background: var(--success-bg);
-  border: 1px solid #cdebd8;
+  border: 1px solid var(--border-ok);
 }
 .total--bad {
   background: var(--danger-bg);
-  border: 1px solid #f7d2d2;
+  border: 1px solid var(--border-danger);
 }
 .total__label {
   color: var(--ink-600);

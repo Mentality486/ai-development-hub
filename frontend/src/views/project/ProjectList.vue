@@ -671,7 +671,7 @@ onMounted(async () => {
   justify-content: center;
   border-radius: var(--radius-sm);
   background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
-  color: #fff;
+  color: var(--bg-surface);
   font-size: var(--text-xs);
   font-weight: 600;
 }

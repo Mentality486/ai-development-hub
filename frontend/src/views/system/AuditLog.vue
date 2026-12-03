@@ -429,7 +429,7 @@ onMounted(() => {
 /* ------------------------------------------------------------------ 被拒提示 */
 .denied {
   background: var(--danger-bg);
-  border: 1px solid #f7d2d2;
+  border: 1px solid var(--border-danger);
   border-radius: var(--radius);
   padding: var(--space-3) var(--space-4);
 }
@@ -578,7 +578,7 @@ onMounted(() => {
   margin-top: var(--space-3);
   padding: var(--space-2) var(--space-3);
   background: var(--warning-bg);
-  border: 1px solid #f6e0b8;
+  border: 1px solid var(--border-warn);
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   line-height: 1.7;

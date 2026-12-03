@@ -1207,7 +1207,7 @@ onUnmounted(stopPoll)
   object-fit: contain;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: #fff;
+  background: var(--bg-surface);
   flex: none;
 }
 .qr-fallback {
@@ -1252,7 +1252,7 @@ onUnmounted(stopPoll)
 }
 .danger-switch.is-on {
   background: var(--warning-bg);
-  border-color: #f2ddb4;
+  border-color: var(--border-warn);
 }
 .danger-switch__text {
   min-width: 0;
