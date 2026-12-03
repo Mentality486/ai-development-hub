@@ -76,4 +76,23 @@ public interface HubIdentityMapper extends BaseMapper<HubIdentity> {
     @Update("UPDATE hub_identity SET llm_provider = #{provider}, llm_model = #{model}, "
             + "updated_at = NOW(3) WHERE id = #{id}")
     int updateModel(@Param("id") Long id, @Param("provider") String provider, @Param("model") String model);
+
+    /**
+     * 有多少个 AI 总管叫这个名字。
+     *
+     * <p>两个用途：①新用户懒建身份时挑一个没被用过的默认名；②改名时挡住重名 ——
+     * 两个人各有一个都叫「小北」的中枢，在记忆、审批、日志里会分不清谁是谁。
+     */
+    @Select("SELECT COUNT(*) FROM hub_identity WHERE name = #{name}")
+    int countByName(@Param("name") String name);
+
+    /**
+     * 只更新名字与自我介绍。
+     *
+     * <p>{@code intro} 一起更新是必须的：默认自我介绍里写着名字（"我是小北，你的 AI
+     * 研发总监"），只改 name 会让它自称旧名字 —— 而这段话会被拼进每次对话的开头。
+     */
+    @Update("UPDATE hub_identity SET name = #{name}, intro = #{intro}, updated_at = NOW(3) "
+            + "WHERE id = #{id}")
+    int updateName(@Param("id") Long id, @Param("name") String name, @Param("intro") String intro);
 }

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh, MagicStick } from '@element-plus/icons-vue'
+import { Refresh, MagicStick, EditPen } from '@element-plus/icons-vue'
 import {
   getIdentity, listIdentityModels, switchIdentityModel, selfTest, saveIdentityFile,
   listProviders, switchProvider, saveProvider, deleteProvider, addModel, deleteModel,
+  renameIdentity,
   type IdentityView, type ModelItem, type ProviderItem, type SelfTestResult
 } from '@/api/identity'
 
@@ -65,6 +66,55 @@ const fileDirty = computed(() => {
   }
   return r
 })
+
+// ------------------------------------------------------------------ 改名
+
+/**
+ * 改名弹窗。
+ *
+ * 不做成就地编辑标题：名字影响的不是这一个位置 —— 左侧菜单、对话页标题、
+ * 微信回话里的落款都会跟着变。用弹窗能先把"后果"说清楚，再让用户决定。
+ */
+const nameDlg = ref(false)
+const nameDraft = ref('')
+const renaming = ref(false)
+
+function openRenameDlg() {
+  if (readonly.value) return
+  nameDraft.value = identity.value?.name ?? ''
+  nameDlg.value = true
+}
+
+/**
+ * 名字的合法性先在前端拦一道。
+ *
+ * 后端也会校验（并且才是权威的），这里拦只是为了不让用户为一个一眼能看出的
+ * 错误等一次网络往返。规则和后端 validateName 保持一致：非空、≤16 字、无控制字符。
+ */
+const nameError = computed(() => {
+  const n = nameDraft.value.trim()
+  if (!n) return '名字不能为空'
+  if (n.length > 16) return `已经 ${n.length} 个字了，最多 16 个`
+  if (/[\u0000-\u001f\u007f]/.test(n)) return '名字里不能有换行或控制字符'
+  if (n === identity.value?.name) return '这和现在的名字一样'
+  return ''
+})
+
+async function submitRename() {
+  if (nameError.value) return
+  renaming.value = true
+  try {
+    const r = await renameIdentity(nameDraft.value.trim())
+    ElMessage.success(`以后就叫「${r.name}」了`)
+    nameDlg.value = false
+    // 回读整份身份：自我介绍、systemPrompt 预览都变了，只改本地 name 会让预览对不上
+    await reloadAll(true)
+  } catch (e) {
+    ElMessage.error({ message: (e as Error).message, duration: 6000 })
+  } finally {
+    renaming.value = false
+  }
+}
 
 // ------------------------------------------------------------------ 加载
 
@@ -307,6 +357,19 @@ async function onDeleteModel(m: ModelItem) {
             <div class="who__name">
               {{ identity.name }}
               <span v-if="identity.status" class="pill">{{ identity.status }}</span>
+              <!--
+                改名入口放这里而不是"设置"里：这一屏就是"我是谁"，
+                名字是它的第一行字。放到别处等于让人猜。
+              -->
+              <button
+                v-if="!readonly"
+                class="rename"
+                type="button"
+                title="给你的 AI 总管换个名字"
+                @click="openRenameDlg"
+              >
+                <el-icon><EditPen /></el-icon>
+              </button>
             </div>
             <div class="who__pos">{{ identity.position }}</div>
             <div class="who__meta">
@@ -590,6 +653,28 @@ async function onDeleteModel(m: ModelItem) {
         <el-button type="primary" :loading="savingModel" @click="onSaveModel">添加</el-button>
       </template>
     </el-dialog>
+
+    <!-- 改名 -->
+    <el-dialog v-model="nameDlg" title="给你的 AI 总管起个名字" width="440px" @closed="nameDraft = ''">
+      <p class="dlg-tip">
+        名字会出现在对话开头的自我介绍、微信回复的落款、审批单与任务日志里。
+        它不是一个标签 —— 人格文件里的自称也会一起改掉，否则它会照着旧名字自我介绍。
+      </p>
+      <el-input
+        v-model="nameDraft"
+        maxlength="16"
+        show-word-limit
+        placeholder="两个字最好记，比如 小北"
+        @keyup.enter="submitRename"
+      />
+      <p v-if="nameDraft && nameError" class="name-err">{{ nameError }}</p>
+      <template #footer>
+        <el-button @click="nameDlg = false">取消</el-button>
+        <el-button type="primary" :loading="renaming" :disabled="!!nameError" @click="submitRename">
+          改叫这个
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -719,6 +804,35 @@ async function onDeleteModel(m: ModelItem) {
   font-size: var(--text-xs);
   color: var(--ink-500);
   margin-top: 1px;
+}
+
+/* 改名按钮：紧贴名字，但常态不抢注意力 —— 它是一年用两次的动作 */
+.rename {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-300);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+.rename:hover {
+  color: var(--brand-600);
+  background: var(--brand-50);
+}
+.rename:focus-visible {
+  outline: 2px solid var(--brand-200);
+  outline-offset: 1px;
+}
+
+.name-err {
+  margin: 6px 0 0;
+  font-size: var(--text-xs);
+  color: var(--danger);
 }
 .who__meta {
   grid-column: 1 / -1;

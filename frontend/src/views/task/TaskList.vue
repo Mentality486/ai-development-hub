@@ -156,7 +156,7 @@
             <div class="blank__title">{{ filter === '' ? '还没有任务' : '这个状态下没有任务' }}</div>
             <div class="blank__desc">
               {{ filter === ''
-                ? '在微信里跟小明说一句要做什么，或者去「执行台」直接跑一个 Agent。'
+                ? `在微信里跟${auth.aiLabel}说一句要做什么，或者去「执行台」直接跑一个 Agent。`
                 : '换个状态看看，或者去「全部」看所有任务。' }}
             </div>
           </div>
@@ -185,9 +185,12 @@ import {
   type TaskView
 } from '@/api/task'
 import { listAgents, type AgentView } from '@/api/agent'
+import { useAuthStore } from '@/stores/auth'
 import { fmtTime } from '@/utils/time'
 
 const router = useRouter()
+// 空态文案里要提"跟谁说话"，名字得跟着当前账号走（见 aiLabel）。
+const auth = useAuthStore()
 
 const tasks = ref<TaskView[]>([])
 const loading = ref(false)

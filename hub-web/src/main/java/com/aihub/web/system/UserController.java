@@ -34,6 +34,7 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/api/users")
+@lombok.extern.slf4j.Slf4j
 public class UserController {
 
     private final UserService userService;
@@ -52,12 +53,23 @@ public class UserController {
      */
     private final com.aihub.channel.mapper.ChannelUserMapper channelUserMapper;
 
+    /**
+     * AI 身份。
+     *
+     * <p>只用来在新建账号时顺手把它的 AI 总管建出来（并定下名字）。
+     * 别的用户管理操作都不碰它 —— 改名字属于"用户对自己 AI 的动作"，
+     * 走 {@code /api/identity/name}，那条路径会连带改人格文件里的自称。
+     */
+    private final com.aihub.system.identity.IdentityService identityService;
+
     public UserController(UserService userService, SysRoleMapper roleMapper, AuditService audit,
-                          com.aihub.channel.mapper.ChannelUserMapper channelUserMapper) {
+                          com.aihub.channel.mapper.ChannelUserMapper channelUserMapper,
+                          com.aihub.system.identity.IdentityService identityService) {
         this.userService = userService;
         this.roleMapper = roleMapper;
         this.audit = audit;
         this.channelUserMapper = channelUserMapper;
+        this.identityService = identityService;
     }
 
     // ---------------------------------------------------------------- 当前登录者
@@ -85,6 +97,24 @@ public class UserController {
         // 前端据此弹「必须先改密码」的框。用 HashMap 而不是 Map.of：
         // Map.of 不接受 null 值，而 mustChangePassword 在老数据里可能为 null。
         body.put("mustChangePassword", userService.mustChangePassword(me.id()));
+        /*
+         * 我自己那个 AI 总管叫什么。
+         *
+         * 左侧菜单要显示「跟小北说话」而不是写死的「跟小明说话」—— 每个人给自己的
+         * 助手起了不同名字，菜单还写死一个名字，等于天天提醒他"那不是你的"。
+         *
+         * 这里顺带做了懒建（首次登录就把身份建出来），取不到就返回 null，
+         * 前端退回中性文案「跟你的 AI 说话」。不让这一项失败拖垮整个 /me ——
+         * 那是登录后第一个请求，挂了会整站白屏。
+         */
+        String aiName = null;
+        try {
+            aiName = identityService.forUser(me.id()) == null
+                    ? null : identityService.forUser(me.id()).getName();
+        } catch (RuntimeException e) {
+            log.warn("读取用户 {} 的 AI 名字失败：{}", me.username(), e.getMessage());
+        }
+        body.put("aiName", aiName);
         return R.ok(body);
     }
 
@@ -140,10 +170,50 @@ public class UserController {
         LoginUser me = requireLogin();
         SysUser u = userService.create(req.getUsername(), req.getPassword(), req.getDisplayName(),
                 req.getPhone(), req.getRemark(), req.getRoleCodes());
+
+        /*
+         * 顺手把新账号的 AI 总管建出来，并把名字一起定掉。
+         *
+         * 为什么在控制器里做：{@code IdentityService} 在 hub-system 里，
+         * 但 {@code UserService} 不该反向依赖它（身份是"上层概念"，用户才是底账），
+         * 而且建号时抛异常不该把账号一起回滚 —— 账号建成了、AI 名字撞了，
+         * 应该让管理员改个名字，而不是让他重填整张表单。
+         *
+         * 所以下面整段都吞异常只记警告：账号已经可用，AI 名字留空的话
+         * 用户第一次进「AI 身份」页时还会按默认名懒建一个，不算失败。
+         */
+        String aiName = null;
+        String wanted = req.getAiName() == null ? "" : req.getAiName().trim();
+        /*
+         * 无论管理员填没填，都要把身份建出来：
+         * 留空时不建，用户第一次进「AI 身份」页才懒建，中间这段时间 /users/me
+         * 拿到的 aiName 是 null，菜单显示「跟你的 AI 说话」—— 看起来像没生效。
+         *
+         * 撞名时退一步用默认名再试一次：账号已经建好了，此时让整张表单失败
+         * 对管理员毫无帮助，他会以为"用户名重复"之类的别的问题。
+         */
+        try {
+            aiName = identityService.ensureForUser(u.getId(),
+                    wanted.isEmpty() ? null : wanted).getName();
+        } catch (RuntimeException e) {
+            log.warn("为新用户 {} 用名字「{}」建 AI 身份失败：{}", u.getUsername(), wanted, e.getMessage());
+            try {
+                aiName = identityService.ensureForUser(u.getId(), null).getName();
+                log.info("新用户 {} 改用默认 AI 名「{}」", u.getUsername(), aiName);
+            } catch (RuntimeException e2) {
+                log.warn("新用户 {} 的 AI 身份仍未建出：{}", u.getUsername(), e2.getMessage());
+            }
+        }
+
         audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_USER, u.getUsername(),
-                "新增用户 " + u.getUsername() + "（" + u.getDisplayName() + "），角色 " + req.getRoleCodes(),
+                "新增用户 " + u.getUsername() + "（" + u.getDisplayName() + "），角色 " + req.getRoleCodes()
+                        + (aiName == null ? "" : "，AI 总管叫「" + aiName + "」"),
                 "操作人 " + me.username());
-        return R.ok(Map.of("id", u.getId(), "username", u.getUsername()));
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("id", u.getId());
+        body.put("username", u.getUsername());
+        body.put("aiName", aiName);
+        return R.ok(body);
     }
 
     @PutMapping("/{id}")
@@ -287,6 +357,15 @@ public class UserController {
         private String remark;
         @NotEmpty(message = "至少要选一个角色")
         private List<String> roleCodes;
+        /**
+         * 这个账号的 AI 总管叫什么。
+         *
+         * <p>可以留空 —— 留空时按顺序表挑一个没被占用的名字（小北、小满……），
+         * 用户登录后可以在「AI 身份」页自己改。之所以允许管理员在建号时就指定，
+         * 是因为"张三的助手叫小北、李四的助手叫小满"这种对应关系，
+         * 由建号的人一次定下来，比让每个人自己去猜要顺手。
+         */
+        private String aiName;
     }
 
     @Data

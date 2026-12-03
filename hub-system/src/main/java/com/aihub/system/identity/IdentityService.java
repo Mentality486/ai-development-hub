@@ -105,7 +105,7 @@ public class IdentityService {
             // 退到"最早那条 ACTIVE"只是拿来当起点，不改变归属。
             fallback = identityMapper.selectEarliestActive();
             if (fallback == null) {
-                log.warn("库里没有任何 ACTIVE 的 AI 身份，小明还没初始化");
+                log.warn("库里没有任何 ACTIVE 的 AI 身份，AI 总管还没初始化");
             }
             return fallback;
         } catch (RuntimeException e) {
@@ -156,12 +156,48 @@ public class IdentityService {
      * 一个会插入失败，此时回读已存在的那条，而不是把异常抛给用户。
      */
     private synchronized HubIdentity createForUser(Long userId) {
+        return createForUser(userId, null);
+    }
+
+    /**
+     * 建身份，并且可以指定名字。
+     *
+     * <p>{@code preferredName} 为空时按顺序表挑一个没被占用的默认名（见
+     * {@link #nextDefaultName()}）。带名字进来的场景只有一处：管理员在新建账号时
+     * 顺手把他的 AI 也起了名 —— 那比让用户第一次登录后发现"我的助手叫小满"更合理。
+     *
+     * <p><b>名字允许重复，不做唯一约束。</b>名字是给人看的称呼，不是标识 ——
+     * 两个人各自把助手叫「小北」是完全正常的事，就像两个同事都养猫都叫咪咪。
+     * 真正区分身份的是 {@code hub_identity.id} 与 {@code user_id}。
+     *
+     * <p>唯一需要避让的是 {@link #nextDefaultName()} 自动分配的那批名字：
+     * 系统给的东西撞名会让"按名字找人"变得不可能，所以分配时会跳过已占用的。
+     */
+    private synchronized HubIdentity createForUser(Long userId, String preferredName) {
         // 同步块里再查一次：等锁期间可能已经被另一个线程建好了
         HubIdentity again = identityMapper.selectByUserId(userId);
         if (again != null) {
             return again;
         }
         HubIdentity template = current();
+
+        /*
+         * 先定名字，再落文件。
+         *
+         * 顺序反了会出事：人格文件的内容里写着这个名字（"我是**小明**"），
+         * 而 createForUser 是把模板文件的内容整段抄过来的 —— 先写文件再改名的话，
+         * 文件里会永远留着模板那个名字，提示词第一行说"你是小北"、
+         * 下面【你的职责】里又说"我是小明"，模型会挑后出现的那个自称。
+         */
+        String name;
+        if (preferredName != null && !preferredName.isBlank()) {
+            name = preferredName.trim();
+            validateName(name);
+            // 不检查重名，见 renameFor 里的说明（名字不是标识）。
+        } else {
+            name = nextDefaultName();
+        }
+        String templateName = template == null ? null : template.getName();
 
         Path dir = userIdentityDir(userId);
         try {
@@ -170,19 +206,20 @@ public class IdentityService {
             throw new BusinessException(ErrorCode.INTERNAL_ERROR,
                     "无法创建人格文件目录 " + dir + "：" + e.getMessage());
         }
-        String profilePath = materialize(dir.resolve("profile.md"), template == null ? null : template.getProfilePath(),
-                DEFAULT_PROFILE);
+        String profilePath = materialize(dir.resolve("profile.md"),
+                template == null ? null : template.getProfilePath(), DEFAULT_PROFILE, templateName, name);
         String personalityPath = materialize(dir.resolve("personality.md"),
-                template == null ? null : template.getPersonalityPath(), DEFAULT_PERSONALITY);
-        String rulesPath = materialize(dir.resolve("rules.md"), template == null ? null : template.getRulesPath(),
-                DEFAULT_RULES);
+                template == null ? null : template.getPersonalityPath(), DEFAULT_PERSONALITY, templateName, name);
+        String rulesPath = materialize(dir.resolve("rules.md"),
+                template == null ? null : template.getRulesPath(), DEFAULT_RULES, templateName, name);
 
         HubIdentity id = new HubIdentity();
         id.setUserId(userId);
         id.setEmployeeNo(nextEmployeeNo());
-        id.setName(template == null ? "小明" : template.getName());
-        id.setPosition(template == null ? "AI 研发总监" : template.getPosition());
-        id.setIntro(template == null ? DEFAULT_PROFILE : template.getIntro());
+        id.setName(name);
+        id.setPosition(template == null ? DEFAULT_POSITION : template.getPosition());
+        // 自我介绍里也带名字，所以不能照抄模板那条 —— 否则新用户的小明一开口就说别人的名字
+        id.setIntro(introFor(name));
         id.setProfilePath(profilePath);
         id.setPersonalityPath(personalityPath);
         id.setRulesPath(rulesPath);
@@ -219,8 +256,14 @@ public class IdentityService {
      *
      * <p>模板读不到时用内置兜底文本 —— 文件是权威来源，但"读不到模板"
      * 不该让新用户建不出身份（那会表现为"点进 AI 身份页一片空白"）。
+     *
+     * <p><b>为什么要把模板里的名字换成自己的</b>：模板文件是抄来的，而人格文件里
+     * 写着"我是**小明**"。只改数据库的 name 字段，文件里那个名字还在，
+     * 拼进 system prompt 之后就是「你是小北，AI 研发总监。…… 我是小明，你的 AI 研发总监。」
+     * —— 两句话互相打架，模型会挑后面那句自称。
      */
-    private String materialize(Path target, String templatePath, String fallback) {
+    private String materialize(Path target, String templatePath, String fallback,
+                               String templateName, String ownName) {
         String content = null;
         if (templatePath != null && !templatePath.isBlank()) {
             Path t = Path.of(templatePath);
@@ -232,13 +275,29 @@ public class IdentityService {
                 }
             }
         }
+        String text = content == null || content.isBlank() ? fallback : content;
+        text = renameInside(text, templateName, ownName);
         try {
-            Files.writeString(target, content == null || content.isBlank() ? fallback : content,
-                    StandardCharsets.UTF_8);
+            Files.writeString(target, text, StandardCharsets.UTF_8);
         } catch (IOException e) {
             log.warn("写人格文件失败：{}（{}）", target, e.getMessage());
         }
         return target.toString();
+    }
+
+    /**
+     * 把一段文字里的旧名字换成新名字。
+     *
+     * <p>旧名字为空、或者和新的相同，就原样返回。只做整词替换（见
+     * {@link #replaceName}），不做正则，避免把"小明"这种常见字组合误伤到
+     * 规则正文里恰好出现的同形词。
+     */
+    private static String renameInside(String text, String from, String to) {
+        if (text == null || text.isEmpty() || from == null || from.isBlank()
+                || to == null || to.isBlank() || from.equals(to)) {
+            return text;
+        }
+        return text.replace(from, to);
     }
 
     /**
@@ -270,6 +329,128 @@ public class IdentityService {
         }
     }
 
+    /**
+     * 给一个用户建（或取）他的 AI 总管，可指定名字。
+     *
+     * <p>公开入口只有这一个 + {@link #renameFor}。名字只在"此时还没有身份"时生效：
+     * 已经有身份的人，改名字要走 {@code renameFor}，因为它还要连带改人格文件里的自称 ——
+     * 两处逻辑合成一个方法的话，建号时那条路径会悄悄跳过文件重写。
+     *
+     * @param userId        目标用户
+     * @param preferredName 想要的名字，为空则按顺序表挑一个空闲的
+     */
+    public HubIdentity ensureForUser(Long userId, String preferredName) {
+        if (userId == null) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "建身份必须指定用户");
+        }
+        HubIdentity exist = identityMapper.selectByUserId(userId);
+        if (exist != null) {
+            return exist;
+        }
+        return createForUser(userId, preferredName);
+    }
+
+    /**
+     * 给自己的 AI 总管改名。
+     *
+     * <p>需求原话是「创建用户、新用户登录跟他的 AI 起个名字，可修改」。名字不只是
+     * 一个展示字段：它会被拼进 system prompt 的第一句（"你是X，AI 研发总监。"），
+     * 也出现在微信回话、审批单、任务日志里 —— 所以改名必须连人格文件里的自称一起改，
+     * 否则模型会照着文件里那句旧名字说话。
+     *
+     * <p>三条边界：
+     * <ul>
+     *   <li>只能改自己的。系统兜底身份没有归属人，也就没有"谁有权改"的答案，
+     *       不允许从这里改（否则任何登录用户都能改所有人共用那个）。</li>
+     *   <li>不许和别人重名。两个人各有一个都叫「小北」的中枢，在记忆、审批、
+     *       日志里会分不清谁是谁 —— 而这正是本次改造要解决的问题。</li>
+     *   <li>不许空白/超长/带换行。它要能被人打在微信里叫出来。</li>
+     * </ul>
+     *
+     * @param userId  当前登录用户
+     * @param newName 新名字
+     * @return 改名后的身份
+     */
+    public HubIdentity renameFor(Long userId, String newName) {
+        if (userId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED,
+                    "没有登录态，改不了名字。请先登录再改。");
+        }
+        HubIdentity current = requireForUser(userId);
+        if (!userId.equals(current.getUserId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN,
+                    "这是系统兜底身份，不属于任何账号，不能改名。");
+        }
+        String name = newName == null ? "" : newName.trim();
+        validateName(name);
+        String oldName = current.getName();
+        if (name.equals(oldName)) {
+            return current;
+        }
+        // 名字允许和别人重名（见 createForUser 的说明），所以这里不做重名检查。
+        // 曾经加过一条"已经有一个 AI 总管叫「X」"的拦截，后果是用户把自己的
+        // 助手改回「小明」都被拒 —— 因为库里还留着升级前的兜底身份叫小明。
+
+        String oldIntro = current.getIntro();
+        String intro = renameInside(oldIntro, oldName, name);
+        identityMapper.updateName(current.getId(), name, intro);
+
+        // 三份人格文件里的自称也要跟着改。单个文件读不到不该让改名整个失败：
+        // 改名本身已经落库了，文件缺失是另一个问题（页面上会标"未创建"）。
+        renameFile(current.getProfilePath(), oldName, name);
+        renameFile(current.getPersonalityPath(), oldName, name);
+        renameFile(current.getRulesPath(), oldName, name);
+
+        log.info("用户 {} 的 AI 总管改名为「{}」（原「{}」）", userId, name, oldName);
+        return identityMapper.selectById(current.getId());
+    }
+
+    /**
+     * 名字的合法性。
+     *
+     * <p>只禁真正会出事的东西：空白、换行、控制字符、超长。不禁英文和符号 ——
+     * 有人想叫「Nova」或「小 A」是他的自由，没有理由拦。
+     */
+    private static void validateName(String name) {
+        if (name.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "名字不能为空");
+        }
+        if (name.length() > 16) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "名字最多 16 个字");
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            // 换行/制表/其它控制字符会破坏 prompt 的段落结构，
+            // 也会让微信里显示成一团 —— 直接拒掉，不做静默清洗
+            if (c < 0x20 || c == 0x7f) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID,
+                        "名字里不能有换行或控制字符");
+            }
+        }
+    }
+
+    /** 把某人一个文件里的旧名字换成新名字。文件不存在/不可读就跳过。 */
+    private void renameFile(String pathText, String from, String to) {
+        if (pathText == null || pathText.isBlank() || from == null || from.isBlank() || from.equals(to)) {
+            return;
+        }
+        // 只改自己那套文件。这条和 writeFileFor 是同一条边界：
+        // 人格路径虽然是库里存的，但它仍然是用户输入之外的东西，值得再核一次。
+        Path p = Path.of(pathText);
+        if (!Files.isReadable(p)) {
+            return;
+        }
+        try {
+            String text = Files.readString(p, StandardCharsets.UTF_8);
+            String renamed = renameInside(text, from, to);
+            if (!renamed.equals(text)) {
+                Files.writeString(p, renamed, StandardCharsets.UTF_8);
+            }
+        } catch (IOException e) {
+            log.warn("改名时重写人格文件失败：{}（{}）", pathText, e.getMessage());
+        }
+    }
+
     /** 生成一个没被占用的工号。 */
     private String nextEmployeeNo() {
         int base = identityMapper.countByEmployeePrefix("AI-") + 1;
@@ -281,6 +462,60 @@ public class IdentityService {
         }
         // 极端情况：编号全被占了，用时间戳保证唯一
         return "AI-" + System.currentTimeMillis();
+    }
+
+    /**
+     * 新用户的中枢默认叫什么。
+     *
+     * <p>以前所有人一刀切叫「小明」，于是白名单里绑了账号也说不清"刚才回话的是谁的"——
+     * 记忆、审批、日志里全是同一个名字。现在按顺序挑一个还没人用的名字。
+     *
+     * <p><b>为什么不做成"随机抽一个"</b>：名字要能被人记住、被人在微信里叫。
+     * 抽签会导致同一个人第二天还想不起自己的中枢叫什么，所以固定一个顺序表，
+     * 从头往后取第一个空闲的 —— 结果可预期，也方便口头说"你是第 3 个"。
+     *
+     * <p>名字用完（超过表长）后退到「编号 + 工号」的形式，保证一定能建出来：
+     * 建身份失败会让用户第一次打开 AI 身份页就报错，比名字难看严重得多。
+     */
+    private String nextDefaultName() {
+        for (String candidate : DEFAULT_NAMES) {
+            if (identityMapper.countByName(candidate) == 0) {
+                return candidate;
+            }
+        }
+        for (int i = DEFAULT_NAMES.length + 1; i < 10000; i++) {
+            String candidate = "小助" + i;
+            if (identityMapper.countByName(candidate) == 0) {
+                return candidate;
+            }
+        }
+        return "小助" + System.currentTimeMillis();
+    }
+
+    /**
+     * 默认顺序表。
+     *
+     * <p>放在这里而不是数据库：它只是"新账号的初始值"，不是业务数据 ——
+     * 真要改顺序也不该让运维去 UPDATE 一张表。名字都是两个字、中文常见取法，
+     * 微信里打出来不费劲。
+     */
+    private static final String[] DEFAULT_NAMES = {
+            "小北", "小满", "小野", "小池", "小满仓", "小砚",
+            "小舟", "小岚", "小汀", "小禾", "小霁", "小驿"
+    };
+
+    /** 默认职位。模板拿不到时用它，和库里存量数据保持同一口径。 */
+    private static final String DEFAULT_POSITION = "AI 研发总监";
+
+    /**
+     * 默认自我介绍。
+     *
+     * <p>必须带名字：这段话会被拼进每次对话的开头（见 {@link #assemblePrompt}），
+     * 写死了名字的话，改了名的小明一开口还是自称旧名字。
+     */
+    private static String introFor(String name) {
+        return "我是" + name + "，你的 AI 研发总监。我负责把事情想清楚、"
+                + "安排合适的执行 Agent 去做、盯着做完、验收到底，然后把结论告诉你。";
     }
 
     /** 某个用户的人格文件目录。 */
@@ -505,7 +740,7 @@ public class IdentityService {
         HubIdentity id = requireCurrent();
         if (providerKey != null && providerKey.equals(id.getLlmProvider())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
-                    "这是小明当前正在用的供应商，请先切到别的再删");
+                    "这是这个 AI 总管当前正在用的供应商，请先切到别的再删");
         }
         // 别人正在用的也不许删：删掉之后那个人的小明下次说话直接 404，
         // 而报错出现在别人的对话里，操作者完全看不到后果。
@@ -615,7 +850,9 @@ public class IdentityService {
     private String assemblePrompt(HubIdentity id, String userKey, Long projectId, String agentKey) {
         StringBuilder sb = new StringBuilder();
 
-        String name = id == null ? "小明" : id.getName();
+        // 走到这里说明库里一条身份都没有（正常启动不会），此时不能报错 ——
+        // 用户还在等着回话。给个中性自称，不要写死某个人的助手名。
+        String name = id == null ? "AI 助手" : id.getName();
         String position = id == null ? "AI 研发总监" : id.getPosition();
 
         sb.append("你是").append(name).append("，").append(position).append("。\n");

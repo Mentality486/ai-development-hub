@@ -27,7 +27,7 @@
             <div v-else class="nav__divider" />
             <el-menu-item v-for="item in group.items" :key="item.path" :index="item.path">
               <el-icon><component :is="item.icon" /></el-icon>
-              <template #title>{{ item.label }}</template>
+              <template #title>{{ menuLabel(item) }}</template>
             </el-menu-item>
           </template>
         </el-menu>
@@ -131,13 +131,34 @@ const collapsed = ref(false)
 const asideWidth = computed(() => (collapsed.value ? 'var(--sidebar-collapsed)' : 'var(--sidebar-width)'))
 
 /**
+ * 导航条目。
+ *
+ * `perm` 只在少数条目上出现（目前只有「用户与角色」），
+ * `labelOf: 'ai'` 表示这个标签要替换成"我那个 AI 总管的名字"（见 menuLabel）。
+ * 显式声明类型，否则 TS 从字面量数组推断出的联合类型里没有这两个可选字段，
+ * 在 visibleGroups 与模板里访问就直接报 TS2339。
+ */
+interface NavItem {
+  path: string
+  label: string
+  icon: unknown
+  perm?: string
+  labelOf?: 'ai'
+}
+
+interface NavGroup {
+  title: string
+  items: NavItem[]
+}
+
+/**
  * 导航分组。
  *
  * <p>分成六组对应六种使用场景：看总体、指挥、干活、管理、追溯、设置。
  * 「执行台」从原来的平级条目挪到「Agent」组里 —— 它是 Agent 的运行视图，
  * 不是独立功能；「能力配置」同理。
  */
-const GROUPS = [
+const GROUPS: NavGroup[] = [
   {
     title: '总览',
     items: [
@@ -147,7 +168,10 @@ const GROUPS = [
   {
     title: '指挥',
     items: [
-      { path: '/chat', label: '跟小明说话', icon: ChatDotRound },
+      // labelOf: 'ai' 的菜单项，标签会替换成"我那个 AI 总管的名字"。
+      // 写死「跟小明说话」的话，给自己助手改过名的人点进来还是看到"小明"，
+      // 会以为改名没生效 —— 而这类"看着没生效"的错觉最难排查。
+      { path: '/chat', label: '跟你的 AI 说话', labelOf: 'ai', icon: ChatDotRound },
       { path: '/identity', label: 'AI 身份', icon: Avatar },
       { path: '/wechat', label: '微信连接', icon: ChatLineRound }
     ]
@@ -192,7 +216,29 @@ const visibleGroups = computed(() =>
     .filter((g) => g.items.length)
 )
 
-const pageTitle = computed(() => (route.meta.title as string) || 'AI 研发中枢')
+/**
+ * 菜单文案。
+ *
+ * ⚠ 目前是"命令里带名字"这一种模式：名字来自 /users/me 的 aiName，
+ * 没拉到就退回不带名字的版本（「跟你的 AI 说话」）。
+ *
+ * 不在这里判断"名字是不是小明"：那是数据，不是代码。
+ */
+function menuLabel(item: NavItem): string {
+  if (item.labelOf === 'ai' && auth.aiName) {
+    return `跟${auth.aiName}说话`
+  }
+  return item.label
+}
+
+const pageTitle = computed(() => {
+  // 对话页的标题也要跟着名字走：顶栏写「跟小明说话」而左边菜单写「跟小北说话」，
+  // 同一个人会以为点错了页面。
+  if (route.path === '/chat' && auth.aiName) {
+    return `跟${auth.aiName}说话`
+  }
+  return (route.meta.title as string) || 'AI 研发中枢'
+})
 const pageDesc = computed(() => (route.meta.desc as string) || '')
 
 /** 顶栏健康指示：只看后端是否可达，不阻塞页面。 */

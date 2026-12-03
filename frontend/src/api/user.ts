@@ -71,7 +71,12 @@ export const createUser = (body: {
   phone?: string
   remark?: string
   roleCodes: string[]
-}) => http.post('/users', body)
+  /**
+   * 这个账号的 AI 总管叫什么。留空则由后端按顺序表挑一个空闲名字
+   * （小北、小满……），用户登录后可以自己改。
+   */
+  aiName?: string
+}) => http.post<{ id: number; username: string; aiName: string | null }>('/users', body)
 
 export const updateUser = (id: number, body: {
   displayName?: string

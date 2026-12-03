@@ -147,6 +147,25 @@ public class ChatController {
         return R.ok(m);
     }
 
+    /**
+     * 给自己的 AI 总管改名。
+     *
+     * <p>名字不是装饰：它进 system prompt 的第一句（"你是X，AI 研发总监。"），
+     * 也出现在微信回话、审批单、任务日志里。所以改名要连人格文件里的自称一起改
+     * —— 只改库里的字段，模型下一句话就会照着文件里的旧名字自称。
+     *
+     * <p>只改自己的：{@code userId} 一律从登录态取，不接受请求体里的 id。
+     * 兜底身份（不属于任何账号）也不许改 —— 它没有"谁有权改"的答案。
+     */
+    @PostMapping("/api/identity/name")
+    public R<Map<String, Object>> rename(@RequestBody Map<String, String> body) {
+        HubIdentity id = identityService.renameFor(WhoAmI.userId(), body.get("name"));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", id.getName());
+        m.put("intro", id.getIntro());
+        return R.ok(m);
+    }
+
     private void putFile(Map<String, Object> target, String key, String path) {
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("path", path);

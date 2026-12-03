@@ -18,6 +18,8 @@ interface MeResult {
   permissions: string[]
   admin: boolean
   mustChangePassword?: boolean
+  /** 我那个 AI 总管的名字。取不到时前端用中性文案，不写死「小明」。 */
+  aiName?: string | null
 }
 
 export const useAuthStore = defineStore('auth', () => {
@@ -28,10 +30,20 @@ export const useAuthStore = defineStore('auth', () => {
   const permissions = ref<string[]>([])
   const admin = ref(false)
   const mustChangePassword = ref(false)
+  /** 我那个 AI 总管的名字。'' 表示还没拉到或没有。 */
+  const aiName = ref('')
   /** 拉过一次 /users/me 没有 —— 页面别在拿到结果前就判定"没权限"而闪一下。 */
   const meLoaded = ref(false)
 
   const isAdmin = computed(() => admin.value)
+
+  /**
+   * 菜单与页面上该怎么称呼这个 AI。
+   *
+   * 兜底是「你的 AI」而不是「小明」：写死一个名字，改了名的人打开菜单
+   * 还是看到「跟小明说话」，会以为改名没生效。中性文案在任何情况下都不算错。
+   */
+  const aiLabel = computed(() => aiName.value || '你的 AI')
 
   /** 有没有某个权限点。ADMIN 一律放行（与后端 UserService.hasPermission 一致）。 */
   function can(code: string): boolean {
@@ -51,6 +63,7 @@ export const useAuthStore = defineStore('auth', () => {
       permissions.value = me.permissions || []
       admin.value = !!me.admin
       mustChangePassword.value = !!me.mustChangePassword
+      aiName.value = me.aiName || ''
       if (me.displayName) {
         username.value = me.displayName
         localStorage.setItem('aihub_user', me.displayName)
@@ -81,6 +94,7 @@ export const useAuthStore = defineStore('auth', () => {
     permissions.value = []
     admin.value = false
     mustChangePassword.value = false
+    aiName.value = ''
     meLoaded.value = false
     localStorage.removeItem('aihub_token')
     localStorage.removeItem('aihub_user')
@@ -89,6 +103,6 @@ export const useAuthStore = defineStore('auth', () => {
 
   return {
     token, username, userId, roleCodes, permissions, admin, isAdmin,
-    mustChangePassword, meLoaded, can, loadMe, login, logout
+    mustChangePassword, aiName, aiLabel, meLoaded, can, loadMe, login, logout
   }
 })

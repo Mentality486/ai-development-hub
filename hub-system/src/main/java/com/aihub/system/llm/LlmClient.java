@@ -154,7 +154,7 @@ public class LlmClient {
             }
             if (p == null) {
                 throw new LlmException("供应商 " + wanted + " 没有在 hub_llm_provider 里登记，"
-                        + "无法确定接口地址与密钥变量。请到「跟小明说话 → 管理接入点」里新增该供应商，"
+                        + "无法确定接口地址与密钥变量。请到「跟你的 AI 说话 → 管理接入点」里新增该供应商，"
                         + "或把当前身份切回已登记的供应商。");
             }
         }

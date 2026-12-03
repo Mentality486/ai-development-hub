@@ -332,7 +332,9 @@ public class MemoryService {
     public String exportMarkdown() {
         List<Memory> all = mapper.selectPage(null, null, Memory.STATUS_ACTIVE, null, 0, 2000);
         StringBuilder sb = new StringBuilder();
-        sb.append("# 小明的工作记忆\n\n");
+        // 导出文件会被多人共用（一人一个 AI 之后这里不再只属于某一个人），
+        // 标题不带具体名字，否则别人的导出里会写着一个人的助手名。
+        sb.append("# 工作记忆\n\n");
         sb.append("> 由系统从数据库导出，请勿手工修改本文件后再导入 ——");
         sb.append("页面上的修改是唯一入口。\n\n");
 

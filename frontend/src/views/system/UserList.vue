@@ -196,12 +196,17 @@ const form = ref({
   displayName: '',
   phone: '',
   remark: '',
-  roleCodes: [] as string[]
+  roleCodes: [] as string[],
+  /** AI 总管的名字。只在建号时用；编辑态走「AI 身份」页的改名入口。 */
+  aiName: ''
 })
 
 function openCreate() {
   editing.value = null
-  form.value = { username: '', password: '', displayName: '', phone: '', remark: '', roleCodes: [] }
+  form.value = {
+    username: '', password: '', displayName: '', phone: '', remark: '',
+    roleCodes: [], aiName: ''
+  }
   userDialog.value = true
 }
 
@@ -213,7 +218,8 @@ function openEdit(u: HubUser) {
     displayName: u.displayName || '',
     phone: u.phone || '',
     remark: u.remark || '',
-    roleCodes: [...u.roleCodes]
+    roleCodes: [...u.roleCodes],
+    aiName: ''
   }
   userDialog.value = true
 }
@@ -233,15 +239,22 @@ async function submitUser() {
       })
       ElMessage.success('已保存')
     } else {
-      await createUser({
+      const r = await createUser({
         username: form.value.username,
         password: form.value.password,
         displayName: form.value.displayName || undefined,
         phone: form.value.phone || undefined,
         remark: form.value.remark || undefined,
-        roleCodes: form.value.roleCodes
+        roleCodes: form.value.roleCodes,
+        aiName: form.value.aiName || undefined
       })
-      ElMessage.success('用户已创建，请把初始密码告诉对方 —— 他登录后会被要求改密')
+      // 名字有没有真正建成要看后端回的 aiName：建 AI 身份失败时账号仍在，
+      // 这时说"用户已创建"是对的，但不能顺口带上一个并不存在的名字
+      ElMessage.success(
+        r.aiName
+          ? `用户已创建，他的 AI 总管叫「${r.aiName}」。请把初始密码告诉对方 —— 首次登录会要求改密`
+          : '用户已创建，请把初始密码告诉对方 —— 他登录后会被要求改密'
+      )
     }
     userDialog.value = false
     await reload()
@@ -656,6 +669,15 @@ const boundCount = computed(() => users.value.filter((u) => boundByUser.value.ge
           <el-select v-model="form.roleCodes" multiple style="width: 100%" placeholder="至少选一个">
             <el-option v-for="r in roles" :key="r.code" :label="`${r.name}（${r.code}）`" :value="r.code" />
           </el-select>
+        </el-form-item>
+        <!--
+          AI 总管的名字：只在建号时填，改名字走「AI 身份」页那个入口。
+          留空就让后端按顺序表挑一个没人用的 —— 不强迫管理员每次都起名，
+          但给了"张三是小北、李四是小满"这种一次定下来的机会。
+        -->
+        <el-form-item v-if="!editing" label="AI 总管叫">
+          <el-input v-model="form.aiName" maxlength="16" placeholder="留空自动挑一个，如 小北" />
+          <div class="hint">这个名字会出现在对话开头、微信回话落款里。之后用户自己也能改。</div>
         </el-form-item>
       </el-form>
       <template #footer>

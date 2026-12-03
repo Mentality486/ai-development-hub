@@ -6,6 +6,7 @@ import {
   type UsageOverview, type UsageRow
 } from '@/api/identity'
 import { fmtTimeSec } from '@/utils/time'
+import { useAuthStore } from '@/stores/auth'
 
 /**
  * 大模型用量看板。
@@ -14,6 +15,8 @@ import { fmtTimeSec } from '@/utils/time'
  * 本地写死一张价目表，改了资费之后页面上的数字就是错的，而且看不出是错的。
  * 只报客观发生的 token 量与调用次数 —— 想知道花了多少钱，去供应商后台对一下。
  */
+
+const auth = useAuthStore()
 
 const overview = ref<UsageOverview | null>(null)
 const recent = ref<Array<Record<string, unknown>>>([])
@@ -174,7 +177,7 @@ onMounted(load)
       <!-- 空态自绘：el-empty 的默认插画在这里是唯一的图形元素，会把"没数据"放大成"系统坏了" -->
       <div v-else class="blank">
         <div class="blank__t">这段时间没有调用记录</div>
-        <div class="blank__d">去「跟小明说话」发一条消息，或者让一个任务跑起来，这里就有数了。</div>
+        <div class="blank__d">去「跟{{ auth.aiLabel }}说话」发一条消息，或者让一个任务跑起来，这里就有数了。</div>
       </div>
     </section>
 

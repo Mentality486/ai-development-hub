@@ -305,7 +305,12 @@
       <div v-if="messages.length === 0" class="blank">这个会话还没有消息</div>
       <div v-for="m in messages" :key="m.id" class="msg" :class="m.direction === 'IN' ? 'msg--in' : 'msg--out'">
         <div class="msg__hd">
-          <span class="msg__who">{{ m.direction === 'IN' ? '用户' : '小明' }}</span>
+          <!--
+            这里不能用「小明」也不能用当前登录人那个 AI 的名字：
+            回放的是别人的会话，回话的是**那个号绑定的账号自己的** AI。
+            名字得按会话查，代价（每个会话多一次请求）不值得，所以用中性的「AI」。
+          -->
+          <span class="msg__who">{{ m.direction === 'IN' ? '用户' : 'AI' }}</span>
           <span class="mono dim">{{ fmtTimeSec(m.createdAt) }}</span>
           <!--
             SENT 是正常；QUEUED 是进了待发箱；SKIPPED 是"按设计不主动推送"
@@ -377,8 +382,8 @@
         </el-form-item>
       </el-form>
       <p class="dlg-tip">
-        绑定后，这个人发来的消息会用<b>他自己的</b>小明 —— 他的职责、性格、规则、记忆。
-        不绑（或清空）就用兜底身份：所有没绑账号的人共用同一个小明。改完立刻生效，不需要重启。
+        绑定后，这个人发来的消息会用<b>他自己的</b> AI 总管 —— 他的职责、性格、规则、记忆。
+        不绑（或清空）就用兜底身份：所有没绑账号的人共用同一个 AI 总管。改完立刻生效，不需要重启。
       </p>
       <template #footer>
         <el-button @click="bindDlg = false">取消</el-button>

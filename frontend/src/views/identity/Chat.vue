@@ -189,10 +189,10 @@ onMounted(async () => {
     <section class="talk">
       <header class="talk__head">
         <div class="who">
-          <span class="who__mark">{{ identity?.name?.[0] ?? '明' }}</span>
+          <span class="who__mark">{{ identity?.name?.[0] ?? 'AI' }}</span>
           <div class="who__text">
             <div class="who__line">
-              <b class="who__name">{{ identity?.name ?? '小明' }}</b>
+              <b class="who__name">{{ identity?.name ?? '你的 AI' }}</b>
               <span class="who__pos">{{ identity?.position ?? 'AI 研发总监' }}</span>
             </div>
             <div class="who__model">
@@ -210,8 +210,8 @@ onMounted(async () => {
       <div ref="scrollEl" class="msgs">
         <!-- 空态给三个可直接点的开局，比一段说明文字有用 -->
         <div v-if="messages.length === 0" class="blank">
-          <div class="blank__mark">{{ identity?.name?.[0] ?? '明' }}</div>
-          <div class="blank__title">跟 {{ identity?.name ?? '小明' }} 说点什么</div>
+          <div class="blank__mark">{{ identity?.name?.[0] ?? 'AI' }}</div>
+          <div class="blank__title">跟 {{ identity?.name ?? '你的 AI' }} 说点什么</div>
           <div class="blank__hint">
             他能理解需求、拆解、派活给 Claude Code / Codex / OpenCode，做完给你汇报结果。
           </div>

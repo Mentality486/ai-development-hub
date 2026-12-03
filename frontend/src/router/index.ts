@@ -10,7 +10,9 @@ const routes: RouteRecordRaw[] = [
     redirect: '/dashboard',
     children: [
       { path: 'dashboard', name: 'dashboard', component: () => import('@/views/Dashboard.vue'), meta: { title: '系统首页', desc: 'Agent、任务、微信连接的实时概况' } },
-      { path: 'chat', name: 'chat', component: () => import('@/views/identity/Chat.vue'), meta: { title: '跟小明说话', desc: '直接和你的中枢 AI 对话' } },
+      // 这里的 title 只是兜底：Layout 会用当前账号那个 AI 的真实名字覆盖它
+      // （见 Layout.vue 的 pageTitle）。写死一个人的名字，别人看到会以为改名没生效。
+      { path: 'chat', name: 'chat', component: () => import('@/views/identity/Chat.vue'), meta: { title: '跟你的 AI 说话', desc: '直接和你的中枢 AI 对话' } },
       { path: 'identity', name: 'identity', component: () => import('@/views/identity/Identity.vue'), meta: { title: 'AI 身份', desc: '人格、职责、规则与所用模型' } },
       { path: 'agents', name: 'agents', component: () => import('@/views/agent/AgentList.vue'), meta: { title: 'Agent 管理', desc: '已安装的执行体与它们的可用状态' } },
       { path: 'agents/console', name: 'agent-console', component: () => import('@/views/agent/AgentConsole.vue'), meta: { title: '执行台', desc: '让指定 Agent 立刻跑一段命令' } },
@@ -21,7 +23,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'projects', name: 'projects', component: () => import('@/views/project/ProjectList.vue'), meta: { title: '项目管理', desc: '纳管仓库、负责人与构建命令' } },
       { path: 'wechat', name: 'wechat', component: () => import('@/views/channel/WeChat.vue'), meta: { title: '微信连接', desc: '扫码登录、白名单与消息记录' } },
       { path: 'approvals', name: 'approvals', component: () => import('@/views/approval/ApprovalList.vue'), meta: { title: '审批中心', desc: '需要你点头的高危动作' } },
-      { path: 'memories', name: 'memories', component: () => import('@/views/memory/MemoryList.vue'), meta: { title: '记忆管理', desc: '小明记得的事，以及它从哪来' } },
+      { path: 'memories', name: 'memories', component: () => import('@/views/memory/MemoryList.vue'), meta: { title: '记忆管理', desc: '你的 AI 记得的事，以及它从哪来' } },
       { path: 'monitor', name: 'monitor', component: () => import('@/views/monitor/Monitor.vue'), meta: { title: '运行监控', desc: '服务健康、队列积压与资源占用' } },
       { path: 'usage', name: 'usage', component: () => import('@/views/monitor/Usage.vue'), meta: { title: 'Token 用量', desc: '按模型与时间统计的消耗' } },
       { path: 'audit', name: 'audit', component: () => import('@/views/system/AuditLog.vue'), meta: { title: '操作日志', desc: '谁在什么时候做了什么' } },

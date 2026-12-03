@@ -468,13 +468,15 @@ public class WeChatInboundService {
     }
 
     private static String fallbackReply(RuntimeException e) {
+        // 不写具体名字：这里是静态兜底，拿不到"发消息那个人"的 AI 叫什么，
+        // 写死一个名字会让改了名的人以为消息被别人的助手处理了。
         return "处理你的消息时出错了：" + safeMessage(e)
-                + "\n\n如果是模型调用失败，请检查「跟小明说话 → 我的大模型」里的接入点是否可用。";
+                + "\n\n如果是模型调用失败，请检查「跟你的 AI 说话 → 我的大模型」里的接入点是否可用。";
     }
 
     private static String ensureNotEmpty(String reply) {
         return reply == null || reply.isBlank()
-                ? "（小明没有给出回复。这通常是模型返回了空内容，请检查接入点配置）"
+                ? "（AI 没有给出回复。这通常是模型返回了空内容，请检查接入点配置）"
                 : reply;
     }
 

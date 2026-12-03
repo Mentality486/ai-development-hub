@@ -92,6 +92,17 @@ export const listIdentityModels = () => http.get<ModelList>('/identity/models')
 export const switchIdentityModel = (model: string) =>
   http.post<{ llmProvider: string; llmModel: string }>('/identity/model', { model })
 export const selfTest = () => http.post<SelfTestResult>('/identity/self-test', {})
+
+/**
+ * 给自己的 AI 总管改名。
+ *
+ * 名字会进 system prompt 的第一句，也出现在微信回话、审批单、任务日志里，
+ * 所以后端不是只改一个字段 —— 它会把人格文件里的自称一起换掉。
+ * 这里只传名字，用户 id 从登录态取，前端没有权限替别人改名。
+ */
+export const renameIdentity = (name: string) =>
+  http.post<{ name: string; intro: string }>('/identity/name', { name })
+
 export const saveIdentityFile = (path: string, content: string) =>
   http.put<void>('/identity/file', { path, content })
 export const detectIntent = (text: string) =>

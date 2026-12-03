@@ -183,7 +183,7 @@
         <div class="blank__mark">✦</div>
         <div class="blank__title">当前上下文没有可用记忆</div>
         <div class="blank__desc">
-          系统级、这个账号、以及当前项目三层都没有命中 —— 小明这次只会按人格和规则回答。
+          系统级、这个账号、以及当前项目三层都没有命中 —— {{ auth.aiLabel }}这次只会按人格和规则回答。
         </div>
       </div>
     </el-drawer>
@@ -201,6 +201,10 @@ import {
   type MemoryStatus, type RecallPreview
 } from '@/api/memory'
 import { fmtTime } from '@/utils/time'
+import { useAuthStore } from '@/stores/auth'
+
+// 空态文案里那句"谁只会按人格回答"，名字得跟着当前账号走。
+const auth = useAuthStore()
 
 const scopes: MemoryScope[] = ['SYSTEM', 'USER', 'PROJECT', 'AGENT', 'TASK']
 const ALLOWED_SCOPE_KEYS: Record<MemoryScope, string> = {
