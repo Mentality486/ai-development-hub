@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -73,8 +74,10 @@ public class AgentModelRelay {
     private final String providerKey;
     private final String apiKeyEnv;
     private final List<String> models;
+    private final AgentAdapterProperties adapters;
 
-    public AgentModelRelay(ModelRelayProperties props) {
+    @Autowired
+    public AgentModelRelay(ModelRelayProperties props, AgentAdapterProperties adapters) {
         this.enabled = props.isEnabled();
         this.apiKey = props.getApiKey() == null ? "" : props.getApiKey().trim();
         this.anthropicBaseUrl = props.getAnthropicBaseUrl();
@@ -85,6 +88,17 @@ public class AgentModelRelay {
         this.models = props.getModels() == null || props.getModels().isEmpty()
                 ? List.of(this.defaultModel)
                 : props.getModels();
+        this.adapters = adapters == null ? new AgentAdapterProperties() : adapters;
+    }
+
+    /** 测试用便捷构造：不给适配配置就用内置默认（三个已知 Agent 行为不变）。 */
+    public AgentModelRelay(ModelRelayProperties props) {
+        this(props, null);
+    }
+
+    /** 适配配置。永不为 null，调用方不必判空。 */
+    public AgentAdapterProperties adapters() {
+        return adapters == null ? new AgentAdapterProperties() : adapters;
     }
 
     private static String blankTo(String v, String def) {
@@ -148,12 +162,14 @@ public class AgentModelRelay {
         try {
             Path dir = profileRoot().resolve(agentKey);
             Files.createDirectories(dir);
-            Map<String, String> env = switch (agentKey) {
-                case "claude-code" -> claudeEnv(dir, model);
-                case "codex" -> codexEnv(dir, model);
-                case "opencode" -> opencodeEnv(dir, model);
-                default -> {
-                    log.warn("Agent [{}] 无已知的中转接法，按原生模式运行", agentKey);
+            // 用"接法"而不是 agentKey 做分派：接入第四个 Agent 时只要它的行为
+            // 属于已有三族之一，就只是加一段配置，不用改这里。
+            Map<String, String> env = switch (adapters().flavorOf(agentKey)) {
+                case CLAUDE -> claudeEnv(dir, model);
+                case CODEX -> codexEnv(dir, model);
+                case OPENCODE -> opencodeEnv(dir, model);
+                case NONE -> {
+                    log.warn("Agent [{}] 未配置中转接法，按原生模式运行", agentKey);
                     yield Map.of();
                 }
             };

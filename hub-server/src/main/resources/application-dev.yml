@@ -61,6 +61,33 @@ hub:
     # OpenCode 只认配置里声明过的模型，把可切换的都列出来
     models: ${RELAY_MODELS:deepseek-flash,deepseek-v4-pro}
 
+  # Agent 适配规格：决定"这个 Agent 怎么走中转、怎么查认证"。
+  #
+  # 接一个新的 ACP Agent 时,先看它的行为属于哪一族:
+  #   flavor      CLAUDE(纯环境变量) / CODEX(写 config.toml) / OPENCODE(写 JSON) / NONE(不动它的配置)
+  #   auth-command 官方状态查询子命令,留空表示没有入口。绝不读凭据文件
+  #   auth-probe  CLAUDE_JSON / CODEX_LOGIN / OPENCODE_AUTH_LIST / NONE
+  #   acp-command  ACP 启动命令,留空则用注册表里的 acp_command
+  #
+  # 大模型 CLI 大多有自己的配置文件位置,只在确实属于某一族时才复用那套写法;
+  # 行为不同就填 NONE 让它按原生认证跑 —— 那也完全可用,只是不吃中转。
+  #
+  # 这里没列出的 agentKey 不会报错,按"原生模式 + 无认证探测"处理。
+  agent-adapters:
+    adapters:
+      claude-code:
+        flavor: CLAUDE
+        auth-command: "auth status --json"
+        auth-probe: CLAUDE_JSON
+      codex:
+        flavor: CODEX
+        auth-command: "login status"
+        auth-probe: CODEX_LOGIN
+      opencode:
+        flavor: OPENCODE
+        auth-command: "auth list"
+        auth-probe: OPENCODE_AUTH_LIST
+
   # Agent 执行与任务中心的运行参数。
   agent:
     # 单次 Agent 执行的总超时（毫秒）。OpenCode 跑一个真实改动约 4-220 秒，

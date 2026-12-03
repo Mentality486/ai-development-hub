@@ -4,6 +4,8 @@ import com.aihub.agent.acp.AcpClient;
 import com.aihub.common.HubPaths;
 import com.aihub.agent.entity.AgentRegistry;
 import com.aihub.agent.entity.AgentStatus;
+import com.aihub.agent.runtime.AgentAdapterProperties;
+import com.aihub.agent.runtime.AuthProbe;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -300,8 +302,14 @@ public class AgentProbe {
         }
     }
 
-    /** 解析 ACP 启动命令：优先用配置，其次按 Agent 类型推断。 */
+    /** 解析 ACP 启动命令：配置优先，其次是注册表里的记录。 */
     private String resolveAcpCommand(AgentRegistry agent) {
+        // 第一优先：适配配置里显式写的命令。接入新 Agent 时用它最省事 ——
+        // 不必先进数据库登记再发现，改 YAML 重启即可。
+        String fromConfig = modelRelay.adapters().specOf(agent.getAgentKey()).getAcpCommand();
+        if (fromConfig != null && !fromConfig.isBlank()) {
+            return fromConfig.trim();
+        }
         if (agent.getAcpCommand() != null && !agent.getAcpCommand().isBlank()) {
             return agent.getAcpCommand();
         }
@@ -317,37 +325,21 @@ public class AgentProbe {
 
     /**
      * 认证探测。只用各 CLI 官方的状态查询子命令，绝不读凭据文件、绝不打印 token。
-     * 实测可用入口：claude auth status --json / codex login status / opencode auth list
+     *
+     * <p>命令与解析方式都由 {@link AgentAdapterProperties} 决定，不再 switch agentKey ——
+     * 接入新 Agent 时加一段 YAML 即可，不必改这里。
      */
     private AuthInfo probeAuth(AgentRegistry agent) {
         String key = agent.getAgentKey();
-        String exe = agent.getExecutablePath();
+        AgentAdapterProperties.Spec spec = modelRelay.adapters().specOf(key);
+        String sub = spec.getAuthCommand();
+        if (sub == null || sub.isBlank()) {
+            return new AuthInfo("UNKNOWN", null, "该 Agent 类型无官方认证查询入口");
+        }
         try {
-            switch (key) {
-                case "claude-code" -> {
-                    String out = runCommand(exe + " auth status --json", 20000);
-                    JsonNode n = MAPPER.readTree(out.trim());
-                    boolean loggedIn = n.path("loggedIn").asBoolean(false);
-                    String method = n.path("authMethod").asText("none");
-                    return new AuthInfo(loggedIn ? "AUTHENTICATED" : "UNAUTHENTICATED", method, null);
-                }
-                case "codex" -> {
-                    String out = runCommand(exe + " login status", 20000);
-                    boolean ok = out.toLowerCase().contains("logged in") && !out.toLowerCase().contains("not logged in");
-                    return new AuthInfo(ok ? "AUTHENTICATED" : "UNAUTHENTICATED", ok ? "chatgpt" : null, null);
-                }
-                case "opencode" -> {
-                    String out = runCommand(exe + " auth list", 20000);
-                    // "0 credentials" 表示无凭据；但 OpenCode 自带免费模型，仍可执行任务
-                    boolean none = out.contains("0 credentials");
-                    return new AuthInfo(none ? "UNAUTHENTICATED" : "AUTHENTICATED",
-                            none ? null : "opencode-login",
-                            none ? "无本地凭据，但自带免费模型仍可执行" : null);
-                }
-                default -> {
-                    return new AuthInfo("UNKNOWN", null, "该 Agent 类型无官方认证查询入口");
-                }
-            }
+            String out = runCommand(agent.getExecutablePath() + " " + sub.trim(), 20000);
+            AuthProbe.Result r = modelRelay.adapters().authProbeOf(key).parse(out);
+            return new AuthInfo(r.status(), r.method(), r.detail());
         } catch (Exception e) {
             return new AuthInfo("UNKNOWN", null, "认证查询失败: " + truncate(e.getMessage(), 120));
         }
