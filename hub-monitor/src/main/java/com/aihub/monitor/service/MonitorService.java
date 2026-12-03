@@ -270,7 +270,14 @@ public class MonitorService {
     public Map<String, Object> channelStats() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("total", count("SELECT COUNT(*) FROM hub_channel"));
-        m.put("online", count("SELECT COUNT(*) FROM hub_channel WHERE status = 'ONLINE'"));
+        // 渠道的"在线"只能看 CONNECTED。
+        //
+        // 这里原来查的是 status = 'ONLINE'，但 hub_channel 的状态取值是
+        // CONNECTED / DISCONNECTED / ERROR / DISABLED（见 HubChannel.STATUS_*），
+        // 没有任何一条代码会把状态写成 ONLINE —— 于是这个计数恒为 0，
+        // 首页那张卡永远显示「未登录」，而「微信连接」页读的是凭据状态、
+        // 显示「已连接」。同一件事两个页面两个说法，用户不知道该信哪个。
+        m.put("online", count("SELECT COUNT(*) FROM hub_channel WHERE status = 'CONNECTED'"));
         m.put("messagesToday", count(
                 "SELECT COUNT(*) FROM hub_message WHERE DATE(created_at) = CURDATE()"));
         m.put("inboundToday", count(
