@@ -523,6 +523,104 @@ public class IdentityService {
         return Path.of(identityRoot()).resolve("users").resolve(String.valueOf(userId));
     }
 
+    /**
+     * 删掉某个账号的 AI 总管<b>库记录</b>（不动磁盘）。
+     *
+     * <p><b>为什么拆成"库"与"文件"两半</b>：删账号是一个事务 ——
+     * 库那边要么全成要么全不成，而删目录没法回滚。合在一起会出这种事：
+     * 目录删完了、事务在后面的步骤上回滚，库里那个身份又回来了，
+     * 指向一个已经不存在的目录。下次那个人（同名新账号）登录，
+     * 读不到人格文件，{@code readFileQuietly} 用内置兜底人格静默顶上，
+     * 他只会觉得"我的 AI 怎么变得不像它了"，没有任何报错可查。
+     *
+     * <p>所以由调用方先跑完事务、提交之后再调 {@link #purgeIdentityFiles}。
+     *
+     * <p><b>为什么真的删、而不是把 status 改成 DISABLED</b>：账号已经不存在了，
+     * 留一行指向不存在 user_id 的身份，既不会复活（自增 id 不重用），
+     * 又带着一份目录永远躺在磁盘上没人能通过界面删掉 —— 那是纯数据垃圾。
+     *
+     * <p><b>{@code user_id = #{userId}} 是唯一的安全阀</b>：兜底身份
+     * （{@code user_id IS NULL}）永远不会被它删到。兜底身份是所有"没绑定账号的
+     * 微信"共用的起点，误删之后这些人发消息会静默落到裸模型上。
+     *
+     * @return 实际删掉的库记录数（0 或 1）
+     */
+    public int deleteIdentityRecord(Long userId) {
+        if (userId == null) {
+            // 兜底身份没有归属人，不属于任何账号，不在删除范围内
+            return 0;
+        }
+        HubIdentity own;
+        try {
+            own = identityMapper.selectByUserId(userId);
+        } catch (RuntimeException e) {
+            log.warn("查询用户 {} 的 AI 身份失败，跳过身份清理：{}", userId, e.getMessage());
+            return 0;
+        }
+        if (own == null) {
+            // 从没建过身份（懒建，没登录过就没建）。目录也就不用清了。
+            return 0;
+        }
+        int removed = identityMapper.deleteByUserId(userId);
+        log.info("删除用户 {} 的 AI 身份「{}」（id={}）", userId, own.getName(), own.getId());
+        return removed;
+    }
+
+    /**
+     * 删掉某个账号的人格文件目录（磁盘）。
+     *
+     * <p>事务提交<b>之后</b>调，见 {@link #deleteIdentityRecord} 的理由。
+     * 删不掉不算失败：库记录已经没了，功能上这个账号的 AI 已经不存在；
+     * 为残留一个目录把整个删账号操作回滚，等于让管理员的删除按钮时灵时不灵。
+     *
+     * @return 目录路径（无论删没删掉都给出来，方便日志与人工清理）；没建过返回 null
+     */
+    public Path purgeIdentityFiles(Long userId) {
+        if (userId == null) {
+            return null;
+        }
+        Path dir = userIdentityDir(userId).toAbsolutePath().normalize();
+        try {
+            Path root = Path.of(identityRoot()).toAbsolutePath().normalize();
+            // 再核一次路径，避免 userId 是异常值时删到别处。
+            // 这里不能用 String.startsWith：identity/users/1 是 identity/users/12 的前缀字符串。
+            if (!dir.startsWith(root) || dir.getParent() == null) {
+                log.warn("人格文件目录 {} 不在 identity 根目录内，拒绝删除", dir);
+                return null;
+            }
+            deleteRecursively(dir);
+        } catch (RuntimeException e) {
+            log.warn("删除人格文件目录 {} 失败（库记录已删，可手工清理）：{}", dir, e.getMessage());
+        }
+        return dir;
+    }
+
+    /**
+     * 库 + 文件一起删。给"不关心事务边界"的调用方用（例如运维脚本、单测）。
+     *
+     * <p>Web 端的删账号走的是拆开的两步，不用这个方法 —— 见上面的理由。
+     */
+    public int deleteForUser(Long userId) {
+        int removed = deleteIdentityRecord(userId);
+        purgeIdentityFiles(userId);
+        return removed;
+    }
+
+    /** 递归删目录。用 Files.walk 而不是 Files.deleteIfExists：目录非空时后者必抛。 */
+    private static void deleteRecursively(Path dir) {
+        if (!Files.exists(dir)) {
+            return;
+        }
+        try (var stream = Files.walk(dir)) {
+            // 倒序：先删文件，再删空目录
+            for (Path p : stream.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(p);
+            }
+        } catch (IOException e) {
+            log.warn("递归删除 {} 失败：{}", dir, e.getMessage());
+        }
+    }
+
     /** 内置兜底人格，模板读不到时用。 */
     private static final String DEFAULT_PROFILE =
             "负责理解需求、拆解任务、派给合适的执行 Agent、验收结果并汇报。\n";

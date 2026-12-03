@@ -2,6 +2,7 @@ package com.aihub.memory.mapper;
 
 import com.aihub.memory.entity.Memory;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -118,4 +119,21 @@ public interface MemoryMapper extends BaseMapper<Memory> {
             WHERE status = 'ACTIVE' GROUP BY scope
             """)
     List<java.util.Map<String, Object>> countByScope();
+
+    /**
+     * 删掉某个用户键下的个人记忆。
+     *
+     * <p><b>为什么必须删而不是留着</b>：{@code hub_memory.created_by} 存的是
+     * <b>登录名</b>（varchar），{@code scope_key} 也存在同一个登录名上。
+     * 账号删了，这条 key 就再也没人能读到 —— 看起来是死数据。
+     * 但登录名会被重新使用：新建一个同名账号（"换个人接手这个岗位"是很常见的
+     * 需求），他登录后 {@code recall(userKey="lizhuozhuang", ...)} 会立刻
+     * 读到自己前任的偏好、口头禅、甚至被记下来的项目细节。
+     * 这不是"残留垃圾"，是<b>跨人信息泄露</b>，而且是静默的。
+     *
+     * <p>只删 {@code SCOPE_USER}：PROJECT / AGENT / SYSTEM 层的记忆是团队资产，
+     * 归这个用户创建只是来历，不该跟着人走。
+     */
+    @Delete("DELETE FROM hub_memory WHERE scope = 'USER' AND scope_key = #{userKey}")
+    int deleteUserScoped(@Param("userKey") String userKey);
 }

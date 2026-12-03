@@ -3,6 +3,7 @@ package com.aihub.system.mapper;
 import com.aihub.system.conversation.HubConversation;
 import com.aihub.system.conversation.HubConversationMessage;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Options;
@@ -89,4 +90,23 @@ public interface ConversationMapper extends BaseMapper<HubConversation> {
             + "ORDER BY id DESC LIMIT #{limit}")
     List<HubConversation> selectHistory(@Param("sessionKey") String sessionKey,
                                         @Param("limit") int limit);
+
+    /**
+     * 删掉某个账号的对话记录。
+     *
+     * <p>对话和任务不一样：任务改了代码、开了分支，是既成事实要留痕；
+     * 对话只是这个人跟他自己 AI 的聊天，账号没了就再也不会有人读到 ——
+     * 会话键里带着 {@code web:<userId>:} 前缀，没有那个账号就永远取不出来。
+     * 留着它只会让 {@code hub_conversation} 一直长。
+     *
+     * <p><b>顺序必须先删消息再删对话</b>：{@code hub_conversation_message}
+     * 的 {@code conversation_id} 没有外键（本项目一贯不加，见 V19 注释），
+     * 先删对话会留下一批孤儿消息，而它们没有任何入口能清理。
+     */
+    @Delete("DELETE m FROM hub_conversation_message m "
+            + "JOIN hub_conversation c ON c.id = m.conversation_id WHERE c.user_id = #{userId}")
+    int deleteMessagesOfUser(@Param("userId") Long userId);
+
+    @Delete("DELETE FROM hub_conversation WHERE user_id = #{userId}")
+    int deleteByUser(@Param("userId") Long userId);
 }

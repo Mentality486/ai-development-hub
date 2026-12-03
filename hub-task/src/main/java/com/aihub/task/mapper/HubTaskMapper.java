@@ -103,6 +103,24 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     List<HubTask> selectInFlight();
 
     /**
+     * 把这个账号发起的任务标记为"发起人已删除"。
+     *
+     * <p><b>为什么不直接删任务</b>：任务是既成事实 —— 它可能改过代码、开过分支、
+     * 留过 worktree、写进过审计。抹掉它等于让"谁在什么时候改了什么"无从追查，
+     * 而这套系统存在的意义有一半就是留痕。
+     *
+     * <p><b>为什么不保持原样</b>：{@code selectRecentForUser} 的条件是
+     * {@code user_id = 我 OR user_id IS NULL} —— 一个指向已删除账号的任务
+     * 两条都不满足，所有人（包括团队长以外的所有人）都看不见它，
+     * 它却还在跑或者还在队列里占位。这正是"数据不见了但还在"的另一种形态。
+     *
+     * <p>改成 NULL 之后它就是"历史遗留任务"，按现有的 NULL 语义对所有人可见。
+     * 这是本项目早就定好的兜底方向，不是为删除用户新造的特例。
+     */
+    @Update("UPDATE hub_task SET user_id = NULL, updated_at = NOW(3) WHERE user_id = #{userId}")
+    int detachUser(@Param("userId") Long userId);
+
+    /**
      * 把卡住的任务标记为失败。
      *
      * <p>没有选择"自动重新排队"：重启打断的执行可能已经改了半个文件，

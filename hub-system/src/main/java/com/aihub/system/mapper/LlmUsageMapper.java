@@ -93,13 +93,24 @@ public interface LlmUsageMapper {
             + "</script>")
     List<Map<String, Object>> byScene(@Param("since") LocalDateTime since);
 
-    /** 按人汇总。user_id 为 NULL 的是系统级调用（自检、巡检），单独聚合出来。 */
+    /**
+     * 按人汇总。user_id 为 NULL 的是系统级调用（自检、巡检），单独聚合出来。
+     *
+     * <p><b>三种情况必须分开显示</b>：{@code user_id IS NULL} 是系统级调用；
+     * 查得到账号的是正常人；<b>查不到账号</b>的是删掉账号的人留下的历史用量。
+     * 最后一种如果也并到「系统」里，用户会看到"系统调了 39 次"，而系统
+     * 根本没有那个账号在跑 —— 对不上账又无从查起。用量是既成事实不该删，
+     * 但必须标明它属于一个已经不存在的账号。
+     */
     @Select("<script>"
-            + "SELECT u.user_id AS userId, COALESCE(s.display_name, s.username, '系统') AS userName, "
+            + "SELECT u.user_id AS userId, "
+            + "CASE WHEN u.user_id IS NULL THEN '系统' "
+            + "     WHEN s.id IS NULL THEN CONCAT('已删除账号 #', u.user_id) "
+            + "     ELSE COALESCE(s.display_name, s.username) END AS userName, "
             + "COUNT(*) AS calls, COALESCE(SUM(u.total_tokens),0) AS totalTokens "
             + "FROM hub_llm_usage u LEFT JOIN sys_user s ON s.id = u.user_id "
             + "<where><if test='since != null'>u.created_at &gt;= #{since}</if></where> "
-            + "GROUP BY u.user_id, s.display_name, s.username ORDER BY totalTokens DESC"
+            + "GROUP BY u.user_id, s.id, s.display_name, s.username ORDER BY totalTokens DESC"
             + "</script>")
     List<Map<String, Object>> byUser(@Param("since") LocalDateTime since);
 

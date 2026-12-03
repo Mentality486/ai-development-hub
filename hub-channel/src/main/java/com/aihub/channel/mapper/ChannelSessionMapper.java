@@ -43,4 +43,19 @@ public interface ChannelSessionMapper extends BaseMapper<ChannelSession> {
     @Update("UPDATE hub_channel_session SET project_id = #{projectId}, updated_at = NOW(3) "
             + "WHERE id = #{id}")
     int bindProject(@Param("id") Long id, @Param("projectId") Long projectId);
+
+    /**
+     * 把这个账号从所有微信会话上摘下来。
+     *
+     * <p>{@code hub_channel_session.user_id} 是"这条会话最后归到哪个系统账号"。
+     * 删账号时不清它，那条微信下次发消息进来，会话回查 {@code user_id} 会拿到
+     * 一个已删除的 id；{@code WeChatInboundService.identityUserId} 会再回查白名单
+     * 兜住（所以不会崩），但库里会长期留着一批指向幽灵账号的会话行，
+     * 「微信连接」页的会话列表会显示成归属不明。
+     *
+     * <p>历史消息不回删：它们是既成事实，删了等于篡改聊天记录。
+     */
+    @Update("UPDATE hub_channel_session SET user_id = NULL, updated_at = NOW(3) "
+            + "WHERE user_id = #{userId}")
+    int detachUser(@Param("userId") Long userId);
 }

@@ -53,4 +53,20 @@ public interface HubChannelMapper extends BaseMapper<HubChannel> {
     @Update("UPDATE hub_channel SET owner_user_id = #{ownerUserId}, updated_at = NOW(3) "
             + "WHERE id = #{id}")
     int updateOwner(@Param("id") Long id, @Param("ownerUserId") Long ownerUserId);
+
+    /**
+     * 把这个账号名下的所有微信号退回"无主"。
+     *
+     * <p>管理员删账号时必须调。不调的话渠道的 {@code owner_user_id} 一直指着
+     * 一个不存在的 id，而 {@code selectOwnedBy} / {@code selectDefault} 的语义
+     * 会变成"这条微信属于某个已经不在的人"—— 界面上看起来正常，
+     * 但谁也认领不了它，只有手工改库才能恢复。
+     *
+     * <p><b>不能顺手把渠道停用</b>：微信号本身还在，机器人还连着，
+     * 停掉它等于"删了一个账号顺带让机器人闭嘴"。退回无主之后它仍然是
+     * 默认渠道的候选，新账号可以重新认领。
+     */
+    @Update("UPDATE hub_channel SET owner_user_id = NULL, updated_at = NOW(3) "
+            + "WHERE owner_user_id = #{userId}")
+    int detachOwner(@Param("userId") Long userId);
 }

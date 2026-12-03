@@ -2,6 +2,7 @@ package com.aihub.system.mapper;
 
 import com.aihub.system.entity.HubIdentity;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -95,4 +96,19 @@ public interface HubIdentityMapper extends BaseMapper<HubIdentity> {
     @Update("UPDATE hub_identity SET name = #{name}, intro = #{intro}, updated_at = NOW(3) "
             + "WHERE id = #{id}")
     int updateName(@Param("id") Long id, @Param("name") String name, @Param("intro") String intro);
+
+    /**
+     * 删掉某个账号的 AI 总管。
+     *
+     * <p>{@code user_id = #{userId}} 这个条件是本方法唯一的安全阀：
+     * 兜底身份（{@code user_id IS NULL}）永远不会被它删到。兜底身份是所有
+     * "没绑定账号的微信"共用的起点，误删之后这些人发消息会静默落到裸模型上。
+     *
+     * <p>为什么真的删、而不是把 status 改成 DISABLED：账号已经不存在了，
+     * 留一行指向不存在 user_id 的身份，下次同名账号（自增 id 不会重用，
+     * 但人可能会想起用过的名字）时并不会复活它；而它带着一份人格文件目录
+     * 一直躺在磁盘上，没人能通过界面删掉 —— 那是纯粹的数据垃圾。
+     */
+    @Delete("DELETE FROM hub_identity WHERE user_id = #{userId}")
+    int deleteByUserId(@Param("userId") Long userId);
 }

@@ -40,18 +40,6 @@ public class UserController {
     private final UserService userService;
     private final SysRoleMapper roleMapper;
     private final AuditService audit;
-    /**
-     * 微信白名单。
-     *
-     * <p>删用户时必须把微信上的绑定解开。{@code hub_channel_user.user_id} 刻意没有外键
-     * （见 V19 的注释：微信账号与系统账号是两件事，不该被数据库绑死），
-     * 代价是删除用户时得手工清 —— 不清的话那条微信会一直认着一个已经不存在的账号，
-     * 发消息进来会落到一个"查不到人"的悬空身份上。
-     *
-     * <p>为什么在控制器里做而不是 {@code UserService}：{@code hub-system} 不依赖
-     * {@code hub-channel}（依赖方向是 channel → system），在服务层调会成环。
-     */
-    private final com.aihub.channel.mapper.ChannelUserMapper channelUserMapper;
 
     /**
      * AI 身份。
@@ -62,14 +50,23 @@ public class UserController {
      */
     private final com.aihub.system.identity.IdentityService identityService;
 
+    /**
+     * 删账号时的关联数据清理。
+     *
+     * <p>{@code hub-system} 不依赖 channel / project / task / memory 那四个模块
+     * （依赖方向反过来），所以这套清理只能放在本层编排 —— 见
+     * {@link AccountPurgeService} 的类注释。
+     */
+    private final AccountPurgeService purgeService;
+
     public UserController(UserService userService, SysRoleMapper roleMapper, AuditService audit,
-                          com.aihub.channel.mapper.ChannelUserMapper channelUserMapper,
-                          com.aihub.system.identity.IdentityService identityService) {
+                          com.aihub.system.identity.IdentityService identityService,
+                          AccountPurgeService purgeService) {
         this.userService = userService;
         this.roleMapper = roleMapper;
         this.audit = audit;
-        this.channelUserMapper = channelUserMapper;
         this.identityService = identityService;
+        this.purgeService = purgeService;
     }
 
     // ---------------------------------------------------------------- 当前登录者
@@ -270,16 +267,56 @@ public class UserController {
     @DeleteMapping("/{id}")
     public R<Void> delete(@PathVariable Long id) {
         LoginUser me = requireLogin();
+        // 先把名字取出来：账号一删就查不到了，而审计日志和返回提示都要用它
         Map<String, Object> view = userService.detail(id);
         Object name = view.get("username");
-        userService.delete(id, me.id());
-        // 解绑这个人名下的微信。不清的话，删了账号之后那条微信还挂着旧 user_id，
-        // 发消息进来会认到一个已经不存在的账号上 —— 表现为"机器人不回话但也不报错"。
-        int unbound = channelUserMapper.unbindUser(id);
+
+        /*
+         * 一个事务清掉所有指着这个 id 的外部引用，再删账号本身。
+         *
+         * <p>以前这里只做了两件事（删 sys_user + 解绑微信），其余七八处
+         * 指向 user_id 的地方（项目归属、任务发起人、会话归属、渠道 owner、
+         * 个人记忆、AI 身份与人格文件）全部留着 —— 那些代码里没有外键，
+         * 所以数据库不会拦，页面也看不出来。症状是"删了人，他的项目
+         * 所有人都看不见了""新建一个同名的号，直接读到了前任的偏好"。
+         * 逐条理由写在 {@link AccountPurgeService} 的类注释里。
+         */
+        Map<String, Object> purged = purgeService.purge(id, me.id());
+
+        /*
+         * 人格文件目录必须在事务提交之后删。
+         *
+         * <p>放进事务里的话，目录删完、事务在后面的步骤上回滚，
+         * 库里那条身份又回来了，指向一个不存在的目录 —— 下次登录读不到人格文件，
+         * 会用内置兜底人格静默顶上，用户只觉得"我的 AI 怎么变得不像它了"。
+         */
+        try {
+            purgeService.purgeFiles(id);
+        } catch (RuntimeException e) {
+            // 库已经清干净了，目录残留不该让整个删除失败
+            log.warn("删除用户 {} 的人格文件目录失败，库记录已清理：{}", id, e.getMessage());
+        }
+
+        StringBuilder detail = new StringBuilder("删除用户 ").append(name);
+        appendIf(detail, purged, "channelUsers", "解绑微信 %d 个");
+        appendIf(detail, purged, "channels", "释放微信号 %d 个");
+        appendIf(detail, purged, "projects", "退回公共项目 %d 个");
+        appendIf(detail, purged, "tasks", "历史任务移交 %d 个");
+        appendIf(detail, purged, "conversations", "删除对话 %d 段");
+        appendIf(detail, purged, "memories", "删除个人记忆 %d 条");
+        appendIf(detail, purged, "identities", "删除 AI 身份 %d 个");
         audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_USER, String.valueOf(name),
-                "删除用户 " + name + (unbound > 0 ? "，同时解绑 " + unbound + " 个微信" : ""),
-                "操作人 " + me.username());
+                detail.toString(), "操作人 " + me.username());
         return R.ok();
+    }
+
+    /** 只在条数大于 0 时把「做了什么 N 个」拼进审计描述。 */
+    private static void appendIf(StringBuilder sb, Map<String, Object> m, String key, String fmt) {
+        Object v = m.get(key);
+        if (!(v instanceof Number n) || n.longValue() <= 0) {
+            return;
+        }
+        sb.append("，").append(String.format(fmt, n.longValue()));
     }
 
     // ---------------------------------------------------------------- 自己改密码
