@@ -368,6 +368,11 @@ public class TaskDispatcher {
                     taskAgentMapper.updateStatus(ta.getId(), TaskAgent.STATUS_DONE);
                 }
             });
+            // 剩下的（比如简单任务派不出复核、或复核被跳过）也收尾成 SKIPPED。
+            // 不收尾的话它们会永远停在"已分配"，页面看着像还有人没干完。
+            // 记 SKIPPED 而不是 DONE：它确实没干活，写成 DONE 会让"参战 Agent"
+            // 的数量虚高，复盘时以为一个任务真有好几个模型在跑。
+            taskService.closeParticipants(task.getId(), TaskAgent.STATUS_SKIPPED);
             taskService.log(task.getId(), TaskLog.TYPE_STATE, "任务成功：" + bo.summary());
             updateAgentStats(agent, true);
             publishOutcome(task, TaskStatus.SUCCESS, task.getResultSummary(), null, agent);

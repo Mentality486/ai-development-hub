@@ -479,8 +479,34 @@ public class TaskService {
                     "任务已是终态（" + TaskStatus.label(t.getStatus()) + "），无法取消");
         }
         transition(t, TaskStatus.CANCELLED);
-        log(t.getId(), TaskLog.TYPE_STATE, "任务已取消");
+        // 参战记录也要收尾。原先这里只改了 hub_task，task_agent 里那几条
+        // 永远停在 ASSIGNED/RUNNING —— 任务详情页显示"执行中"，而任务已经取消了。
+        // 记 CANCELLED 而不是 FAILED：用户主动取消不是谁失败，事后统计成功率时
+        // 混进 FAILED 会让某个 Agent 的成功率无故下降。
+        int closed = closeParticipants(t.getId(), TaskAgent.STATUS_CANCELLED);
+        log(t.getId(), TaskLog.TYPE_STATE, "任务已取消" + (closed > 0 ? "，同时收尾 " + closed + " 条参战记录" : ""));
         return t;
+    }
+
+    /**
+     * 把还挂着（ASSIGNED/RUNNING）的参战记录统一收尾，返回改动的条数。
+     *
+     * <p>用 {@code selectByTask} + 逐条 {@code updateStatus} 而不是一条 UPDATE ... WHERE IN，
+     * 是为了能记下到底收尾了几条写进日志；这张表一个任务最多三四行，逐条不慢。
+     */
+    public int closeParticipants(Long taskId, String toStatus) {
+        if (taskId == null) {
+            return 0;
+        }
+        int closed = 0;
+        for (TaskAgent ta : taskAgentMapper.selectByTask(taskId)) {
+            String s = ta.getStatus();
+            if (TaskAgent.STATUS_ASSIGNED.equals(s) || TaskAgent.STATUS_RUNNING.equals(s)) {
+                taskAgentMapper.updateStatus(ta.getId(), toStatus);
+                closed++;
+            }
+        }
+        return closed;
     }
 
     public HubTask pause(String taskNo) {

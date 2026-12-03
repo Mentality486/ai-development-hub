@@ -20,6 +20,10 @@ public class TaskAgent {
     public static final String STATUS_RUNNING = "RUNNING";
     public static final String STATUS_DONE = "DONE";
     public static final String STATUS_FAILED = "FAILED";
+    /** 任务被取消时，还挂着的人一律记这个，而不是 FAILED —— 取消不是失败。 */
+    public static final String STATUS_CANCELLED = "CANCELLED";
+    /** 被派了活但最终没轮到它做（比如简单任务不需要复核），记这个而不是 DONE。 */
+    public static final String STATUS_SKIPPED = "SKIPPED";
 
     @TableId(type = IdType.AUTO)
     private Long id;

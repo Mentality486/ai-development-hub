@@ -258,7 +258,8 @@ function stepTone(s: string): string {
 }
 
 function agentStatusLabel(s: string): string {
-  return ({ ASSIGNED: '已分配', RUNNING: '执行中', DONE: '已完成', FAILED: '失败' } as Record<string, string>)[s] || s
+  return ({ ASSIGNED: '已分配', RUNNING: '执行中', DONE: '已完成', FAILED: '失败',
+    CANCELLED: '随任务取消', SKIPPED: '未参与' } as Record<string, string>)[s] || s
 }
 
 function agentStatusTone(s: string): string {
