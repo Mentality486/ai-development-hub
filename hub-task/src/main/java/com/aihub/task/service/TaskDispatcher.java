@@ -18,6 +18,10 @@ import com.aihub.task.event.TaskOutcomeEvent;
 import com.aihub.task.mapper.HubTaskMapper;
 import com.aihub.task.mapper.TaskAgentMapper;
 import com.aihub.task.mapper.TaskStepMapper;
+import com.aihub.task.workflow.VerifyResult;
+import com.aihub.task.workflow.WorkflowContext;
+import com.aihub.task.workflow.WorkflowEngine;
+import com.aihub.task.workflow.WorkflowRegistry;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +36,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -92,13 +97,24 @@ public class TaskDispatcher {
     private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
             settingReaderProvider;
 
+    /**
+     * 验收策略注册表。
+     *
+     * <p>用 {@code ObjectProvider} 而不是直接注入：调度器在不少单测里被手工 new 出来，
+     * 直接注入会让那些测试全都要多传一个构造参数。验收引擎只影响"怎么验"，
+     * 拿不到时的行为必须仍然可用（见 {@link #verify} 里的空判断）。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<WorkflowRegistry> workflowRegistryProvider;
+
     public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
                           TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
                           AgentRunMapper runMapper, AgentExecutionService executionService,
                           TaskService taskService, HubProjectMapper projectMapper,
                           ApplicationEventPublisher events,
                           org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
-                                  settingReaderProvider) {
+                                  settingReaderProvider,
+                          org.springframework.beans.factory.ObjectProvider<WorkflowRegistry>
+                                  workflowRegistryProvider) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -109,6 +125,20 @@ public class TaskDispatcher {
         this.projectMapper = projectMapper;
         this.events = events;
         this.settingReaderProvider = settingReaderProvider;
+        this.workflowRegistryProvider = workflowRegistryProvider;
+    }
+
+    /**
+     * 取验收引擎注册表；拿不到时返回一个空注册表。
+     *
+     * <p>空注册表而不是 null：{@link #verify} 里就不用每处都判空，
+     * 且空注册表的 {@code select} 返回 {@code Optional.empty()}，
+     * 落进"没有引擎 → SKIPPED"的分支，语义已经是对的。
+     */
+    private WorkflowRegistry workflowRegistry() {
+        WorkflowRegistry r = workflowRegistryProvider == null
+                ? null : workflowRegistryProvider.getIfAvailable();
+        return r == null ? new WorkflowRegistry(List.of()) : r;
     }
 
     /**
@@ -430,12 +460,17 @@ public class TaskDispatcher {
      *
      * <p>绝不因为"Agent 说它编译过了"就跳过——需求原话是"Agent 完成任务后不能直接认定成功"。
      *
-     * <p><b>找构建目录的顺序</b>（实测踩到）：先在项目配的 {@code build_command}
-     * 能用的情况下直接用；否则自己找 pom.xml —— 但<b>不能只看根目录</b>。
-     * 真实项目 {@code mgiot-pms} 是 {@code pms-server/} + {@code pms-web/} 的
-     * 多模块仓，根目录压根没有 pom.xml，结果验收每次都记 SKIPPED：
-     * 界面上显示"成功"，实际上一个字节都没编译过。这类"看起来验收了"比
-     * 明确失败更危险，所以这里要么真的验，要么把"没验"说得清清楚楚。
+     * <p><b>怎么验由 {@link WorkflowRegistry} 决定</b>（阶段八 8.9 拆出去的扩展点）。
+     * 原先是写死的 Maven 流程，接第二种工程就得改这个 800 行的类。
+     * 现在本方法只做三件与工程类型无关的事：
+     * <ol>
+     *   <li>定位构建目录（多模块仓的 pom 在 {@code pms-server/} 这类子目录）；</li>
+     *   <li>把项目配置的构建/测试命令交给引擎；</li>
+     *   <li>统计改动量并把引擎日志落库。</li>
+     * </ol>
+     *
+     * <p>Diff 统计<b>不</b>放进引擎：它跟"这个工程怎么构建"没关系，
+     * 无论什么类型都要统计，放引擎里每个实现都得抄一遍，抄漏一个就少一份报告。
      */
     private BuildOutcome verify(HubTask task, String cwd) {
         Path dir = Path.of(cwd == null ? "" : cwd);
@@ -448,55 +483,58 @@ public class TaskDispatcher {
         // pms-server/ 下，在仓库根目录跑直接报 "no POM in this directory"，
         // 于是任务会被判成"编译失败"——比原来的假成功更糟。
         Path module = findBuildModule(dir);
-        if (module != null) {
-            dir = module;
-        }
+        Path workDir = module != null ? module : dir;
 
-        List<String> buildCmd = configuredCommand(task, true);
-        List<String> testCmd = configuredCommand(task, false);
+        WorkflowContext ctx = new WorkflowContext(
+                task.getTaskNo(), task.getId(), task.getTaskType(),
+                dir, workDir,
+                configuredCommand(task, true), configuredCommand(task, false));
 
-        if (buildCmd == null) {
-            if (module == null) {
-                taskService.log(task.getId(), TaskLog.TYPE_BUILD, TaskLog.LEVEL_WARN,
-                        "工作目录及一级子目录下都没有 pom.xml / package.json，且项目未配置构建命令。"
-                                + "未执行编译 —— 结果记为 SKIPPED，不代表已验证");
-                taskService.log(task.getId(), TaskLog.TYPE_BUILD, "改动统计：" + diff);
-                return new BuildOutcome("SKIPPED", "SKIPPED", diff,
-                        "未配置构建命令且未找到可编译的工程，未执行编译", "");
+        VerifyResult result;
+        Optional<WorkflowEngine> engine = workflowRegistry().select(ctx);
+        if (engine.isEmpty()) {
+            // 没有引擎可选中（理论上兜底引擎恒 supports，只可能发生在
+            // 引擎全部加载失败时）。明确说"没验"，不假装成功。
+            taskService.log(task.getId(), TaskLog.TYPE_BUILD, TaskLog.LEVEL_WARN,
+                    "没有可用的工作流引擎，未执行验收 —— 结果记为 SKIPPED，不代表已验证");
+            result = VerifyResult.skipped("没有可用的工作流引擎，未执行验收", List.of());
+        } else {
+            taskService.log(task.getId(), TaskLog.TYPE_BUILD,
+                    "验收引擎：" + engine.get().displayName() + "（" + engine.get().name() + "）");
+            try {
+                result = engine.get().verify(ctx, this::runCommand);
+            } catch (RuntimeException e) {
+                // 引擎抛异常不该让任务变成"执行异常"：那是调度器自己的错。
+                // 记下异常并判编译失败，用户能看到原因且能重试。
+                log.error("验收引擎 {} 执行异常", engine.get().name(), e);
+                result = VerifyResult.buildFailed("验收引擎异常：" + e.getMessage(), List.of());
             }
-            boolean maven = Files.exists(dir.resolve("pom.xml"));
-            buildCmd = maven
-                    ? List.of("mvn", "-q", "-DskipTests", "compile")
-                    : List.of("npm", "run", "build");
-            if (testCmd == null && maven) {
-                testCmd = List.of("mvn", "-q", "test");
-            }
         }
-        taskService.log(task.getId(), TaskLog.TYPE_BUILD, "验收目录：" + dir);
 
-        taskService.log(task.getId(), TaskLog.TYPE_BUILD, "执行 " + String.join(" ", buildCmd));
-        CmdResult r = exec(dir, buildCmd, 600);
-        if (r.exit != 0) {
-            taskService.log(task.getId(), TaskLog.TYPE_BUILD, TaskLog.LEVEL_ERROR,
-                    "编译失败(exit=" + r.exit + ")：\n" + truncate(r.output, 4000));
-            return new BuildOutcome("FAILED", "SKIPPED", diff, "编译失败", truncate(r.output, 800));
+        for (VerifyResult.LogLine line : result.logs()) {
+            taskService.log(task.getId(), line.type(), line.level(), line.message());
         }
-        taskService.log(task.getId(), TaskLog.TYPE_BUILD, "编译通过");
+        taskService.log(task.getId(), TaskLog.TYPE_BUILD, "改动统计：" + diff);
 
-        if (testCmd == null) {
-            taskService.log(task.getId(), TaskLog.TYPE_TEST, TaskLog.LEVEL_WARN,
-                    "项目没有配置测试命令，跳过测试（记 SKIPPED）");
-            return new BuildOutcome("SUCCESS", "SKIPPED", diff, "编译通过，未配置测试命令", "");
-        }
-        taskService.log(task.getId(), TaskLog.TYPE_TEST, "执行 " + String.join(" ", testCmd));
-        CmdResult t = exec(dir, testCmd, 1200);
-        if (t.exit != 0) {
-            taskService.log(task.getId(), TaskLog.TYPE_TEST, TaskLog.LEVEL_ERROR,
-                    "测试失败(exit=" + t.exit + ")：\n" + truncate(t.output, 4000));
-            return new BuildOutcome("SUCCESS", "FAILED", diff, "编译通过，测试失败", truncate(t.output, 800));
-        }
-        taskService.log(task.getId(), TaskLog.TYPE_TEST, "测试通过");
-        return new BuildOutcome("SUCCESS", "SUCCESS", diff, "编译与测试均通过", "");
+        // 编译失败的结论固定写"编译失败"，不让引擎自定义措辞：
+        // 任务详情页的红色标签和自动重试的判定都看 build === FAILED，
+        // 摘要文案与判定结论必须一致，否则会出现"标签是失败、摘要是通过"。
+        String summary = VerifyResult.FAILED.equals(result.build())
+                ? "编译失败"
+                : result.summary();
+        return new BuildOutcome(result.build(), result.test(), diff, summary, result.detail());
+    }
+
+    /**
+     * 给工作流引擎用的命令执行器。
+     *
+     * <p>超时与输出截断的细节都在 {@link #exec} 里，这里只做一次适配：
+     * 引擎不该知道 {@code CmdResult} 这个内部类型。
+     */
+    private com.aihub.task.workflow.CommandRunner.Result runCommand(
+            Path dir, List<String> command, int timeoutSeconds) {
+        CmdResult r = exec(dir, command, timeoutSeconds);
+        return new com.aihub.task.workflow.CommandRunner.Result(r.exit(), r.output());
     }
 
     /**
@@ -793,6 +831,11 @@ public class TaskDispatcher {
     /** 供接口查询"当前在跑几个任务"。 */
     public Map<String, Object> runtime() {
         return Map.of("enabled", enabled, "inFlight", inFlight.size(),
-                "pollIntervalMs", pollIntervalMs, "stepTimeoutMs", stepTimeoutMs);
+                "pollIntervalMs", pollIntervalMs, "stepTimeoutMs", stepTimeoutMs,
+                "workflowEngines", workflowRegistry().all().stream()
+                        .map(e -> Map.of("name", e.name(),
+                                "displayName", e.displayName(),
+                                "priority", e.priority()))
+                        .toList());
     }
 }
