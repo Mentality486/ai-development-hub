@@ -249,12 +249,23 @@ public class MonitorService {
                 "SELECT COUNT(*) FROM hub_message WHERE direction = 'IN' AND DATE(created_at) = CURDATE()"));
         m.put("outboundToday", count(
                 "SELECT COUNT(*) FROM hub_message WHERE direction = 'OUT' AND DATE(created_at) = CURDATE()"));
-        // 没被回复的入站消息：用户发了话却石沉大海，比报错更伤信任
+        // 没被回复的入站消息：用户发了话却石沉大海，比报错更伤信任。
+        //
+        // hub_message 上没有 channel_id —— 渠道挂在 hub_channel_session 上
+        // （一条会话属于一个渠道，消息属于一条会话）。所以要 JOIN 两次：
+        // 入站那条自己的会话拿 channel_id，再去比"同渠道有没有更晚的 OUT"。
+        // 之前这里直接写 o.channel_id = i.channel_id，实测库报
+        // `ERROR 1054 (42S22): Unknown column 'o.channel_id' in 'where clause'`，
+        // 而单测用的是桩库、从不校验 SQL，所以这个错只会在线上日志里出现。
         m.put("unansweredToday", count(
-                "SELECT COUNT(*) FROM hub_message i WHERE i.direction = 'IN' "
-                        + "AND DATE(i.created_at) = CURDATE() "
-                        + "AND NOT EXISTS (SELECT 1 FROM hub_message o WHERE o.direction = 'OUT' "
-                        + "  AND o.channel_id = i.channel_id AND o.created_at > i.created_at "
+                "SELECT COUNT(*) FROM hub_message i "
+                        + "JOIN hub_channel_session si ON si.id = i.session_id "
+                        + "WHERE i.direction = 'IN' AND DATE(i.created_at) = CURDATE() "
+                        + "AND NOT EXISTS ("
+                        + "  SELECT 1 FROM hub_message o "
+                        + "  JOIN hub_channel_session so ON so.id = o.session_id "
+                        + "  WHERE o.direction = 'OUT' AND so.channel_id = si.channel_id "
+                        + "  AND o.created_at > i.created_at "
                         + "  AND o.created_at < DATE_ADD(i.created_at, INTERVAL 5 MINUTE))"));
         m.put("rows", jdbc.queryForList(
                 "SELECT channel_key, display_name, status, transport, last_error, last_heartbeat_at "

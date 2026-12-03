@@ -46,6 +46,7 @@ public class CommandService {
 
     private final LlmClient llmClient;
     private final IdentityService identityService;
+    private final LlmUsageRecorder usageRecorder;
 
     /** sessionKey → 消息列表。用 LinkedHashMap 的 accessOrder 实现 LRU。 */
     private final Map<String, List<LlmClient.Msg>> sessions =
@@ -56,9 +57,11 @@ public class CommandService {
                 }
             };
 
-    public CommandService(LlmClient llmClient, IdentityService identityService) {
+    public CommandService(LlmClient llmClient, IdentityService identityService,
+                          LlmUsageRecorder usageRecorder) {
         this.llmClient = llmClient;
         this.identityService = identityService;
+        this.usageRecorder = usageRecorder;
     }
 
     /**
@@ -227,7 +230,18 @@ public class CommandService {
         messages.addAll(history.subList(from, history.size()));
         messages.add(LlmClient.Msg.user(userText));
 
-        String reply = llmClient.chatStream(provider, model, messages, null, 0.7, onDelta);
+        String reply;
+        long started = System.currentTimeMillis();
+        try {
+            LlmClient.Result r = llmClient.chatStream(provider, model, messages, null, 0.7, onDelta);
+            reply = r.content();
+            usageRecorder.success(LlmUsage.SCENE_STREAM, userId, projectId, sessionKey, r);
+        } catch (RuntimeException e) {
+            // 失败也要记账：上游可能已经算了一半再断，那笔钱是真花了的。
+            usageRecorder.failure(LlmUsage.SCENE_STREAM, userId, projectId, sessionKey,
+                    provider, model, System.currentTimeMillis() - started, e);
+            throw e;
+        }
 
         history.add(LlmClient.Msg.user(userText));
         history.add(LlmClient.Msg.assistant(reply));
@@ -288,7 +302,16 @@ public class CommandService {
         messages.addAll(history.subList(from, history.size()));
         messages.add(LlmClient.Msg.user(userText));
 
-        LlmClient.Result r = llmClient.chat(provider, model, messages, null, 0.7);
+        long started = System.currentTimeMillis();
+        LlmClient.Result r;
+        try {
+            r = llmClient.chat(provider, model, messages, null, 0.7);
+            usageRecorder.success(LlmUsage.SCENE_ONESHOT, userId, projectId, sessionKey, r);
+        } catch (RuntimeException e) {
+            usageRecorder.failure(LlmUsage.SCENE_ONESHOT, userId, projectId, sessionKey,
+                    provider, model, System.currentTimeMillis() - started, e);
+            throw e;
+        }
         history.add(LlmClient.Msg.user(userText));
         history.add(LlmClient.Msg.assistant(r.content()));
         return r.content();
@@ -326,7 +349,18 @@ public class CommandService {
                 ? LlmClient.Msg.userWithImages(userText, imageDataUrls)
                 : LlmClient.Msg.user(userText));
 
-        LlmClient.Result r = llmClient.chat(provider, model, messages, null, 0.7);
+        long started = System.currentTimeMillis();
+        LlmClient.Result r;
+        try {
+            r = llmClient.chat(provider, model, messages, null, 0.7);
+            // 看图单独一个场景：一张图的输入 token 往往比十轮文字对话还多，
+            // 混在 oneshot 里统计，就没法回答"钱是不是都花在图上了"。
+            usageRecorder.success(LlmUsage.SCENE_VISION, userId, projectId, sessionKey, r);
+        } catch (RuntimeException e) {
+            usageRecorder.failure(LlmUsage.SCENE_VISION, userId, projectId, sessionKey,
+                    provider, model, System.currentTimeMillis() - started, e);
+            throw e;
+        }
         // 历史只记文本，并注明当时带了图，便于后续追问时模型知道上下文
         history.add(LlmClient.Msg.user(withImages ? userText + "（附 " + imageDataUrls.size() + " 张图片）" : userText));
         history.add(LlmClient.Msg.assistant(r.content()));
@@ -357,16 +391,22 @@ public class CommandService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("provider", provider);
         m.put("model", model);
+        long started = System.currentTimeMillis();
         try {
             // 用当前身份上选的模型，不是配置默认值 —— 用户切了模型点"测试"，
             // 要验的就是那个模型。用默认值会让人以为切换没生效。
             LlmClient.Result r = llmClient.selfTest(provider, model);
+            usageRecorder.success(LlmUsage.SCENE_SELF_TEST, userId, null, null, r);
             m.put("ok", true);
             m.put("reply", r.content());
             m.put("usedModel", r.model());
             m.put("durationMs", r.durationMs());
+            m.put("promptTokens", r.promptTokens());
+            m.put("completionTokens", r.completionTokens());
         } catch (RuntimeException e) {
             // 自检失败要把原文带出来，否则用户只看到"测试失败"
+            usageRecorder.failure(LlmUsage.SCENE_SELF_TEST, userId, null, null,
+                    provider, model, System.currentTimeMillis() - started, e);
             m.put("ok", false);
             m.put("error", e.getMessage());
         }

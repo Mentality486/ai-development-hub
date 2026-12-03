@@ -3,8 +3,8 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
-  getIdentity, selfTest, detectIntent, openChatStream, intentLabel,
-  type IdentityView, type IntentName, type SelfTestResult
+  getIdentity, selfTest, detectIntent, openChatStream, intentLabel, getSessionContext,
+  type IdentityView, type IntentName, type SelfTestResult, type SessionContext
 } from '@/api/identity'
 
 interface ChatMsg {
@@ -27,6 +27,23 @@ const online = ref(true)
 const scrollEl = ref<HTMLElement | null>(null)
 const previewIntent = ref<IntentName>('CHAT')
 const sessionKey = 'web-chat'
+
+/**
+ * 这段对话当前占了多少上下文。
+ *
+ * 数字来自后端用量表里"这个会话最近一次调用的 promptTokens" ——
+ * 也就是说它是上游实际算出来的，不是前端数字数。前端自己数永远对不上：
+ * 中文一个字可能 1~2 token，代码又是别的比例，还有系统提示词那一大段。
+ */
+const ctx = ref<SessionContext | null>(null)
+
+async function loadContext() {
+  try {
+    ctx.value = await getSessionContext(sessionKey)
+  } catch {
+    // 用量是观察项，取不到就显示"—"，不能因此打断对话
+  }
+}
 
 const fileKeys = ['profile', 'personality', 'rules'] as const
 function fileLabel(k: string) {
@@ -126,6 +143,8 @@ async function onSend() {
       reply.streaming = false
       sending.value = false
       scrollToBottom()
+      // 回答结束后刷新上下文占用：这一轮的 token 已经落库，现在读到的是最新值
+      void loadContext()
     },
     (msg) => {
       reply.streaming = false
@@ -146,6 +165,7 @@ onMounted(async () => {
   await loadIdentity()
   // 进来就探一次，省得用户先打字才发现模型不通
   await onSelfTest(true)
+  await loadContext()
 })
 </script>
 
@@ -248,6 +268,37 @@ onMounted(async () => {
         <div class="test-row">
           <el-button size="small" :loading="testing" @click="onSelfTest(false)">测一下通不通</el-button>
         </div>
+
+        <!--
+          上下文占用。
+          比例分母是模型的 context_window，没登记过的模型分母为 null —— 这时候
+          只显示已用 token，不画进度条。给一个"用了 37%"的假进度条，
+          比不画更让人误判"还很宽裕"。
+        -->
+        <div class="ctx-block">
+          <div class="ctx-hd">
+            <span class="ctx-label">本次对话上下文</span>
+            <span class="ctx-num">
+              <template v-if="ctx?.known">
+                {{ (ctx.promptTokens ?? 0).toLocaleString() }} tokens
+              </template>
+              <template v-else>—</template>
+            </span>
+          </div>
+          <el-progress
+            v-if="ctx?.known && ctx.ratio != null"
+            :percentage="Math.min(ctx.ratio, 100)"
+            :stroke-width="8"
+            :status="ctx.ratio >= 80 ? 'warning' : undefined"
+            :format="() => `${ctx?.ratio}%`"
+          />
+          <div v-if="ctx?.known && ctx.contextWindow" class="ctx-sub">
+            上限 {{ ctx.contextWindow.toLocaleString() }} · 模型 {{ ctx.model }}
+          </div>
+          <div v-else-if="ctx?.known" class="ctx-sub">这个模型没登记上下文窗口，只能看已用量</div>
+          <div v-else class="ctx-sub">还没调用过，或这个模型不返回用量</div>
+        </div>
+
         <el-alert
           v-if="testResult && !testResult.ok"
           type="error"
@@ -318,6 +369,11 @@ onMounted(async () => {
 .card-hd { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
 .tip { color: #a9aeb8; font-size: 12px; margin-top: 8px; line-height: 1.7; }
 .test-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.ctx-block { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #ebeef5; }
+.ctx-hd { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
+.ctx-label { color: #4e5969; font-size: 13px; }
+.ctx-num { color: #1d2129; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.ctx-sub { color: #a9aeb8; font-size: 11px; margin-top: 6px; line-height: 1.6; }
 .persona-list { display: flex; flex-direction: column; gap: 8px; }
 .persona-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
 .persona-name { color: #4e5969; }

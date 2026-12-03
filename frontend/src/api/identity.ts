@@ -86,6 +86,75 @@ export const saveIdentityFile = (path: string, content: string) =>
 export const detectIntent = (text: string) =>
   http.post<IntentResult>('/chat/intent', { text })
 
+// ---- 用量 ----
+
+/** 用量汇总。percent 类字段可能是 null：不知道就别画。 */
+export interface UsageTotals {
+  calls: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  cachedTokens: number
+  failures: number
+  sessions: number
+  cacheHitRate: number | null
+  cacheHitText: string
+}
+
+export interface UsageRow {
+  model?: string
+  provider?: string
+  scene?: string
+  userId?: number | null
+  userName?: string
+  calls: number
+  promptTokens?: number
+  completionTokens?: number
+  totalTokens: number
+  cachedTokens?: number
+  maxTotalTokens?: number
+  avgDurationMs?: number
+  failures?: number
+}
+
+export interface UsageDay {
+  day: string
+  calls: number
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+}
+
+export interface UsageOverview {
+  days: number
+  since: string | null
+  totals: UsageTotals
+  byModel: UsageRow[]
+  byScene: UsageRow[]
+  byUser: UsageRow[]
+  byDay: UsageDay[]
+}
+
+/** 某段对话当前的上下文占用。known=false 表示这段对话还没被记录过。 */
+export interface SessionContext {
+  sessionKey: string
+  scopedKey?: string
+  known: boolean
+  promptTokens?: number
+  contextWindow?: number | null
+  model?: string
+  at?: string
+  /** 占用百分比；分母未知时为 null，前端不要画进度条。 */
+  ratio?: number | null
+  error?: string
+}
+
+export const getUsage = (days = 7) => http.get<UsageOverview>(`/usage?days=${days}`)
+export const getUsageRecent = (limit = 30) =>
+  http.get<Array<Record<string, unknown>>>(`/usage/recent?limit=${limit}`)
+export const getSessionContext = (sessionKey: string) =>
+  http.get<SessionContext>(`/usage/session?sessionKey=${encodeURIComponent(sessionKey)}`)
+
 // ---- 供应商 ----
 export const listProviders = () => http.get<ProviderList>('/identity/providers')
 export const switchProvider = (provider: string) =>

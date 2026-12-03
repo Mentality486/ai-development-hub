@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class CommandServiceIntentTest {
 
-    private final CommandService service = new CommandService(null, null);
+    private final CommandService service = new CommandService(null, null, null);
 
     @Test
     @DisplayName("状态词优先于弱查询词：帮我看看任务怎么样了 → QUERY")

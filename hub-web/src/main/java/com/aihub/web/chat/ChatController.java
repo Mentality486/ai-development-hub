@@ -44,6 +44,8 @@ public class ChatController {
     private final ChannelIdentityService channelIdentityService;
     /** 微信入站链路：落库 + 总指挥 + 回推，/v1 非流式走它。 */
     private final com.aihub.channel.service.WeChatInboundService weChatInboundService;
+    /** 用量读数：/v1 响应里的 usage 字段从这里取实测值，而不是写死 0。 */
+    private final com.aihub.system.llm.LlmUsageRecorder usageRecorder;
 
     /** 流式对话用独立线程池：不能占用 Tomcat 的工作线程，否则并发几个对话就把容器打满。 */
     private final ExecutorService streamExecutor = Executors.newFixedThreadPool(4, r -> {
@@ -54,11 +56,31 @@ public class ChatController {
 
     public ChatController(CommandService commandService, IdentityService identityService,
                           ChannelIdentityService channelIdentityService,
-                          com.aihub.channel.service.WeChatInboundService weChatInboundService) {
+                          com.aihub.channel.service.WeChatInboundService weChatInboundService,
+                          com.aihub.system.llm.LlmUsageRecorder usageRecorder) {
         this.commandService = commandService;
         this.identityService = identityService;
         this.channelIdentityService = channelIdentityService;
         this.weChatInboundService = weChatInboundService;
+        this.usageRecorder = usageRecorder;
+    }
+
+    /**
+     * 取该会话最近一次调用的实测用量，拼成 OpenAI 规范的 usage 对象。
+     *
+     * <p>取不到就回 0：这是"没记录到"，不是"没花钱"，但没有实测值时
+     * 编一个数字更糟 —— 调用方按它计费，编的数字会让账目彻底对不上。
+     */
+    private Map<String, Object> usageOf(String sessionKey) {
+        Map<String, Object> ctx = usageRecorder.sessionContext(sessionKey);
+        Object pt = ctx.getOrDefault("promptTokens", 0);
+        long prompt = pt instanceof Number n ? n.longValue() : 0L;
+        Map<String, Object> u = new LinkedHashMap<>();
+        u.put("prompt_tokens", prompt);
+        u.put("completion_tokens", 0);
+        u.put("total_tokens", prompt);
+        u.put("context_window", ctx.get("contextWindow"));
+        return u;
     }
 
     /**
@@ -379,7 +401,10 @@ public class ChatController {
                     "index", 0,
                     "message", Map.of("role", "assistant", "content", reply),
                     "finish_reason", "stop")));
-            resp.put("usage", Map.of("prompt_tokens", 0, "completion_tokens", 0, "total_tokens", 0));
+            // 这里以前写死 0/0/0。调用方（WeClaw 之类）会拿它算账，
+            // 恒为 0 等于告诉对方"这次没花钱"，而实际每句都在花钱。
+            // 改成从用量表取这次会话最近一次的实测值：取不到才回 0。
+            resp.put("usage", usageOf(sessionKey));
             return resp;
         }
 
@@ -431,8 +456,7 @@ public class ChatController {
     }
 
     @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> castMessages(Object o) {
-        if (o instanceof List<?> list) {
+    private List<Map<String, Object>> castMessages(Object o) {        if (o instanceof List<?> list) {
             List<Map<String, Object>> out = new ArrayList<>();
             for (Object item : list) {
                 if (item instanceof Map<?, ?> m) {

@@ -101,8 +101,24 @@ public class LlmClient {
         public boolean hasImages() { return !images.isEmpty(); }
     }
 
-    /** 调用结果。即使成功也带回 usage，便于在页面上看 token 花在哪。 */
-    public record Result(String content, String model, int promptTokens, int completionTokens, long durationMs) {}
+    /**
+     * 调用结果。即使成功也带回 usage，便于在页面上看 token 花在哪。
+     *
+     * <p>{@code promptTokens} 就是这次请求的<b>上下文长度</b>：系统提示词 + 历史 + 当前这句
+     * 一起算出来的。想知道"这段对话现在占了多少上下文"，看这个数字即可 ——
+     * 自己数字数永远和供应商实际算的对不上（中文按 1~2 token、代码按别的比例）。
+     *
+     * <p>{@code cachedTokens} 是命中提示缓存的那部分输入，它虽然仍算在 promptTokens 里，
+     * 但计费只有零头。把它单列出来，用户才能看出"为什么这次贵/便宜"。
+     */
+    public record Result(String content, String provider, String model,
+                         int promptTokens, int completionTokens, int cachedTokens, long durationMs) {
+
+        /** 总数按"输入+输出"，和供应商 usage.total_tokens 的定义一致。 */
+        public int totalTokens() {
+            return promptTokens + completionTokens;
+        }
+    }
 
     /** 调用失败。带上底层原文，前端能直接看出是 key 错、模型名错还是网络不通。 */
     public static class LlmException extends RuntimeException {
@@ -199,6 +215,11 @@ public class LlmClient {
             }
         }
         body.put("stream", stream);
+        if (stream) {
+            // 不带这一项，流式响应里根本没有任何 usage，等于"用了多少"永远是个谜。
+            // 实测 magpie 与 DeepSeek 都支持：会在最后一个 chunk 里附一个 usage 对象。
+            body.putObject("stream_options").put("include_usage", true);
+        }
         body.put("max_tokens", maxTokens == null ? props.getMaxTokens() : maxTokens);
         if (temperature != null) {
             body.put("temperature", temperature);
@@ -244,9 +265,10 @@ public class LlmClient {
             JsonNode usage = root.path("usage");
             int pt = usage.path("prompt_tokens").asInt(0);
             int ct = usage.path("completion_tokens").asInt(0);
+            int cached = readCached(usage);
             String usedModel = root.path("model").asText(t.model());
             log.debug("LLM 调用完成 model={} 耗时={}ms tokens={}/{}", usedModel, cost, pt, ct);
-            return new Result(content, usedModel, pt, ct, cost);
+            return new Result(content, providerKey, usedModel, pt, ct, cached, cost);
         } catch (LlmException e) {
             throw e;
         } catch (InterruptedException e) {
@@ -273,15 +295,22 @@ public class LlmClient {
      * <p>只读 {@code delta.content}，丢弃 {@code reasoning_content} —— 推理过程对用户没有价值，
      * 而且混在正文里会让回答读起来像自言自语。需要排障时把 hub.llm.expose-reasoning 打开。
      *
-     * @return 拼接后的完整文本
+     * <p><b>返回 Result 而不是 String</b>：流式同样要能回答"这段对话占了多少上下文"。
+     * 靠 {@code stream_options.include_usage} 让上游在最后补一个只含 usage 的 chunk，
+     * 这里把它攒进结果里。上游不认这个参数时 usage 就是 0，前端不画占比即可，
+     * 不影响对话本身 —— 统计数据缺失绝不能让正在进行的对话失败。
      */
-    public String chatStream(String providerKey, String model, List<Msg> messages,
+    public Result chatStream(String providerKey, String model, List<Msg> messages,
                              Integer maxTokens, Double temperature, Consumer<String> onDelta) {
         if (!props.isEnabled()) {
             throw new LlmException("大模型接入已关闭（hub.llm.enabled=false）");
         }
         Target t = resolve(providerKey, model);
         StringBuilder all = new StringBuilder();
+        long start = System.currentTimeMillis();
+        int pt = 0;
+        int ct = 0;
+        int cached = 0;
         try {
             ObjectNode body = buildBody(t, messages, true, maxTokens, temperature);
             HttpRequest req = HttpRequest.newBuilder(URI.create(url(t)))
@@ -323,9 +352,18 @@ public class LlmClient {
                             onDelta.accept(piece);
                         }
                     }
+                    // usage 只在最后一个 chunk 出现（可能和 choices 分开，也可能为空数组）。
+                    // 用 max 而不是赋值：万一上游分多次发，取最大不会越算越少。
+                    JsonNode u = chunk.path("usage");
+                    if (u.isObject()) {
+                        pt = Math.max(pt, u.path("prompt_tokens").asInt(0));
+                        ct = Math.max(ct, u.path("completion_tokens").asInt(0));
+                        cached = Math.max(cached, readCached(u));
+                    }
                 }
             }
-            return all.toString();
+            return new Result(all.toString(), providerKey, t.model(), pt, ct, cached,
+                    System.currentTimeMillis() - start);
         } catch (LlmException e) {
             throw e;
         } catch (InterruptedException e) {
@@ -334,6 +372,26 @@ public class LlmClient {
         } catch (Exception e) {
             throw new LlmException("大模型流式调用失败：" + e.getMessage(), e);
         }
+    }
+
+    /**
+     * 从 usage 里取"命中提示缓存"的 token 数。
+     *
+     * <p>三种写法都见过，必须都认：OpenAI/DeepSeek 规范是
+     * {@code prompt_tokens_details.cached_tokens}；magpie 另外平铺了
+     * {@code prompt_cache_hit_tokens} 和 {@code cached_tokens}。
+     * 只认一种的结果是"明明缓存命中率很高，页面上却显示 0%"，然后用户
+     * 以为缓存没生效去改配置 —— 越改越错。
+     */
+    private static int readCached(JsonNode usage) {
+        if (usage == null || !usage.isObject()) {
+            return 0;
+        }
+        int cached = usage.path("prompt_tokens_details").path("cached_tokens").asInt(0);
+        cached = Math.max(cached, usage.path("prompt_cache_hit_tokens").asInt(0));
+        cached = Math.max(cached, usage.path("cached_tokens").asInt(0));
+        cached = Math.max(cached, usage.path("cache_read_input_tokens").asInt(0));
+        return cached;
     }
 
     /**

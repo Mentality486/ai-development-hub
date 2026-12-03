@@ -42,6 +42,16 @@ public interface LlmModelOptionMapper {
     @Select("SELECT provider FROM hub_model_option WHERE enabled = 1 AND model_id = #{modelId} LIMIT 1")
     String providerOf(@Param("modelId") String modelId);
 
+    /**
+     * 该模型能装多少 token。
+     *
+     * <p>返回 null 表示没登记过 —— 这时前端不画占比，而不是按一个猜的数字画。
+     * 宁可缺一块，也不要给用户一个"用了 37%"的假进度条。
+     */
+    @Select("SELECT context_window FROM hub_model_option "
+            + "WHERE provider = #{provider} AND model_id = #{modelId} LIMIT 1")
+    Integer contextWindow(@Param("provider") String provider, @Param("modelId") String modelId);
+
     @Select("SELECT COUNT(*) FROM hub_model_option WHERE provider = #{provider}")
     int countByProvider(@Param("provider") String provider);
 
