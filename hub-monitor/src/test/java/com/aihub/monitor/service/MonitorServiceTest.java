@@ -52,6 +52,91 @@ class MonitorServiceTest {
             return this;
         }
 
+        /**
+         * 所有执行过的 SQL（原样），供"引用了不存在的列"这类断言使用。
+         *
+         * <p>桩库对 SQL 是照单全收的，写错了也返回空结果 —— 线上会抛
+         * {@code Unknown column}，测试里却一路绿。这里把 SQL 留档，
+         * 配合 {@link #assertNoUnknownColumns()} 把这类错误拉回测试期。
+         */
+        List<String> statements() {
+            List<String> out = new ArrayList<>();
+            for (int i = 0; i < methods.size(); i++) {
+                if (args.get(i).length > 0 && args.get(i)[0] instanceof String sql) {
+                    out.add(sql);
+                }
+            }
+            return out;
+        }
+
+        /**
+         * 断言 SQL 里没有引用 {@code 表.列} 形式的不存在列。
+         *
+         * <p>为什么要专门查这个：{@code alerts()} 里那段 unanswered 统计
+         * 曾经写成 {@code o.channel_id = i.channel_id}，而 {@code hub_message}
+         * 上根本没有 {@code channel_id}（它在 {@code hub_channel_session} 上）。
+         * 真实库里是 {@code Unknown column 'o.channel_id'}，但会被
+         * {@code count()} 的 try/catch 吞成 0 —— 于是"有消息没人回"这条
+         * 告警从来没触发过，页面看着一切正常。桩库照样吞。
+         *
+         * <p>只覆盖这一种具体形态：{@code hub_xxx.col} 写法里 {@code hub_xxx}
+         * 不在 {@link #KNOWN_COLUMNS} 的列清单里。不追求做 SQL 解析器 ——
+         * 那会引入比缺陷本身更大的维护面。
+         */
+        void assertNoUnknownColumns() {
+            for (String sql : statements()) {
+                // 先把别名映射出来：SQL 里几乎都是 "o.channel_id" 这种写法，
+                // 只认 "hub_message.col" 是抓不到真正的缺陷的 ——
+                // 第一版就是这么写的，然后把坏 SQL 塞回去测试仍然全绿，
+                // 等于给自己一个"已经防住了"的错觉。
+                java.util.Map<String, String> aliasToTable = new java.util.HashMap<>();
+                java.util.regex.Matcher decl = java.util.regex.Pattern
+                        .compile("(?:FROM|JOIN)\\s+(hub_[a-z_]+)\\s+([a-z][a-z0-9_]*)",
+                                java.util.regex.Pattern.CASE_INSENSITIVE)
+                        .matcher(sql);
+                while (decl.find()) {
+                    aliasToTable.put(decl.group(2).toLowerCase(), decl.group(1));
+                }
+
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("([a-z][a-z0-9_]*)\\.([a-z][a-z0-9_]*)").matcher(sql);
+                while (m.find()) {
+                    String qualifier = m.group(1);
+                    String col = m.group(2);
+                    String table = qualifier.startsWith("hub_")
+                            ? qualifier : aliasToTable.get(qualifier);
+                    java.util.Set<String> cols = table == null ? null : KNOWN_COLUMNS.get(table);
+                    if (cols == null) {
+                        continue; // 认不出的表/别名不查，避免误报
+                    }
+                    assertTrue(cols.contains(col),
+                            "SQL 引用了 " + table + "." + col + "（写作 " + qualifier + "." + col
+                                    + "），但该表没有这一列。真实库会说 Unknown column，"
+                                    + "而这里会被 catch 吞成 0。\nSQL: " + sql);
+                }
+            }
+        }
+
+        /** 桩库里用到的表有哪些列。只列被测 SQL 真正会引用的。 */
+        private static final java.util.Map<String, java.util.Set<String>> KNOWN_COLUMNS =
+                java.util.Map.of(
+                        "hub_message", java.util.Set.of(
+                                "id", "session_id", "direction", "content", "content_type",
+                                "created_at", "send_status", "send_error", "transport"),
+                        "hub_channel_session", java.util.Set.of(
+                                "id", "channel_id", "session_key", "external_user_id",
+                                "identity_source", "reply_to", "context_token", "created_at"),
+                        "hub_task", java.util.Set.of(
+                                "id", "task_no", "status", "task_type", "complexity",
+                                "created_at", "updated_at", "user_id", "primary_agent_id"),
+                        "hub_approval", java.util.Set.of(
+                                "id", "approval_no", "status", "risk_level",
+                                "created_at", "expire_at"),
+                        "agent_run", java.util.Set.of("id", "status", "created_at"),
+                        "agent_registry", java.util.Set.of(
+                                "id", "agent_key", "status", "enabled", "current_sessions",
+                                "max_concurrency"));
+
         /** 所有 queryForObject 调用的入参快照。 */
         List<Object[]> queryForObjectArgs() {
             List<Object[]> out = new ArrayList<>();
@@ -131,6 +216,9 @@ class MonitorServiceTest {
                 .with("SELECT COUNT(*) FROM agent_registry WHERE enabled = 1", 0);
 
         List<Alert> alerts = serviceWith(db).alerts();
+        // 桩库对 SQL 照单全收，写错的列名在测试里无声无息、线上才抛
+        // Unknown column（还被 catch 吞成 0）。这条断言把那一类缺陷拉回测试期。
+        db.assertNoUnknownColumns();
 
         assertEquals(Alert.LEVEL_CRITICAL, alerts.get(0).level());
         assertEquals("NO_AGENT", alerts.get(0).kind());
@@ -197,6 +285,26 @@ class MonitorServiceTest {
             assertTrue(a.hint() != null && !a.hint().isBlank(),
                     "告警 " + a.kind() + " 没有给出下一步动作");
         }
+    }
+
+    @Test
+    @DisplayName("告警查询用的 SQL 不能引用不存在的列 —— 写错了会被吞成 0，告警永不触发")
+    void alertSqlReferencesOnlyExistingColumns() {
+        StubDb db = new StubDb()
+                .with("GROUP BY status", new ArrayList<>())
+                .with("hub_task GROUP BY status", new ArrayList<>())
+                .with("FROM hub_task ORDER BY id DESC", new ArrayList<>())
+                .with("FROM hub_approval", new ArrayList<>())
+                .with("FROM hub_channel_credential", new ArrayList<>())
+                .with("FROM hub_message", new ArrayList<>());
+
+        serviceWith(db).alerts();
+
+        // 曾经的真实缺陷：unanswered 那段写成 o.channel_id = i.channel_id，
+        // 而 hub_message 上根本没有 channel_id（它在 hub_channel_session 上）。
+        // 真实库报 Unknown column，被 count() 的 catch 吞成 0 ——
+        // "有消息没人回"这条告警从来没触发过，页面看着一切正常。
+        db.assertNoUnknownColumns();
     }
 
     @Test
