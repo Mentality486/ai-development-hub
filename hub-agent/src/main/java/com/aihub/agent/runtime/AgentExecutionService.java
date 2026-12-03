@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -96,9 +97,40 @@ public class AgentExecutionService {
         return s == null ? com.aihub.common.AuditSink.NONE : s;
     }
 
+    /**
+     * 本次执行的超时毫秒数。
+     *
+     * <p>每次执行现读设置：这是一个兜底闸门，用户在配置页把它从 30 分钟调到 5 分钟，
+     * 期望是下一个执行就按新值掐。缓存到字段就得重启，而重启会中断正在跑的任务 ——
+     * 想收紧超时的人恰恰最需要"立刻生效"。
+     */
+    private long runTimeout() {
+        if (settingReaderProvider != null) {
+            com.aihub.common.SettingReader r = settingReaderProvider.getIfAvailable();
+            if (r != null) {
+                int minutes = r.intValue(com.aihub.common.SettingKeys.AGENT_RUN_TIMEOUT_MINUTES, 0);
+                if (minutes > 0) {
+                    return minutes * 60_000L;
+                }
+            }
+        }
+        return runTimeoutMs > 0 ? runTimeoutMs : 1_800_000L;
+    }
+
     /** 单次执行超时。超过即发 session/cancel，仍不返回则判 TIMEOUT。 */
     @Value("${hub.agent.run-timeout-ms:1800000}")
     private long runTimeoutMs;
+
+    /**
+     * 系统配置里的硬超时覆盖（分钟）。
+     *
+     * <p>可空：单测直接 new 时不注入；没有实现时退回 {@link #runTimeoutMs}。
+     * 用 {@code ObjectProvider} 而不是构造器必填，理由同 {@link #approverProvider} ——
+     * hub-agent 是被上层依赖的模块，不该反向要求 hub-system 一定在场。
+     */
+    @Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
+            settingReaderProvider;
 
     /** 正在跑的 run：runId -> 取消标记（用于取消时先发 cancel 再等 Agent 收尾）。 */
     private final Map<Long, RunContext> active = new ConcurrentHashMap<>();
@@ -360,7 +392,7 @@ public class AgentExecutionService {
             textPart.put("type", "text");
             textPart.put("text", run.getPrompt());
 
-            JsonNode result = ctx.client.request("session/prompt", params, runTimeoutMs);
+            JsonNode result = ctx.client.request("session/prompt", params, runTimeout());
             flushMessageBuffer(ctx, output, chunkCount);
 
             String stopReason = result.path("stopReason").asText("end_turn");

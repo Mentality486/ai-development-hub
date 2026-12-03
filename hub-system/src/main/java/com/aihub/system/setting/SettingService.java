@@ -42,6 +42,12 @@ public class SettingService {
     public static final String RETRY_MAX = SettingKeys.RETRY_MAX;
     public static final String TIMEOUT_MINUTES = SettingKeys.TIMEOUT_MINUTES;
     public static final String QUEUE_MAX = SettingKeys.QUEUE_MAX;
+    public static final String AUDIT_RETENTION_DAYS = SettingKeys.AUDIT_RETENTION_DAYS;
+    public static final String APPROVAL_EXPIRE_MINUTES = SettingKeys.APPROVAL_EXPIRE_MINUTES;
+    public static final String AGENT_RUN_TIMEOUT_MINUTES = SettingKeys.AGENT_RUN_TIMEOUT_MINUTES;
+    public static final String MEMORY_PER_SCOPE = SettingKeys.MEMORY_PER_SCOPE;
+    public static final String MEMORY_ITEM_CHARS = SettingKeys.MEMORY_ITEM_CHARS;
+    public static final String MEMORY_TOTAL_CHARS = SettingKeys.MEMORY_TOTAL_CHARS;
 
     private static final List<String> WEIGHT_KEYS = List.of(
             W_CAPABILITY, W_SUCCESS, W_LOAD, W_PREFERENCE, W_COST);

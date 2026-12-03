@@ -18,6 +18,13 @@ public final class SettingKeys {
     public static final String TIMEOUT_MINUTES = "dispatch.timeout.minutes";
     public static final String QUEUE_MAX = "dispatch.queue.max";
 
+    public static final String AUDIT_RETENTION_DAYS = "system.audit.retention-days";
+    public static final String APPROVAL_EXPIRE_MINUTES = "system.approval.expire-minutes";
+    public static final String AGENT_RUN_TIMEOUT_MINUTES = "system.agent.run-timeout-minutes";
+    public static final String MEMORY_PER_SCOPE = "memory.recall.per-scope";
+    public static final String MEMORY_ITEM_CHARS = "memory.recall.item-chars";
+    public static final String MEMORY_TOTAL_CHARS = "memory.recall.total-chars";
+
     private SettingKeys() {
     }
 }

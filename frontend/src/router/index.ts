@@ -26,6 +26,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'usage', name: 'usage', component: () => import('@/views/monitor/Usage.vue'), meta: { title: 'Token 用量' } },
       { path: 'audit', name: 'audit', component: () => import('@/views/system/AuditLog.vue'), meta: { title: '操作日志' } },
       { path: 'dispatch-rules', name: 'dispatch-rules', component: () => import('@/views/system/DispatchRule.vue'), meta: { title: '调度规则' } },
+      { path: 'system-config', name: 'system-config', component: () => import('@/views/system/SystemConfig.vue'), meta: { title: '系统配置' } },
       { path: 'users', name: 'users', component: () => import('@/views/system/UserList.vue'), meta: { title: '用户与角色' } }
     ]
   }

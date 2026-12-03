@@ -32,10 +32,26 @@ export interface DispatchConf {
   queueMax: number
 }
 
+/**
+ * 当前实际生效的值。
+ *
+ * <p>注意它和 items 里的 settingVal 不是一回事：表里存 0 而代码按 180 兜底时，
+ * 两边就对不上。页面显示"生效值"用这一组，编辑框回填用 items。
+ */
+export interface EffectiveConf {
+  auditRetentionDays: number
+  approvalExpireMinutes: number
+  agentRunTimeoutMinutes: number
+  memoryPerScope: number
+  memoryItemChars: number
+  memoryTotalChars: number
+}
+
 export interface SettingBundle {
   items: SettingItem[]
   weights: Weights
   dispatch: DispatchConf
+  effective: EffectiveConf
 }
 
 export function listSettings(group?: string) {

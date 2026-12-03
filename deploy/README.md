@@ -92,8 +92,23 @@ Hub 起来也连不上库，表现是 `/api/health` 返回 `"database":"DOWN"`�
 `start.sh` / `status.sh` / `stop.sh` 已经统一 `export DOCKER_CONFIG=$HOME/ai-hub/config/docker`
 绕开它。手动敲 docker 命令时也要带上这个变量。
 
-**`mvn package` 之后后端崩了（`NoClassDefFoundError: Lifecycle$SingleUse`）**
-覆盖了正在运行的 jar。恢复三步：
+**`mvn package` 或 `mvn test` 之后后端崩了（`NoClassDefFoundError`）**
+Maven reactor 会重写 `hub-server/target/*.jar`，而正在运行的 JVM 已经把这个 jar 打开着。
+已经加载进内存的类不受影响，**没加载过的类**就去读这个已经被换掉的 jar，
+于是报 `NoClassDefFoundError: Lifecycle$SingleUse`、
+`ClassNotFoundException: DomainClassConverter$ToEntityConverter` 之类，且报错的类看起来毫不相干。
+
+`mvn test` 也会触发：`spring-boot-maven-plugin:repackage` 没绑 phase，默认就在 `package` 阶段，
+跑 reactor 里的测试同样会走到。所以**跑完测试也要重启**，不只是跑完 `mvn package`。
+
+排查方法：比较 jar 的修改时间和进程的启动时间，前者更晚就是它。
+
+```bash
+ls -l --time-style=+%H:%M:%S hub-server/target/hub-server-0.1.0-SNAPSHOT.jar
+ps -o lstart= -p "$(pgrep -f hub-server-0.1.0-SNAPSHOT.jar)"
+```
+
+恢复三步（装了 systemd 服务的话第三行换成 `systemctl --user restart aihub-hub`）：
 
 ```bash
 pkill -f "hub-server-0.1.0"

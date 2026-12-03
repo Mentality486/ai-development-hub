@@ -6,6 +6,8 @@ import com.aihub.approval.mapper.ApprovalActionMapper;
 import com.aihub.approval.mapper.ApprovalMapper;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
+import com.aihub.common.SettingKeys;
+import com.aihub.common.SettingReader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -17,6 +19,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -61,10 +64,40 @@ public class ApprovalService {
 
     private final ApprovalMapper approvalMapper;
     private final ApprovalActionMapper actionMapper;
+    private final ObjectProvider<SettingReader> settingReaderProvider;
 
     public ApprovalService(ApprovalMapper approvalMapper, ApprovalActionMapper actionMapper) {
+        this(approvalMapper, actionMapper, null);
+    }
+
+    /**
+     * @param settingReaderProvider 可空。单测直接 new 时不传，走 {@link #DEFAULT_EXPIRE_MINUTES}。
+     *
+     * <p><b>这个 {@code @Autowired} 不能省</b>：两个构造器并存时 Spring 无法选择，
+     * 会报 {@code No default constructor found} 让应用起不来。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public ApprovalService(ApprovalMapper approvalMapper, ApprovalActionMapper actionMapper,
+                           ObjectProvider<SettingReader> settingReaderProvider) {
         this.approvalMapper = approvalMapper;
         this.actionMapper = actionMapper;
+        this.settingReaderProvider = settingReaderProvider;
+    }
+
+    /**
+     * 当前生效的审批时限（分钟），每次建单现读。
+     *
+     * <p>不在字段里缓存：改完配置后下一张单就该按新值算。这里漏掉的表现很隐蔽 ——
+     * 页面显示"有效期 10 分钟"，实际还是 30 分钟，只有等到快超时才发现对不上。
+     */
+    private int expireMinutes() {
+        if (settingReaderProvider == null) {
+            return DEFAULT_EXPIRE_MINUTES;
+        }
+        SettingReader r = settingReaderProvider.getIfAvailable();
+        int minutes = r == null ? DEFAULT_EXPIRE_MINUTES
+                : r.intValue(SettingKeys.APPROVAL_EXPIRE_MINUTES, DEFAULT_EXPIRE_MINUTES);
+        return minutes <= 0 ? DEFAULT_EXPIRE_MINUTES : minutes;
     }
 
     /**
@@ -105,7 +138,7 @@ public class ApprovalService {
         a.setStatus(Approval.STATUS_PENDING);
         a.setDedupKey(dedupKey);
         a.setExpireAt(LocalDateTime.now().plusMinutes(
-                expireMinutes == null || expireMinutes <= 0 ? DEFAULT_EXPIRE_MINUTES : expireMinutes));
+                expireMinutes == null || expireMinutes <= 0 ? expireMinutes() : expireMinutes));
 
         try {
             approvalMapper.insert(a);

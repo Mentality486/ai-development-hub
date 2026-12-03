@@ -17,6 +17,7 @@
         <el-menu-item index="/monitor"><el-icon><TrendCharts /></el-icon>运行监控</el-menu-item>
         <el-menu-item index="/usage"><el-icon><Coin /></el-icon>Token 用量</el-menu-item>
         <el-menu-item index="/dispatch-rules"><el-icon><SetUp /></el-icon>调度规则</el-menu-item>
+        <el-menu-item index="/system-config"><el-icon><Setting /></el-icon>系统配置</el-menu-item>
         <el-menu-item index="/audit"><el-icon><Document /></el-icon>操作日志</el-menu-item>
         <el-menu-item v-if="auth.can('user:view')" index="/users"><el-icon><UserFilled /></el-icon>用户与角色</el-menu-item>
       </el-menu>
@@ -80,7 +81,7 @@
 import { useRoute, useRouter } from 'vue-router'
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { DataBoard, Cpu, SetUp, Tickets, Folder, VideoPlay, ChatDotRound, ChatLineRound, Stamp, Collection, TrendCharts, Document, UserFilled, Avatar, Coin } from '@element-plus/icons-vue'
+import { DataBoard, Cpu, SetUp, Setting, Tickets, Folder, VideoPlay, ChatDotRound, ChatLineRound, Stamp, Collection, TrendCharts, Document, UserFilled, Avatar, Coin } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { changeOwnPassword } from '@/api/user'
 

@@ -2,10 +2,13 @@ package com.aihub.memory.service;
 
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
+import com.aihub.common.SettingKeys;
+import com.aihub.common.SettingReader;
 import com.aihub.memory.entity.Memory;
 import com.aihub.memory.mapper.MemoryMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,7 +35,13 @@ public class MemoryService {
 
     private static final Logger log = LoggerFactory.getLogger(MemoryService.class);
 
-    /** 每层注入的默认条数上限。可由配置覆盖。 */
+    /**
+     * 每层注入的条数上限默认值。
+     *
+     * <p>下面三个数都可以在「系统配置」页调（{@code memory.recall.*}）。
+     * 常量保留作兜底：设置表没建、迁移没跑、或者有人把行删了，
+     * 注入仍按老值工作，而不是一条记忆都不给。
+     */
     private static final int PER_SCOPE_LIMIT = 8;
 
     /** 单条记忆注入时的截断长度 —— 有人会把整篇文档贴进 content。 */
@@ -43,8 +52,51 @@ public class MemoryService {
 
     private final MemoryMapper mapper;
 
+    private final ObjectProvider<SettingReader> settingReaderProvider;
+
     public MemoryService(MemoryMapper mapper) {
+        this(mapper, null);
+    }
+
+    /**
+     * @param settingReaderProvider 可空。单测直接 new 时不传，走常量兜底。
+     *
+     * <p><b>这个 {@code @Autowired} 不能省</b>：类里有两个构造器时，Spring 不知道
+     * 该用哪个，会直接报 {@code No default constructor found} 让整个应用起不来。
+     * 加在"参数更全"的那个上，容器才会注入 ObjectProvider 而不是挑单参那个。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public MemoryService(MemoryMapper mapper,
+                         ObjectProvider<SettingReader> settingReaderProvider) {
         this.mapper = mapper;
+        this.settingReaderProvider = settingReaderProvider;
+    }
+
+    private SettingReader settings() {
+        if (settingReaderProvider == null) {
+            return SettingReader.NONE;
+        }
+        SettingReader r = settingReaderProvider.getIfAvailable();
+        return r == null ? SettingReader.NONE : r;
+    }
+
+    /**
+     * 三个召回参数每次现读。
+     *
+     * <p>不缓存到字段：这三个值决定"AI 这次能看到多少记忆"，用户在配置页调完之后
+     * 发下一条消息就该按新值来。缓存到字段意味着要重启后端，而重启是有感的 ——
+     * 用户多半会以为"改了没用"。
+     */
+    private int perScopeLimit() {
+        return Math.max(1, settings().intValue(SettingKeys.MEMORY_PER_SCOPE, PER_SCOPE_LIMIT));
+    }
+
+    private int perItemChars() {
+        return Math.max(1, settings().intValue(SettingKeys.MEMORY_ITEM_CHARS, PER_ITEM_CHARS));
+    }
+
+    private int totalChars() {
+        return Math.max(1, settings().intValue(SettingKeys.MEMORY_TOTAL_CHARS, TOTAL_CHARS));
     }
 
     // ------------------------------------------------------------------ 注入
@@ -59,23 +111,24 @@ public class MemoryService {
      */
     public String recall(String userKey, Long projectId, String agentKey) {
         List<Memory> picked = new ArrayList<>();
+        int perScope = perScopeLimit();
 
         // 顺序即优先级：系统层最通用，排最前；任务层太具体，不参与通用召回
-        picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_SYSTEM, Memory.GLOBAL_KEY, PER_SCOPE_LIMIT)));
-        picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_SYSTEM, PER_SCOPE_LIMIT)));
+        picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_SYSTEM, Memory.GLOBAL_KEY, perScope)));
+        picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_SYSTEM, perScope)));
 
         if (userKey != null && !userKey.isBlank()) {
-            picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_USER, userKey, PER_SCOPE_LIMIT)));
+            picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_USER, userKey, perScope)));
         }
-        picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_USER, PER_SCOPE_LIMIT)));
+        picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_USER, perScope)));
 
         if (projectId != null) {
-            picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_PROJECT, String.valueOf(projectId), PER_SCOPE_LIMIT)));
+            picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_PROJECT, String.valueOf(projectId), perScope)));
         }
-        picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_PROJECT, PER_SCOPE_LIMIT)));
+        picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_PROJECT, perScope)));
 
         if (agentKey != null && !agentKey.isBlank()) {
-            picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_AGENT, agentKey, PER_SCOPE_LIMIT)));
+            picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_AGENT, agentKey, perScope)));
         }
 
         if (picked.isEmpty()) {
@@ -90,11 +143,12 @@ public class MemoryService {
         }
         List<Memory> list = new ArrayList<>(uniq.values());
 
+        int budget = totalChars();
         StringBuilder sb = new StringBuilder();
         List<Long> hitIds = new ArrayList<>();
         for (Memory m : list) {
             String line = "- " + m.getTitle() + "：" + shrink(m.getContent());
-            if (sb.length() + line.length() > TOTAL_CHARS) {
+            if (sb.length() + line.length() > budget) {
                 sb.append("- （还有 ").append(list.size() - hitIds.size())
                         .append(" 条记忆因篇幅未列出，可在「记忆」页查看）\n");
                 break;
@@ -120,11 +174,12 @@ public class MemoryService {
         if (content == null) {
             return "";
         }
+        int limit = perItemChars();
         String oneLine = content.replace('\n', ' ').trim();
-        if (oneLine.length() <= PER_ITEM_CHARS) {
+        if (oneLine.length() <= limit) {
             return oneLine;
         }
-        return oneLine.substring(0, PER_ITEM_CHARS) + "…（原文更长）";
+        return oneLine.substring(0, limit) + "…（原文更长）";
     }
 
     /** 某一层查询失败不该让整个对话挂掉。 */

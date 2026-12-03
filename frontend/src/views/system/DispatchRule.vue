@@ -177,6 +177,16 @@ const saved = ref<SettingBundle>({
   items: [],
   weights: { capability: 40, success: 25, load: 15, preference: 12, cost: 8, total: 100, balanced: true },
   dispatch: { retryMax: 2, timeoutMinutes: 30, queueMax: 50 },
+  // 本页不显示 effective（那是「系统配置」页的事），但类型里它是必填的 ——
+  // 后端每次都会返回，这里给一组与后端默认值一致的值，避免初值渲染时出现 undefined。
+  effective: {
+    auditRetentionDays: 180,
+    approvalExpireMinutes: 30,
+    agentRunTimeoutMinutes: 30,
+    memoryPerScope: 8,
+    memoryItemChars: 500,
+    memoryTotalChars: 3000,
+  },
 })
 
 const draft = reactive<Record<string, string>>({})

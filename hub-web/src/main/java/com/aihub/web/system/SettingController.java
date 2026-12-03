@@ -34,10 +34,13 @@ public class SettingController {
 
     private final SettingService settingService;
     private final AuditService audit;
+    private final com.aihub.system.audit.AuditRetentionJob retentionJob;
 
-    public SettingController(SettingService settingService, AuditService audit) {
+    public SettingController(SettingService settingService, AuditService audit,
+                             com.aihub.system.audit.AuditRetentionJob retentionJob) {
         this.settingService = settingService;
         this.audit = audit;
+        this.retentionJob = retentionJob;
     }
 
     /**
@@ -58,6 +61,16 @@ public class SettingController {
                 "retryMax", settingService.intValue(SettingService.RETRY_MAX, 2),
                 "timeoutMinutes", settingService.intValue(SettingService.TIMEOUT_MINUTES, 30),
                 "queueMax", settingService.intValue(SettingService.QUEUE_MAX, 50)));
+        // 系统配置页要显示"当前生效值"。有些项的实际生效值不等于表里的值
+        // （比如保留天数配成 0 时后端按 180 兜底），直接回显 setting_val 会让用户
+        // 以为系统真按 0 天在删。这组回显值走的是各模块真正读取的那个入口。
+        data.put("effective", Map.of(
+                "auditRetentionDays", retentionJob.retentionDays(),
+                "approvalExpireMinutes", settingService.intValue(SettingService.APPROVAL_EXPIRE_MINUTES, 30),
+                "agentRunTimeoutMinutes", settingService.intValue(SettingService.AGENT_RUN_TIMEOUT_MINUTES, 30),
+                "memoryPerScope", settingService.intValue(SettingService.MEMORY_PER_SCOPE, 8),
+                "memoryItemChars", settingService.intValue(SettingService.MEMORY_ITEM_CHARS, 500),
+                "memoryTotalChars", settingService.intValue(SettingService.MEMORY_TOTAL_CHARS, 3000)));
         return R.ok(data);
     }
 
