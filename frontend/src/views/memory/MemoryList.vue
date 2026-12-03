@@ -166,7 +166,7 @@
 
     <el-drawer v-model="previewVisible" title="AI 实际会看到的记忆" size="620px">
       <div class="preview-bar">
-        <el-input v-model="previewForm.userKey" size="small" placeholder="用户标识，如 wangchong@im.wechat" style="width: 220px" />
+        <el-input v-model="previewForm.userKey" size="small" placeholder="登录名，如 admin" style="width: 220px" />
         <el-input v-model="previewForm.projectId" size="small" placeholder="项目 ID，可空" style="width: 120px" />
         <el-input v-model="previewForm.agentKey" size="small" placeholder="Agent，如 claude" style="width: 140px" />
         <el-button size="small" type="primary" @click="loadPreview">预览</el-button>
@@ -207,9 +207,13 @@ import { useAuthStore } from '@/stores/auth'
 const auth = useAuthStore()
 
 const scopes: MemoryScope[] = ['SYSTEM', 'USER', 'PROJECT', 'AGENT', 'TASK']
+// USER 层这里以前写的是「填微信里看到的那串，如 wangchong@im.wechat」——
+// 那是后端还没统一 key 之前的说法。现在网页端和微信端都用登录名，
+// 同一个人只该有一份记忆；提示不改的话，用户照着填微信标识，
+// 那条记忆在他自己网页对话里永远召不回来，而且不报错。
 const ALLOWED_SCOPE_KEYS: Record<MemoryScope, string> = {
   SYSTEM: '只有 global',
-  USER: '填用户标识（微信里看到的那串，如 wangchong@im.wechat）',
+  USER: '填登录名（如 admin）',
   PROJECT: '填项目编号，如 MG-PMS',
   AGENT: '填 Agent 标识，如 claude / codex / opencode',
   TASK: '填任务编号，如 TASK-10001'
@@ -344,6 +348,12 @@ async function onSave() {
   }
   if (!form.content.trim()) {
     ElMessage.warning('内容不能为空')
+    return
+  }
+  // 用户层留空在后端会被拒（scope_key='' 会被召回进所有人的提示词），
+  // 与其等一个往返，不如在这里先说清楚。
+  if (form.scope === 'USER' && !(form.scopeKey ?? '').trim()) {
+    ElMessage.warning('用户记忆要填登录名；想让所有人都看到请把层级改成「系统」')
     return
   }
   saving.value = true

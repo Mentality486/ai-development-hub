@@ -104,10 +104,11 @@ public class MemoryService {
     /**
      * 召回并拼装记忆文本，供系统提示词使用。
      *
-     * @param userKey   当前用户标识（可空）。系统用户传 id，微信用户传 "wx:xxx"
+     * @param userKey   当前用户标识（可空）。<b>用系统账号的登录名</b>，网页端与微信端一致
      * @param projectId 当前项目 id（可空）
      * @param agentKey  当前 Agent key（可空）
      * @return 拼好的文本；没有任何记忆时返回空串（调用方据此决定不加这一段）
+     * @see #create(Memory, String) 关于 userKey 只允许一种写法的说明
      */
     public String recall(String userKey, Long projectId, String agentKey) {
         List<Memory> picked = new ArrayList<>();
@@ -120,6 +121,9 @@ public class MemoryService {
         if (userKey != null && !userKey.isBlank()) {
             picked.addAll(safe(() -> mapper.selectActive(Memory.SCOPE_USER, userKey, perScope)));
         }
+        // 注意这一行：scope_key = '' 的 USER 记忆会注入<b>所有人</b>。
+        // 它不是 bug，是"想问全团队都该知道的事"这个用途；但也正因为如此，
+        // create() 里不允许 USER 层留空 —— 留空等于不小心把它变成全员可见。
         picked.addAll(safe(() -> mapper.selectGeneric(Memory.SCOPE_USER, perScope)));
 
         if (projectId != null) {
@@ -219,6 +223,17 @@ public class MemoryService {
      *
      * <p>{@code MemoryGuard.assertClean} 在写库之前 —— 校验放在这里而不是前端，
      * 是因为接口也能被直接调（微信侧、脚本侧），前端的校验挡不住它们。
+     *
+     * <p><b>为什么 USER 层不允许留空归属键</b>：{@code scope_key = ''} 的 USER 记忆
+     * 会被 {@link #recall} 里的 {@code selectGeneric(USER)} 注入到<b>每一个人</b>的
+     * 系统提示词里。页面上的表单默认就是空串，人填完标题内容顺手点保存，
+     * 一条「我讨厌啰嗦」就变成了对所有同事生效的规矩 —— 而且没有任何地方能看出
+     * 它其实是"谁的"记忆，出了问题也无从追溯。要表达"全团队都适用"请用系统层，
+     * 那里语义明确、页面上也标着「所有人」。
+     *
+     * <p><b>归属键只允许一种写法</b>：统一用系统账号的登录名（如 {@code admin}）。
+     * 曾经网页端写登录名、微信端写 {@code xxx@im.wechat}，同一个人在两个入口
+     * 各记一份、互不可见 —— 网页上说过的偏好在微信里一律不认，且不报错。
      */
     @Transactional
     public Memory create(Memory m, String operator) {
@@ -228,6 +243,11 @@ public class MemoryService {
         m.setId(null);
         m.setScope(normalizeScope(m.getScope()));
         m.setScopeKey(m.getScopeKey() == null ? "" : m.getScopeKey().trim());
+        if (Memory.SCOPE_USER.equals(m.getScope()) && m.getScopeKey().isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "用户记忆要指明是谁的：填登录名（如 admin）。"
+                            + "想让所有人都看到，请把层级改成「系统」");
+        }
         m.setSource(m.getSource() == null ? Memory.SOURCE_MANUAL : m.getSource());
         m.setImportance(clampImportance(m.getImportance()));
         m.setStatus(m.getStatus() == null ? Memory.STATUS_ACTIVE : m.getStatus());

@@ -19,9 +19,11 @@ public interface MemoryRecaller {
     /**
      * 召回相关记忆并拼成可注入系统提示词的文本。
      *
-     * @param userKey   当前用户标识，可空。可以是系统用户 id（"12"），
-     *                  也可以是渠道标识（"wx:wangchong@im.wechat"）——
-     *                  记忆只要求"同一个人每次传同一个值"，不关心它的来历
+     * @param userKey   当前用户标识，可空。统一用<b>系统账号的登录名</b>（"admin"）。
+     *                  网页端来自 {@code WhoAmI.username()}，微信端由
+     *                  {@code WeChatInboundService} 把绑定的系统账号翻译成登录名 ——
+     *                  两边必须是同一个值，否则同一个人在网页上说过的偏好在微信里
+     *                  一律不认，而且不报错
      * @param projectId 当前项目 id，可空
      * @param agentKey  当前 Agent key，可空
      * @return 拼好的文本；无记忆或模块未就绪时返回空串

@@ -59,6 +59,13 @@ public class WeChatInboundService {
      * 不该变成构造器的必填项。
      */
     private final org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> rejectRecorder;
+    /**
+     * 用来把"绑定的系统账号 id"翻译成"登录名"，好让记忆的 key 与网页端一致。
+     *
+     * <p>允许为 null（单测手工 new 时不传）：拿不到就退回微信标识，
+     * 记忆少命中一条而已，不该让整条消息处理失败。
+     */
+    private final com.aihub.system.mapper.SysUserMapper userMapper;
 
     public WeChatInboundService(ChannelIdentityService identityService,
                                 ChannelSendService sendService,
@@ -68,7 +75,19 @@ public class WeChatInboundService {
                                 ChannelTaskRouter taskRouter,
                                 com.aihub.channel.mapper.ChannelUserMapper channelUserMapper) {
         this(identityService, sendService, commandService, messageMapper, sessionMapper,
-                taskRouter, channelUserMapper, null);
+                taskRouter, channelUserMapper, null, null);
+    }
+
+    public WeChatInboundService(ChannelIdentityService identityService,
+                                ChannelSendService sendService,
+                                CommandService commandService,
+                                HubMessageMapper messageMapper,
+                                ChannelSessionMapper sessionMapper,
+                                ChannelTaskRouter taskRouter,
+                                com.aihub.channel.mapper.ChannelUserMapper channelUserMapper,
+                                org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> rejectRecorder) {
+        this(identityService, sendService, commandService, messageMapper, sessionMapper,
+                taskRouter, channelUserMapper, rejectRecorder, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -79,7 +98,8 @@ public class WeChatInboundService {
                                 ChannelSessionMapper sessionMapper,
                                 ChannelTaskRouter taskRouter,
                                 com.aihub.channel.mapper.ChannelUserMapper channelUserMapper,
-                                org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> rejectRecorder) {
+                                org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> rejectRecorder,
+                                com.aihub.system.mapper.SysUserMapper userMapper) {
         this.identityService = identityService;
         this.sendService = sendService;
         this.commandService = commandService;
@@ -88,6 +108,7 @@ public class WeChatInboundService {
         this.taskRouter = taskRouter;
         this.channelUserMapper = channelUserMapper;
         this.rejectRecorder = rejectRecorder;
+        this.userMapper = userMapper;
     }
 
     /**
@@ -203,15 +224,30 @@ public class WeChatInboundService {
      * 小明在微信里却一直答"不记得我"，而 {@code hit_count} 停在 1 从没涨过。
      * 这类故障没有任何报错：记忆没命中只是"少了段上下文"，看起来就像模型记性差。
      *
-     * <p>所以现在<b>用裸 externalUserId</b>，和库里存的值、和页面上让人填的值保持一致。
-     * 同一个 key 只允许有一种写法 —— 只要有两处各自拼一次，迟早会分叉。
+     * <p><b>现在优先用绑定的系统账号的登录名</b>。原因：网页端记的 key 是
+     * {@code WhoAmI.username()}，微信端如果继续用 {@code xxx@im.wechat}，
+     * 同一个人的两个入口就各记各的 —— 实测库里同时存在
+     * {@code scope_key='admin'} 与 {@code scope_key='o9cq80…@im.wechat'} 两条，
+     * 网页上说过的偏好在微信里一律不认。同一个人只该有一份记忆。
      *
-     * <p>网页端用的是系统用户名（{@code WhoAmI.username()}），微信端是
-     * {@code xxx@im.wechat} 这种形态，两者天然不撞。
+     * <p>没绑账号时退回裸 externalUserId（不缀前缀）：那时确实不知道他是谁，
+     * 但至少保证同一条微信的多次会话用的是同一个 key。
      */
-    private static String channelUserKey(ChannelSession session) {
+    private String channelUserKey(ChannelSession session) {
         if (session == null || session.getExternalUserId() == null) {
             return null;
+        }
+        Long userId = identityUserId(session);
+        if (userId != null && userMapper != null) {
+            try {
+                var u = userMapper.selectById(userId);
+                if (u != null && u.getUsername() != null && !u.getUsername().isBlank()) {
+                    return u.getUsername();
+                }
+            } catch (RuntimeException e) {
+                // 查不到账号不该让整条消息失败：退回微信标识，记忆少命中一条而已
+                log.debug("按系统账号 {} 取登录名失败，退回微信标识：{}", userId, e.getMessage());
+            }
         }
         return session.getExternalUserId();
     }

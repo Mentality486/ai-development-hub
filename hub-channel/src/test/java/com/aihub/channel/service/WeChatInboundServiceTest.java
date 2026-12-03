@@ -66,6 +66,8 @@ class WeChatInboundServiceTest {
     private final com.aihub.channel.mapper.ChannelUserMapper channelUserMapper =
             mock(com.aihub.channel.mapper.ChannelUserMapper.class);
     private final ChannelRejectRecorder rejectRecorder = mock(ChannelRejectRecorder.class);
+    private final com.aihub.system.mapper.SysUserMapper userMapper =
+            mock(com.aihub.system.mapper.SysUserMapper.class);
 
     private WeChatInboundService service;
 
@@ -90,7 +92,8 @@ class WeChatInboundServiceTest {
                 mock(org.springframework.beans.factory.ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(rejectRecorder);
         service = new WeChatInboundService(identityService, sendService,
-                commandService, messageMapper, sessionMapper, taskRouter, channelUserMapper, provider);
+                commandService, messageMapper, sessionMapper, taskRouter, channelUserMapper,
+                provider, userMapper);
     }
 
     @AfterEach
@@ -500,5 +503,59 @@ class WeChatInboundServiceTest {
                 "你好", TOKEN, baseUrl(), BOT_ID);
 
         verify(commandService).chatOnceFor(eq(42L), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("绑了账号的微信，记忆键用登录名 —— 和网页端是同一个 key")
+    void memoryKeyUsesLoginNameOfBoundAccount() {
+        // 这条用例锁的是跨入口失忆：网页端记的 key 是 WhoAmI.username()（如 admin），
+        // 微信端如果还用 o9cq80…@im.wechat，同一个人就各记一份、互不可见。
+        // 实测库里确实同时躺着 scope_key='admin' 和 scope_key='…@im.wechat' 两条，
+        // 网页上说过的偏好在微信里一律不认 —— 而且没有任何报错。
+        var s = session();
+        s.setUserId(42L);
+        var u = new com.aihub.system.entity.SysUser();
+        u.setId(42L);
+        u.setUsername("lizhuozhuang");
+        when(userMapper.selectById(42L)).thenReturn(u);
+
+        var resolved = mock(ChannelIdentityService.Resolved.class);
+        when(resolved.session()).thenReturn(s);
+        when(resolved.inferred()).thenReturn(false);
+        when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
+        when(taskRouter.route(any(), any()))
+                .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, null));
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
+
+        service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-16",
+                "你好", TOKEN, baseUrl(), BOT_ID);
+
+        // 第二个参数是会话键，第三个才是记忆键
+        verify(commandService).chatOnceFor(eq(42L), any(), eq("lizhuozhuang"), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("账号查不到时退回微信标识，不能让整条消息失败")
+    void memoryKeyFallsBackToExternalIdWhenAccountLookupFails() {
+        // 账号被删了、或者查库抖动：这时候记忆少命中一条，
+        // 但用户该收到回复 —— 宁可失忆也不能不回话。
+        var s = session();
+        s.setUserId(42L);
+        when(userMapper.selectById(42L)).thenThrow(new RuntimeException("db down"));
+
+        var resolved = mock(ChannelIdentityService.Resolved.class);
+        when(resolved.session()).thenReturn(s);
+        when(resolved.inferred()).thenReturn(false);
+        when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
+        when(taskRouter.route(any(), any()))
+                .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, null));
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
+
+        service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-17",
+                "你好", TOKEN, baseUrl(), BOT_ID);
+
+        verify(commandService).chatOnceFor(eq(42L), any(), eq(SENDER), any(), any(), any());
     }
 }
