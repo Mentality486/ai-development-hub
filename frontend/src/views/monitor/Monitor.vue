@@ -184,7 +184,9 @@
         </el-table-column>
         <el-table-column prop="complexity" label="复杂度" width="90">
           <template #default="{ row }">
-            <span class="muted-sm">{{ row.complexity || '—' }}</span>
+            <!-- 直接渲染 row.complexity 时页面上是 COMPLEX / SIMPLE 原文，
+                 而任务页显示的是「复杂」「简单」—— 同一份数据两个写法 -->
+            <span class="muted-sm">{{ complexityLabel(row.complexity) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="错误" min-width="180">
@@ -291,6 +293,12 @@ function statusLabel(s: string) {
 
 function kindLabel(k: string) {
   return KIND_LABEL[k] ?? k
+}
+
+/** 复杂度中文。后端 TaskType.complexityLabel 也有一份，但监控接口返回的是原始枚举。 */
+function complexityLabel(c: string | null | undefined) {
+  if (!c) return '—'
+  return { SIMPLE: '简单', MEDIUM: '中等', COMPLEX: '复杂' }[c] ?? c
 }
 
 /** 状态色：只区分「能干活 / 要人管 / 不可用」三档，细分没意义 */
