@@ -61,6 +61,8 @@ public class ChannelController {
     /** 自研通道的轮询器：判断"是否在收消息"用。 */
     private final com.aihub.channel.wechat.WeChatPoller poller;
     private final com.aihub.system.audit.AuditService audit;
+    /** 绑定时校验目标账号真实存在，免得挂上一个幽灵 id。 */
+    private final com.aihub.system.mapper.SysUserMapper userMapper;
 
     public ChannelController(HubChannelMapper channelMapper,
                              ChannelUserMapper channelUserMapper,
@@ -70,7 +72,8 @@ public class ChannelController {
                              ChannelSendService sendService,
                              com.aihub.channel.mapper.ChannelCredentialMapper credentialMapper,
                              com.aihub.channel.wechat.WeChatPoller poller,
-                             com.aihub.system.audit.AuditService audit) {
+                             com.aihub.system.audit.AuditService audit,
+                             com.aihub.system.mapper.SysUserMapper userMapper) {
         this.channelMapper = channelMapper;
         this.channelUserMapper = channelUserMapper;
         this.sessionMapper = sessionMapper;
@@ -80,6 +83,7 @@ public class ChannelController {
         this.credentialMapper = credentialMapper;
         this.poller = poller;
         this.audit = audit;
+        this.userMapper = userMapper;
     }
 
     /** 渠道总览：连接状态 + 白名单 + 会话，一个接口给全页面用。 */
@@ -363,6 +367,13 @@ public class ChannelController {
         }
         Long bindUserId = toLong(req.get("userId"));
         if (bindUserId != null) {
+            // 账号必须真实存在。放着不查的后果实测过：拿 userId=2 去绑，
+            // 而实际用户只有 1 和 5 —— 接口返回成功，白名单挂了个不存在的账号 id，
+            // 这条微信发消息进来会去查一个查不到的账号，然后静默退回兜底身份，
+            // 表现是"绑了但没生效"，两边都看不出错在哪。
+            if (userMapper.selectById(bindUserId) == null) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "账号 " + bindUserId + " 不存在");
+            }
             var occupied = channelUserMapper.selectByUserId(bindUserId);
             if (occupied != null && !occupied.getId().equals(id)) {
                 // 说清冲突对象，否则管理员只知道"绑不上"，不知道是跟谁撞了
