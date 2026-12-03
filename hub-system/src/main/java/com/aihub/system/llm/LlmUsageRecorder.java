@@ -33,9 +33,37 @@ public class LlmUsageRecorder {
     private final LlmUsageMapper usageMapper;
     private final LlmModelOptionMapper modelOptionMapper;
 
+    /**
+     * 每个会话最近一次的调用结果，只留在内存。
+     *
+     * <p>为什么不用查库：<b>落库是异步于本次响应的</b>。调用方（WeClaw 之类）
+     * 拿到响应就要立刻读取 usage 来记账，这时候去查库，读到的可能是上一条 ——
+     * 实测表现为"prompt_tokens 对得上、completion_tokens 永远是 0"，
+     * 这种半对的数据比全错更难发现。
+     *
+     * <p>LRU 上限 500：这只是给即时响应用的缓存，历史数据在库里，丢掉不影响统计。
+     */
+    private final Map<String, LlmClient.Result> lastResults =
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, LlmClient.Result> eldest) {
+                    return size() > 500;
+                }
+            };
+
     public LlmUsageRecorder(LlmUsageMapper usageMapper, LlmModelOptionMapper modelOptionMapper) {
         this.usageMapper = usageMapper;
         this.modelOptionMapper = modelOptionMapper;
+    }
+
+    /** 该会话最近一次调用的结果；没有则 null。 */
+    public LlmClient.Result lastResult(String sessionKey) {
+        if (sessionKey == null) {
+            return null;
+        }
+        synchronized (lastResults) {
+            return lastResults.get(sessionKey);
+        }
     }
 
     /**
@@ -69,6 +97,12 @@ public class LlmUsageRecorder {
                        int promptTokens, int completionTokens, int cachedTokens,
                        long durationMs, boolean ok, String error) {
         try {
+            if (ok && sessionKey != null) {
+                synchronized (lastResults) {
+                    lastResults.put(sessionKey, new LlmClient.Result(null, provider, model,
+                            promptTokens, completionTokens, cachedTokens, durationMs));
+                }
+            }
             // 全部为 0 且成功：说明上游没返回 usage（不支持 include_usage 的网关）。
             // 这种行记下来只会污染"平均每次多少 token"的统计，直接跳过。
             if (ok && promptTokens == 0 && completionTokens == 0) {
@@ -106,10 +140,21 @@ public class LlmUsageRecorder {
         }
     }
 
-    /** 这段对话当前的上下文长度：取该会话最近一次调用的 promptTokens。 */
+    /** 这段对话当前的上下文长度：优先取内存里最近一次的实测值，没有才回落到库里。 */
     public Map<String, Object> sessionContext(String sessionKey) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("sessionKey", sessionKey);
+        LlmClient.Result fresh = lastResult(sessionKey);
+        if (fresh != null) {
+            m.put("known", true);
+            m.put("promptTokens", fresh.promptTokens());
+            m.put("completionTokens", fresh.completionTokens());
+            m.put("cachedTokens", fresh.cachedTokens());
+            m.put("model", fresh.model());
+            m.put("contextWindow", contextWindow(fresh.provider(), fresh.model()));
+            m.put("ratio", ratio(fresh.promptTokens(), contextWindow(fresh.provider(), fresh.model())));
+            return m;
+        }
         try {
             Map<String, Object> last = usageMapper.lastOfSession(sessionKey);
             if (last == null) {

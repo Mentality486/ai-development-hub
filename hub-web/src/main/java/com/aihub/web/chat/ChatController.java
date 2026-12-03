@@ -72,10 +72,21 @@ public class ChatController {
      * 编一个数字更糟 —— 调用方按它计费，编的数字会让账目彻底对不上。
      */
     private Map<String, Object> usageOf(String sessionKey) {
+        Map<String, Object> u = new LinkedHashMap<>();
+        // 优先用内存里这次调用的实测结果。查库不行：落库和读库是两件事，
+        // 这一行代码执行时那条 usage 记录可能还没写完。
+        com.aihub.system.llm.LlmClient.Result last = usageRecorder.lastResult(sessionKey);
+        if (last != null) {
+            u.put("prompt_tokens", last.promptTokens());
+            u.put("completion_tokens", last.completionTokens());
+            u.put("total_tokens", last.totalTokens());
+            u.put("cached_tokens", last.cachedTokens());
+            u.put("context_window", usageRecorder.sessionContext(sessionKey).get("contextWindow"));
+            return u;
+        }
         Map<String, Object> ctx = usageRecorder.sessionContext(sessionKey);
         Object pt = ctx.getOrDefault("promptTokens", 0);
         long prompt = pt instanceof Number n ? n.longValue() : 0L;
-        Map<String, Object> u = new LinkedHashMap<>();
         u.put("prompt_tokens", prompt);
         u.put("completion_tokens", 0);
         u.put("total_tokens", prompt);
