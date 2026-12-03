@@ -1,79 +1,107 @@
 <template>
-  <div>
-    <div class="bar">
-      <div class="bar-left">
-        <el-tag :type="pending > 0 ? 'warning' : 'info'" effect="light" round>
-          待审批 {{ pending }}
-        </el-tag>
-        <el-radio-group v-model="filter" size="small" @change="load">
-          <el-radio-button value="PENDING">只看待办</el-radio-button>
-          <el-radio-button value="">全部</el-radio-button>
-        </el-radio-group>
+  <div class="page">
+    <!--
+      顶部工具条：待办数 + 筛选 + 刷新。
+      原来这里挂了一条通栏 el-alert 讲「挂起等人批」的原理，占掉 90px 首屏高度，
+      而真正要看的是单子本身。原理挪到右上角「说明」里，需要时再展开。
+    -->
+    <div class="toolbar">
+      <div class="toolbar__left">
+        <button class="chip" :class="{ 'is-active': filter === 'PENDING' }" @click="setFilter('PENDING')">
+          待办
+          <b v-if="pending > 0">{{ pending }}</b>
+        </button>
+        <button class="chip" :class="{ 'is-active': filter === '' }" @click="setFilter('')">全部</button>
+        <span class="toolbar__hint">
+          {{ filter === 'PENDING' ? '只显示等着你点头的单子' : '含已批准、已驳回与已过期' }}
+        </span>
       </div>
-      <el-button size="small" type="primary" @click="load">刷新</el-button>
+      <div class="toolbar__right">
+        <el-button size="small" text @click="helpOpen = !helpOpen">
+          {{ helpOpen ? '收起说明' : '这是什么' }}
+        </el-button>
+        <el-button size="small" @click="load">刷新</el-button>
+      </div>
     </div>
 
-    <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px">
-      <template #title>这里做的事：把「危险操作一律拒绝」换成「挂起等人批」</template>
-      <div class="alert-body">
-        Agent 执行中遇到 <code>git push</code>、<code>mvn deploy</code>、生产库操作这类命令时，
-        会在这里生成一张单并停下等你。<b>路径越界的动作不会走到这里</b> ——
-        那条是硬拒绝，审批也不能突破工作区隔离。
-        <br />
-        单据超过 30 分钟未处理会自动过期（否则挂起的任务会把执行队列堵死）。
-      </div>
-    </el-alert>
+    <div v-if="helpOpen" class="help">
+      Agent 执行中遇到 <code>git push</code>、<code>mvn deploy</code>、生产库操作这类命令时，
+      会在这里生成一张单并停下，等你点批准才继续。<b>路径越界的动作不会走到这里</b> ——
+      那是硬拒绝，审批也突破不了工作区隔离。单据超过 30 分钟未处理会自动过期，
+      否则挂起的任务会把执行队列堵死。
+    </div>
 
-    <div v-loading="loading">
-      <el-empty v-if="items.length === 0" :description="filter === 'PENDING' ? '没有待审批的单子' : '还没有审批记录'" />
-
-      <div v-for="a in items" :key="a.id" class="acard" :class="'risk-' + (a.riskLevel || 'MEDIUM').toLowerCase()">
-        <div class="ac-head">
-          <div class="ac-title">
-            <el-tag :type="riskType(a.riskLevel)" size="small" effect="dark">
-              {{ riskLabel(a.riskLevel) }}
-            </el-tag>
-            <el-tag size="small" effect="plain">{{ typeLabel(a.requestType) }}</el-tag>
-            <span class="ac-no">{{ a.approvalNo }}</span>
-            <span class="ac-name">{{ a.title }}</span>
-          </div>
-          <div class="ac-status">
-            <el-tag :type="statusType(a.status)" size="small">{{ labels[a.approvalNo] || a.status }}</el-tag>
-          </div>
+    <div v-loading="loading" class="list">
+      <!-- 空状态自己画：el-empty 的默认大图在一屏能放 3 张单的地方太占位 -->
+      <div v-if="!loading && items.length === 0" class="blank">
+        <div class="blank__mark">{{ filter === 'PENDING' ? '✓' : '·' }}</div>
+        <div class="blank__title">
+          {{ filter === 'PENDING' ? '没有待审批的单子' : '还没有审批记录' }}
         </div>
+        <div class="blank__desc">
+          {{ filter === 'PENDING'
+            ? 'Agent 遇到需要授权的动作时，会自己在这里排队等你。'
+            : '等 Agent 第一次请求危险操作，这里就会有记录。' }}
+        </div>
+      </div>
 
-        <div class="ac-meta">
+      <article
+        v-for="a in items"
+        :key="a.id"
+        class="card"
+        :class="'risk-' + (a.riskLevel || 'MEDIUM').toLowerCase()"
+      >
+        <header class="card__head">
+          <div class="card__tags">
+            <span class="risk" :class="'risk--' + (a.riskLevel || 'MEDIUM').toLowerCase()">
+              {{ riskLabel(a.riskLevel) }}
+            </span>
+            <span class="kind">{{ typeLabel(a.requestType) }}</span>
+          </div>
+          <div class="card__status">
+            <span class="state" :class="'state--' + (a.status || '').toLowerCase()">
+              {{ labels[a.approvalNo] || a.status }}
+            </span>
+          </div>
+        </header>
+
+        <h3 class="card__title">{{ a.title }}</h3>
+
+        <div class="card__meta">
           <span v-if="a.taskNo">任务 <code>{{ a.taskNo }}</code></span>
           <span v-if="a.requester">发起 <code>{{ a.requester }}</code></span>
-          <span>创建 {{ a.createdAt }}</span>
-          <span v-if="a.status === 'PENDING' && a.expireAt" class="warn">
-            {{ expireHint(a.expireAt) }}
-          </span>
+          <span>{{ a.createdAt }}</span>
           <span v-if="a.decidedBy">处理人 <code>{{ a.decidedBy }}</code></span>
           <span v-if="a.decidedAt">{{ a.decidedAt }}</span>
         </div>
 
-        <pre v-if="a.detail" class="ac-detail">{{ a.detail }}</pre>
+        <pre v-if="a.detail" class="card__detail">{{ a.detail }}</pre>
 
-        <div v-if="a.matchedRule" class="ac-rule">
-          命中规则：<code>{{ a.matchedRule }}</code>
+        <div v-if="a.matchedRule" class="card__rule">
+          命中规则 <code>{{ a.matchedRule }}</code>
         </div>
 
-        <div v-if="a.decisionNote" class="ac-note">审批附言：{{ a.decisionNote }}</div>
+        <div v-if="a.decisionNote" class="card__note">审批附言：{{ a.decisionNote }}</div>
 
-        <div v-if="a.status === 'PENDING'" class="ac-actions">
-          <el-button size="small" type="success" :loading="acting === a.id" @click="onApprove(a)">
-            批准
-          </el-button>
-          <el-button size="small" type="danger" :loading="acting === a.id" @click="onReject(a)">
-            驳回
-          </el-button>
-          <el-button link size="small" @click="onShowHistory(a)">操作记录</el-button>
-        </div>
-        <div v-else class="ac-actions">
-          <el-button link size="small" @click="onShowHistory(a)">操作记录</el-button>
-        </div>
-      </div>
+        <footer class="card__foot">
+          <div class="card__expire" v-if="a.status === 'PENDING' && a.expireAt">
+            <span class="dot" :class="{ 'is-urgent': isUrgent(a.expireAt) }"></span>
+            {{ expireHint(a.expireAt) }}
+          </div>
+          <div class="card__actions">
+            <template v-if="a.status === 'PENDING'">
+              <el-button size="small" @click="onShowHistory(a)">操作记录</el-button>
+              <el-button size="small" type="danger" plain :loading="acting === a.id" @click="onReject(a)">
+                驳回
+              </el-button>
+              <el-button size="small" type="primary" :loading="acting === a.id" @click="onApprove(a)">
+                批准
+              </el-button>
+            </template>
+            <el-button v-else size="small" text @click="onShowHistory(a)">操作记录</el-button>
+          </div>
+        </footer>
+      </article>
     </div>
 
     <el-drawer v-model="histDrawer" :title="`操作记录 · ${histTitle}`" size="520px">
@@ -88,7 +116,7 @@
           <div class="tl-title">{{ actionLabel(act.action) }}</div>
           <div class="tl-op">操作人：{{ act.operator || 'SYSTEM' }}</div>
           <div v-if="act.note" class="tl-note">{{ act.note }}</div>
-          <div v-if="act.fromStatus && act.toStatus" class="tiny muted">
+          <div v-if="act.fromStatus && act.toStatus" class="tl-move">
             {{ act.fromStatus }} → {{ act.toStatus }}
           </div>
         </el-timeline-item>
@@ -98,7 +126,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   listApprovals, approveApproval, rejectApproval, getApproval,
@@ -110,10 +138,17 @@ const labels = ref<Record<string, string>>({})
 const pending = ref(0)
 const loading = ref(false)
 const acting = ref<number | null>(null)
-const filter = ref('PENDING')
+const filter = ref<'PENDING' | ''>('PENDING')
+const helpOpen = ref(false)
 const histDrawer = ref(false)
 const histTitle = ref('')
 const actions = ref<ApprovalAction[]>([])
+
+function setFilter(v: 'PENDING' | '') {
+  if (filter.value === v) return
+  filter.value = v
+  void load()
+}
 
 async function load() {
   loading.value = true
@@ -130,7 +165,8 @@ async function load() {
 }
 
 async function onApprove(a: Approval) {
-  // 高危单必须让人再看一眼命令原文 —— 点错一下就把生产库改了是不可接受的
+  // 高危单必须让人再打一遍字 —— 点错一下就把生产库改了是不可接受的。
+  // "点确定"太轻，打字的过程才是真正读了一遍命令。
   const needConfirm = a.riskLevel === 'HIGH' || a.riskLevel === 'CRITICAL'
   if (needConfirm) {
     try {
@@ -153,7 +189,7 @@ async function onApprove(a: Approval) {
   acting.value = a.id
   try {
     await approveApproval(a.id)
-    ElMessage.success('已批准')
+    ElMessage.success('已批准，Agent 会继续往下走')
     await load()
   } catch (e) {
     ElMessage.error((e as Error).message)
@@ -166,7 +202,7 @@ async function onReject(a: Approval) {
   let note = ''
   try {
     const r = await ElMessageBox.prompt(
-      `驳回 ${a.approvalNo}？\n\n建议写一句原因，Agent 会把这句话当作"为什么不行"。`,
+      `驳回 ${a.approvalNo}？\n\n建议写一句原因，Agent 会把这句话当作「为什么不行」。`,
       '驳回',
       {
         type: 'warning',
@@ -203,19 +239,13 @@ async function onShowHistory(a: Approval) {
 }
 
 const riskLabelMap: Record<string, string> = {
-  LOW: '低',
-  MEDIUM: '中',
-  HIGH: '高',
-  CRITICAL: '极高'
+  LOW: '低危',
+  MEDIUM: '中危',
+  HIGH: '高危',
+  CRITICAL: '极高危'
 }
 function riskLabel(l: string) {
   return riskLabelMap[l] ?? l
-}
-function riskType(l: string) {
-  if (l === 'CRITICAL') return 'danger'
-  if (l === 'HIGH') return 'warning'
-  if (l === 'LOW') return 'info'
-  return 'primary'
 }
 
 const typeLabelMap: Record<string, string> = {
@@ -229,13 +259,6 @@ const typeLabelMap: Record<string, string> = {
 }
 function typeLabel(t: string) {
   return typeLabelMap[t] ?? t
-}
-
-function statusType(s: string) {
-  if (s === 'PENDING') return 'warning'
-  if (s === 'APPROVED') return 'success'
-  if (s === 'REJECTED') return 'danger'
-  return 'info'
 }
 
 const actionLabelMap: Record<string, string> = {
@@ -254,133 +277,328 @@ function actionType(a: string) {
   return 'info'
 }
 
-/** 剩余时间的口语化提示。快到点时用红色。 */
-const expireHintText = computed(() => (v: string) => {
-  const ms = new Date(v).getTime() - Date.now()
-  if (ms <= 0) return '已过期，等待自动清理'
-  const min = Math.round(ms / 60000)
-  return min <= 5 ? `还剩 ${min} 分钟` : `还剩 ${min} 分钟`
-})
-function expireHint(v: string) {
-  return '⏱ ' + expireHintText.value(v)
+/** 剩 5 分钟以内标红 —— 挂在快过期的单上最容易白等一轮。 */
+function remainingMin(v: string): number {
+  return Math.round((new Date(v).getTime() - Date.now()) / 60000)
+}
+function isUrgent(v: string): boolean {
+  return remainingMin(v) <= 5
+}
+function expireHint(v: string): string {
+  const min = remainingMin(v)
+  if (min <= 0) return '已过期，等待自动清理'
+  return `${min} 分钟后自动过期`
 }
 
 onMounted(load)
 </script>
 
 <style scoped>
-.bar {
+.page {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* ------------------------------------------------------------------ 工具条 */
+.toolbar {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: center;
-  margin-bottom: 14px;
+  gap: var(--space-3);
+  flex-wrap: wrap;
 }
-.bar-left {
+.toolbar__left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-2);
 }
-.alert-body {
-  font-size: 12px;
-  line-height: 1.8;
+.toolbar__right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
 }
-.acard {
-  background: var(--bg-surface);
+.toolbar__hint {
+  font-size: var(--text-xs);
+  color: var(--ink-400);
+  margin-left: var(--space-1);
+}
+
+/* 用真 button：el-radio-button 在这里会带上 EP 的整组描边，和右侧按钮不成一套 */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
   border: 1px solid var(--border);
-  border-left-width: 4px;
-  border-radius: 8px;
-  padding: 14px 16px;
-  margin-bottom: 12px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  color: var(--ink-600);
+  font-size: var(--text-sm);
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.16s ease;
 }
-.acard.risk-critical {
-  border-left-color: var(--danger);
+.chip:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-900);
 }
-.acard.risk-high {
-  border-left-color: var(--warning);
-}
-.acard.risk-medium {
-  border-left-color: var(--brand-500);
-}
-.acard.risk-low {
-  border-left-color: var(--ink-500);
-}
-.ac-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-}
-.ac-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.ac-no {
-  font-family: monospace;
-  color: var(--ink-500);
-  font-size: 12px;
-}
-.ac-name {
+.chip.is-active {
+  background: var(--brand-50);
+  border-color: var(--brand-200);
+  color: var(--brand-600);
   font-weight: 600;
-  font-size: 14px;
 }
-.ac-meta {
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-  font-size: 12px;
-  color: var(--ink-500);
+.chip b {
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--warning);
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
 }
-.ac-meta .warn {
-  color: var(--warning);
-}
-.ac-detail {
-  margin-top: 10px;
-  padding: 10px 12px;
+
+/* ------------------------------------------------------------------ 说明（按需展开） */
+.help {
+  padding: var(--space-3) var(--space-4);
   background: var(--bg-subtle);
-  border-radius: 6px;
-  font-size: 12px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 220px;
-  overflow: auto;
-}
-.ac-rule {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--warning);
-}
-.ac-note {
-  margin-top: 8px;
-  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  line-height: 1.8;
   color: var(--ink-600);
 }
-.ac-actions {
-  margin-top: 12px;
-  display: flex;
-  gap: 8px;
-  align-items: center;
+.help code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  padding: 1px 4px;
+  background: var(--ink-100);
+  border-radius: 4px;
 }
+
+/* ------------------------------------------------------------------ 空状态 */
+.blank {
+  padding: var(--space-10) var(--space-4);
+  text-align: center;
+}
+.blank__mark {
+  width: 42px;
+  height: 42px;
+  margin: 0 auto var(--space-3);
+  border-radius: var(--radius-full);
+  background: var(--success-bg);
+  color: var(--success);
+  font-size: 20px;
+  line-height: 42px;
+}
+.blank__title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+.blank__desc {
+  margin-top: 4px;
+  font-size: var(--text-sm);
+  color: var(--ink-500);
+}
+
+/* ------------------------------------------------------------------ 单据卡 */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+  /* 风险等级用左侧竖条表达，比全边框染色克制，一屏多张也不吵 */
+  border-left: 3px solid var(--ink-300);
+  transition: border-color 0.16s ease;
+}
+.card:hover {
+  border-color: var(--border-strong);
+  border-left-color: inherit;
+}
+.card.risk-critical {
+  border-left-color: var(--danger);
+}
+.card.risk-high {
+  border-left-color: var(--warning);
+}
+.card.risk-medium {
+  border-left-color: var(--brand-500);
+}
+.card.risk-low {
+  border-left-color: var(--ink-400);
+}
+
+.card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.card__tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.risk {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+}
+.risk--critical {
+  background: var(--danger-bg);
+  color: var(--danger-dark);
+}
+.risk--high {
+  background: var(--warning-bg);
+  color: var(--warning-dark);
+}
+.risk--medium {
+  background: var(--brand-50);
+  color: var(--brand-600);
+}
+.risk--low {
+  background: var(--ink-100);
+  color: var(--ink-600);
+}
+.kind {
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+}
+.state {
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+.state--pending {
+  color: var(--warning-dark);
+}
+.state--approved {
+  color: var(--success-dark);
+}
+.state--rejected {
+  color: var(--danger-dark);
+}
+.state--expired {
+  color: var(--ink-500);
+}
+
+.card__title {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--ink-900);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+}
+.card__meta code {
+  font-family: var(--font-mono);
+  color: var(--ink-700);
+}
+.card__detail {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--ink-50);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  color: var(--ink-700);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 200px;
+  overflow: auto;
+}
+.card__rule {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--warning-dark);
+}
+.card__rule code {
+  font-family: var(--font-mono);
+}
+.card__note {
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--ink-600);
+}
+
+.card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.card__expire {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+}
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--ink-300);
+}
+.dot.is-urgent {
+  background: var(--warning);
+  /* 快过期的用呼吸点提示，但不闪得让人烦 */
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.card__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+/* ------------------------------------------------------------------ 时间线 */
 .tl-title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--text-sm);
+  color: var(--ink-900);
 }
 .tl-op {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-500);
 }
 .tl-note {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--ink-600);
   margin-top: 4px;
 }
-.tiny {
-  font-size: 12px;
-}
-.muted {
-  color: var(--ink-500);
+.tl-move {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-400);
+  margin-top: 2px;
 }
 </style>

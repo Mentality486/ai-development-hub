@@ -221,16 +221,22 @@ public class WeChatInboundService {
         }
         reply = ensureNotEmpty(reply);
 
-        ChannelSendService.SendResult sendResult = null;
         boolean sent = false;
         if (resolved.inferred()) {
             log.warn("HTTP 模式未携带发送者标识，无法主动回推消息。"
                     + "回复内容已落库，会随本次 HTTP 响应返回给网关。");
+            // 用 recordSkipped 而不是传 null 给 recordOutbound：
+            // 这条消息是"按设计不发"，不是"发了失败"。混成 FAILED 会让
+            // 消息回放里一片红色，排查时指向不存在的通道故障。
+            sendService.recordSkipped(session.getId(), reply,
+                    "WeClaw HTTP 模式不带发送者标识，无法主动回推；"
+                            + "回复已随本次 HTTP 响应返回给网关");
         } else {
-            sendResult = sendService.sendText(channel, resolved.externalUserId(), reply);
+            ChannelSendService.SendResult sendResult =
+                    sendService.sendText(channel, resolved.externalUserId(), reply);
             sent = sendResult.ok();
+            sendService.recordOutbound(session.getId(), reply, sendResult);
         }
-        sendService.recordOutbound(session.getId(), reply, sendResult);
         sessionMapper.bumpMessage(session.getId());
 
         return new Handled(false, sent, reply, session.getSessionKey(), resolved.inferred(), error);

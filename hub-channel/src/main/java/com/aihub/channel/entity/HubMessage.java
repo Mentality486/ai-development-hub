@@ -64,6 +64,18 @@ public class HubMessage {
     public static final String SEND_FAILED = "FAILED";
     public static final String SEND_QUEUED = "QUEUED";
 
+    /**
+     * 按设计没有主动推送，不是失败。
+     *
+     * <p>典型场景：WeClaw 的 HTTP 模式不携带发送者标识（identity_source=INFERRED），
+     * 我们没法主动回推，回复内容会随本次 HTTP 响应返回给网关。
+     *
+     * <p>这个状态是后来补的。在这之前这种消息被写成 FAILED + "未尝试发送"，
+     * 页面上和真正的发送失败一样标红 —— 用户看到 24 条红色会去查通道，
+     * 而通道是好的，"查不出问题"比"有问题"更耗人。
+     */
+    public static final String SEND_SKIPPED = "SKIPPED";
+
     /** 正文上限。超长截断，避免单行消息把表撑爆（需求要求大文本独立存储）。 */
     public static final int MAX_CONTENT = 8000;
 }

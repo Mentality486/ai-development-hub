@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -362,6 +363,28 @@ class WeChatInboundServiceTest {
         // 第一个参数（系统账号 id）这里恰好是 null —— 这条用例的白名单成员没绑账号，
         // 正好说明"没绑账号就退回兜底身份"这条路径没有被绑账号的改动破坏。
         verify(commandService).chatOnceFor(any(), any(), eq(SENDER), eq(7L), any(), any());
+    }
+
+    @Test
+    @DisplayName("拿不到发送者标识时记「未主动推送」，不能记成发送失败")
+    void inferredSessionIsRecordedAsSkippedNotFailed() {
+        happyPath();
+        var resolved = mock(ChannelIdentityService.Resolved.class);
+        when(resolved.session()).thenReturn(session());
+        // 这就是 WeClaw HTTP 模式的真实处境：消息进来了，但不知道是谁发的。
+        when(resolved.inferred()).thenReturn(true);
+        // handle(...) 走的是 resolve(channelKey, externalUserId) 而不是 resolveById
+        when(identityService.resolve(eq("wechat"), any())).thenReturn(resolved);
+
+        service.handle("wechat", null, "msg-14", "您好");
+
+        // 关键断言：走的是 recordSkipped，不是 recordOutbound。
+        // 以前这里传 null 给 recordOutbound，落库成 FAILED + "未尝试发送"，
+        // 页面把它和"真的发失败了"标成同一种红 —— 用户会去查一个没坏的通道。
+        verify(sendService).recordSkipped(eq(7L), eq("你好。"), contains("无法主动回推"));
+        verify(sendService, never()).recordOutbound(anyLong(), any(), any());
+        // 也不该真的去调发送接口
+        verify(sendService, never()).sendText(any(), any(), any());
     }
 
     @Test

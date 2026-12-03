@@ -1,352 +1,329 @@
 <template>
-  <div>
-    <!-- 微信号列表：一个号 = 一条渠道。多个号时靠它区分「登录到哪一个」 -->
-    <div class="card" style="margin-bottom: 16px">
-      <div class="card-hd">
-        <span>微信号（{{ channels.length }}）</span>
-        <el-button size="small" type="primary" link @click="openChannelDlg">加一个号</el-button>
-      </div>
-      <div class="card-bd">
-        <el-table
-          :data="channels"
-          size="small"
-          empty-text="还没有微信号"
-          highlight-current-row
-          :current-row-key="currentKey"
-          row-key="channelKey"
-          @current-change="onPickChannel"
-        >
-          <el-table-column label="名称" min-width="150">
-            <template #default="{ row }">
-              <b>{{ row.displayName || row.channelKey }}</b>
-              <el-tag v-if="row.isDefault" size="small" effect="plain" style="margin-left: 6px">默认</el-tag>
-              <div class="tiny muted">{{ row.channelKey }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="登录状态" width="170">
-            <template #default="{ row }">
-              <el-tag v-if="row.loggedIn" type="success" size="small" effect="plain">已登录</el-tag>
-              <el-tag v-else type="info" size="small" effect="plain">未登录</el-tag>
-              <div v-if="row.botId" class="tiny muted">{{ row.botId }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="归属账号" width="130">
-            <template #default="{ row }">
-              <!-- 归属人决定「这个号收到的消息默认用谁的 AI 总管」 -->
-              <el-tag v-if="row.ownerUserId" size="small" effect="plain">
-                {{ userName(row.ownerUserId) }}
-              </el-tag>
-              <span v-else class="tiny muted">无主（用兜底）</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="白名单" width="80">
-            <template #default="{ row }">
-              <span>{{ row.whitelistCount }} 人</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="最近拉取" width="170">
-            <template #default="{ row }">
-              <span class="tiny">{{ row.lastPollAt || '—' }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="150">
-            <template #default="{ row }">
-              <el-button link size="small" @click.stop="openOwnerDlg(row)">改归属</el-button>
-              <el-button link size="small" @click.stop="onToggleChannel(row)">
-                {{ row.enabled ? '停用' : '启用' }}
-              </el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        <div class="tip">
-          点一行切换到那个号 —— 下面的登录、白名单、会话都只针对<b>当前选中的号</b>。
-          多个号各自独立扫码、各自一条轮询线程，互不影响。
-        </div>
-      </div>
+  <div class="page">
+    <!-- 微信号选择条：一个号 = 一条渠道。多号时靠它区分"登录到哪一个" -->
+    <div class="chs">
+      <button
+        v-for="c in channels"
+        :key="c.channelKey"
+        class="ch"
+        :class="{ 'is-on': c.channelKey === currentKey }"
+        @click="onPickChannel(c)"
+      >
+        <span class="ch__dot" :class="c.loggedIn ? 'ch__dot--ok' : 'ch__dot--off'" />
+        <span class="ch__body">
+          <span class="ch__name">
+            {{ c.displayName || c.channelKey }}
+            <span v-if="c.isDefault" class="ch__def">默认</span>
+          </span>
+          <span class="ch__meta">
+            {{ c.loggedIn ? '已登录' : '未登录' }} · {{ c.whitelistCount }} 人在白名单
+          </span>
+        </span>
+      </button>
+      <button class="ch ch--add" @click="openChannelDlg">
+        <span class="ch__plus">+</span>
+        <span class="ch__body"><span class="ch__name">加一个号</span></span>
+      </button>
     </div>
 
-    <!-- 扫码登录：自研 iLink 通道，不需要装任何外部软件 -->
-    <div class="card" style="margin-bottom: 16px">
-      <div class="card-hd">
-        <span>微信登录</span>
-        <div>
-          <el-tag v-if="currentChannel" size="small" effect="plain" style="margin-right: 6px">
-            {{ currentChannel.displayName || currentChannel.channelKey }}
-          </el-tag>
-          <el-tag v-if="login.loggedIn" type="success" size="small" effect="plain">已登录</el-tag>
-          <el-tag v-else type="info" size="small" effect="plain">未登录</el-tag>
-          <el-tag
-            :type="poller.running ? 'success' : 'info'"
-            size="small"
-            effect="plain"
-            style="margin-left: 6px"
-          >
-            轮询{{ poller.running ? '运行中' : '已停止' }}
-          </el-tag>
-        </div>
-      </div>
-      <div class="card-bd">
-        <div v-if="login.loggedIn" class="login-row">
-          <div class="login-info">
-            <div class="kv"><span>机器人 ID</span><code>{{ login.botId || '—' }}</code></div>
-            <div class="kv"><span>接口基址</span><code>{{ login.baseUrl || '默认' }}</code></div>
-            <div class="kv">
-              <span>最近拉取</span><span>{{ login.lastPollAt || '—' }}</span>
-            </div>
-            <div v-if="login.lastError" class="kv">
-              <span>最近错误</span><span class="bad">{{ login.lastError }}</span>
-            </div>
-          </div>
-          <div class="login-actions">
-            <el-button size="small" @click="onTogglePoller">
-              {{ poller.running ? '暂停轮询' : '启动轮询' }}
-            </el-button>
-            <el-button size="small" type="danger" plain @click="onLogout">退出登录</el-button>
-          </div>
-        </div>
-
-        <div v-else class="login-row">
-          <div class="login-info">
-            <div v-if="!qrcode">
-              <p class="muted">
-                点「扫码登录」后，用微信扫描弹出的二维码即可接入。
-                <b>不需要安装 Go、不需要编译任何程序</b> —— 协议已内置在系统里。
-              </p>
-            </div>
-            <div v-else class="qr-wrap">
-              <img v-if="qrImageSrc" :src="qrImageSrc" alt="微信登录二维码" class="qr" />
-              <div v-else class="qr-fallback">
-                <p class="muted">
-                  二维码图片生成失败，请用手机浏览器打开下面的链接完成扫码：
-                </p>
-                <code class="qr-code">{{ qrContent || qrcode }}</code>
-              </div>
-              <div class="qr-state">
-                <el-tag :type="qrTagType" size="small">{{ qrLabel }}</el-tag>
-                <span v-if="qrError" class="tiny bad">{{ qrError }}</span>
-              </div>
-            </div>
-          </div>
-          <div class="login-actions">
-            <el-button
-              size="small"
-              type="primary"
-              :loading="loginStarting"
-              @click="onStartLogin"
-            >
-              {{ qrcode ? '重新获取' : '扫码登录' }}
-            </el-button>
-          </div>
-        </div>
-      </div>
-    </div>
-
+    <!-- 当前号的工具栏 -->
     <div class="bar">
-      <div class="bar-left">
-        <el-tag v-if="ov.configured" :type="statusType" effect="light" round>
-          {{ statusLabel }}
-        </el-tag>
-        <span class="hint">
-          {{ ov.configured ? ov.displayName : '未配置渠道' }}
+      <div class="bar__left">
+        <span class="state" :class="'state--' + statusTone">
+          <i class="state__dot" />{{ statusLabel }}
+        </span>
+        <b class="bar__name">{{ currentChannel?.displayName || currentChannel?.channelKey || '未配置渠道' }}</b>
+        <span v-if="currentChannel?.botId" class="bar__id mono">{{ currentChannel.botId }}</span>
+        <span class="bar__poll" :class="{ 'is-off': !poller.running }">
+          <i class="dot" :class="poller.running ? 'dot--ok' : 'dot--off'" />
+          轮询{{ poller.running ? '运行中' : '已停止' }}
+          <template v-if="poller.credentialCount"> · {{ poller.credentialCount }} 个凭据</template>
         </span>
       </div>
-      <div>
+      <div class="bar__acts">
+        <el-button v-if="currentChannel" size="small" text @click="openOwnerDlg(currentChannel)">改归属</el-button>
+        <el-button v-if="currentChannel" size="small" text @click="onToggleChannel(currentChannel)">
+          {{ currentChannel.enabled ? '停用' : '启用' }}
+        </el-button>
         <el-button size="small" :loading="checking" @click="onCheck">检查连接</el-button>
         <el-button size="small" type="primary" @click="load">刷新</el-button>
       </div>
     </div>
 
-    <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px">
-      <template #title>身份来源：现在能拿到真正的发送者标识了</template>
-      <div class="alert-body">
-        自研通道直连微信 iLink 协议，<code>getupdates</code> 的响应里带
-        <code>from_user_id</code>，所以会话会标为 <b>IDENTIFIED</b>（真拿到标识），
-        不同的人不会串上下文。
-        <br />
-        只有在用旧的 WeClaw HTTP 网关模式时，才会退化成 <b>INFERRED</b>（按默认用户推断）——
-        那种模式下它只发 <code>{"model", "messages"}</code>，不传发送者。
-        核实过程见 <code>docs/WeClaw协议核实报告.md</code>，自研实现见
-        <code>docs/自研微信接入说明.md</code>。
-      </div>
-    </el-alert>
+    <div class="cols">
+      <!-- 扫码登录 -->
+      <section class="panel">
+        <header class="panel__head">
+          <h2 class="panel__title">微信登录</h2>
+          <span class="pill" :class="login.loggedIn ? 'pill--ok' : 'pill--mute'">
+            {{ login.loggedIn ? '已登录' : '未登录' }}
+          </span>
+        </header>
 
-    <div class="grid">
-      <div class="card">
-        <div class="card-hd">
-          <span>{{ isNative ? '通道状态' : '网关连接' }}</span>
-          <el-tag v-if="isNative" type="success" size="small" effect="plain">自研直连</el-tag>
-          <template v-else>
-            <el-tag v-if="ov.gatewayReachable" type="success" size="small" effect="plain">可达</el-tag>
-            <el-tag v-else type="danger" size="small" effect="plain">不可达</el-tag>
-          </template>
-        </div>
-        <div class="card-bd">
-          <!-- 自研模式下不显示网关地址与连通性：那个 URL 根本不参与收发，
-               显示"连不上 18011"只会让人以为系统坏了。 -->
+        <template v-if="login.loggedIn">
+          <dl class="facts">
+            <div class="facts__row">
+              <dt>机器人 ID</dt>
+              <dd class="mono">{{ login.botId || '—' }}</dd>
+            </div>
+            <div class="facts__row">
+              <dt>接口基址</dt>
+              <dd class="mono">{{ login.baseUrl || '默认' }}</dd>
+            </div>
+            <div class="facts__row">
+              <dt>最近拉取</dt>
+              <dd class="mono">{{ login.lastPollAt || '—' }}</dd>
+            </div>
+            <div v-if="login.lastError" class="facts__row">
+              <dt>最近错误</dt>
+              <dd class="bad">{{ login.lastError }}</dd>
+            </div>
+          </dl>
+          <div class="acts">
+            <el-button size="small" @click="onTogglePoller">
+              {{ poller.running ? '暂停轮询' : '启动轮询' }}
+            </el-button>
+            <el-button size="small" type="danger" plain @click="onLogout">退出登录</el-button>
+          </div>
+        </template>
+
+        <template v-else>
+          <div v-if="!qrcode" class="login-idle">
+            <p class="login-idle__text">
+              点「扫码登录」，用微信扫一下即可接入。
+              <b>不需要装 Go、不需要编译任何程序</b> —— 协议已内置在系统里。
+            </p>
+            <el-button size="small" type="primary" :loading="loginStarting" @click="onStartLogin">
+              扫码登录
+            </el-button>
+          </div>
+
+          <div v-else class="qr-wrap">
+            <img v-if="qrImageSrc" :src="qrImageSrc" alt="微信登录二维码" class="qr" />
+            <div v-else class="qr-fallback">
+              <p class="tiny muted">二维码图片生成失败，请用手机浏览器打开下面的链接完成扫码：</p>
+              <code class="qr-code">{{ qrContent || qrcode }}</code>
+            </div>
+            <div class="qr-state">
+              <span class="pill" :class="{
+                'pill--ok': qrStatus === 'confirmed',
+                'pill--bad': qrStatus === 'expired' || qrStatus === 'error',
+                'pill--warn': qrStatus === 'wait' || qrStatus === 'scaned',
+              }">{{ qrLabel }}</span>
+              <span v-if="qrError" class="tiny bad">{{ qrError }}</span>
+              <el-button size="small" :loading="loginStarting" @click="onStartLogin">重新获取</el-button>
+            </div>
+          </div>
+        </template>
+      </section>
+
+      <!-- 通道状态 -->
+      <section class="panel">
+        <header class="panel__head">
+          <h2 class="panel__title">{{ isNative ? '通道状态' : '网关连接' }}</h2>
+          <span v-if="isNative" class="pill pill--ok">自研直连</span>
+          <span v-else class="pill" :class="ov.gatewayReachable ? 'pill--ok' : 'pill--bad'">
+            {{ ov.gatewayReachable ? '可达' : '不可达' }}
+          </span>
+        </header>
+
+        <!--
+          自研模式下不显示网关地址与连通性：那个 URL 根本不参与收发，
+          显示"连不上 18011"只会让人以为系统坏了。
+        -->
+        <dl class="facts">
           <template v-if="isNative">
-            <div class="kv"><span>通道类型</span><code>iLink 直连（内置）</code></div>
-            <div class="kv">
-              <span>协议</span><span class="ok">微信 ClawBot HTTP/JSON</span>
+            <div class="facts__row">
+              <dt>通道类型</dt>
+              <dd>iLink 直连（内置）</dd>
             </div>
-            <div class="kv">
-              <span>身份识别</span><span class="ok">可拿到 from_user_id</span>
+            <div class="facts__row">
+              <dt>协议</dt>
+              <dd>微信 ClawBot HTTP/JSON</dd>
             </div>
-            <div v-if="ov.lastError" class="kv">
-              <span>最近错误</span><span class="bad">{{ ov.lastError }}</span>
+            <div class="facts__row">
+              <dt>身份识别</dt>
+              <dd class="good">可拿到 from_user_id</dd>
             </div>
           </template>
           <template v-else>
-            <div class="kv"><span>网关地址</span><code>{{ ov.gatewayUrl || '—' }}</code></div>
-            <div class="kv">
-              <span>连接详情</span>
-              <span :class="ov.gatewayReachable ? 'ok' : 'bad'">{{ ov.gatewayDetail || '—' }}</span>
+            <div class="facts__row">
+              <dt>网关地址</dt>
+              <dd class="mono">{{ ov.gatewayUrl || '—' }}</dd>
             </div>
-            <div class="kv"><span>最近心跳</span><span>{{ ov.lastHeartbeatAt || '—' }}</span></div>
-            <div v-if="ov.lastError" class="kv">
-              <span>最近错误</span><span class="bad">{{ ov.lastError }}</span>
+            <div class="facts__row">
+              <dt>连接详情</dt>
+              <dd :class="ov.gatewayReachable ? 'good' : 'bad'">{{ ov.gatewayDetail || '—' }}</dd>
+            </div>
+            <div class="facts__row">
+              <dt>最近心跳</dt>
+              <dd class="mono">{{ ov.lastHeartbeatAt || '—' }}</dd>
             </div>
           </template>
-          <div class="kv">
-            <span>放行未知用户</span>
-            <el-switch
-              :model-value="!!ov.allowUnknown"
-              size="small"
-              @change="(v: boolean) => onToggleAllowUnknown(v)"
-            />
+          <div v-if="ov.lastError" class="facts__row">
+            <dt>最近错误</dt>
+            <dd class="bad">{{ ov.lastError }}</dd>
           </div>
-          <div class="tip">
-            放行未知用户 = 任何能往这个微信号发消息的人都能指挥 Agent。
-            默认关闭，开启前请确认这是你要的。
+        </dl>
+
+        <!-- 危险开关：独立成块，右侧一直在，不用滚到页面底部才看见 -->
+        <div class="danger-switch" :class="{ 'is-on': !!ov.allowUnknown }">
+          <div class="danger-switch__text">
+            <b>放行未知用户</b>
+            <span>
+              开启后，任何能给这个微信号发消息的人都能指挥 Agent。
+              默认关闭，开启前请确认这是你要的。
+            </span>
           </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <span>白名单（{{ ov.whitelistCount ?? 0 }} 人）</span>
-          <el-button size="small" type="primary" link @click="userDlg = true">添加</el-button>
-        </div>
-        <div class="card-bd">
-          <el-table :data="ov.whitelist || []" size="small" empty-text="还没有白名单成员">
-            <el-table-column label="微信标识" min-width="180">
-              <template #default="{ row }">
-                <code>{{ row.externalUserId }}</code>
-                <div v-if="row.displayName" class="tiny muted">{{ row.displayName }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="状态" width="90">
-              <template #default="{ row }">
-                <el-tag :type="row.allowed ? 'success' : 'info'" size="small" effect="plain">
-                  {{ row.allowed ? '允许' : '停用' }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="系统账号" width="150">
-              <template #default="{ row }">
-                <!-- 绑了账号就有自己的小明；没绑就用兜底身份。这里必须显示清楚，
-                     否则用户不知道为什么"我跟他聊的明明是同一件事" -->
-                <el-tag v-if="row.userId" type="success" size="small" effect="plain">
-                  {{ userName(row.userId) }}
-                </el-tag>
-                <span v-else class="tiny muted">兜底身份</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="190">
-              <template #default="{ row }">
-                <el-button link size="small" @click="onBindUser(row)">
-                  {{ row.userId ? '换绑' : '绑定账号' }}
-                </el-button>
-                <el-button link size="small" @click="onToggleUser(row)">
-                  {{ row.allowed ? '停用' : '启用' }}
-                </el-button>
-                <el-button link type="danger" size="small" @click="onDeleteUser(row)">删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-          <div class="tip">
-            <template v-if="isNative">
-              自研通道能拿到真实发送者标识，所以这里加的人才是真正的授权名单 ——
-              不在名单里的人发消息会被直接拒绝并收到提示。
-            </template>
-            <template v-else>
-              拿不到发送者标识时，系统取第一个「允许」的成员作为默认身份。
-              单账号自用时通常只有一条，那就是你自己。
-            </template>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="card" style="margin-top: 16px">
-      <div class="card-hd">
-        <span>会话（{{ (ov.sessions || []).length }}）</span>
-        <span class="tiny muted">点一行看消息回放</span>
-      </div>
-      <div class="card-bd">
-        <el-table
-          :data="ov.sessions || []"
-          size="small"
-          empty-text="还没有会话。微信发一条消息就会创建"
-          @row-click="onOpenSession"
-        >
-          <el-table-column label="标题" min-width="120">
-            <template #default="{ row }">{{ row.title || row.externalUserId }}</template>
-          </el-table-column>
-          <!-- 对方标识：加白名单时要照着填这个值，所以必须能直接看到、能复制 -->
-          <el-table-column label="对方标识" min-width="200">
-            <template #default="{ row }">
-              <code class="copyable" @click.stop="copyId(row.externalUserId)">
-                {{ row.externalUserId }}
-              </code>
-            </template>
-          </el-table-column>
-          <el-table-column label="身份来源" width="120">
-            <template #default="{ row }">
-              <el-tooltip
-                :content="
-                  row.identitySource === 'IDENTIFIED'
-                    ? '请求里带了发送者标识，会话归属可信'
-                    : 'HTTP 模式不带发送者标识，按默认白名单用户推断 —— 多人共用同一个微信号时会串上下文'
-                "
-              >
-                <el-tag :type="row.identitySource === 'IDENTIFIED' ? 'success' : 'warning'" size="small" effect="plain">
-                  {{ row.identitySource === 'IDENTIFIED' ? '已识别' : '推断' }}
-                </el-tag>
-              </el-tooltip>
-            </template>
-          </el-table-column>
-          <el-table-column prop="messageCount" label="消息数" width="90" />
-          <el-table-column label="最近消息" width="170">
-            <template #default="{ row }">{{ row.lastMessageAt || '—' }}</template>
-          </el-table-column>
-        </el-table>
-      </div>
-    </div>
-
-    <el-drawer v-model="msgDrawer" :title="`消息回放 · ${currentSession?.title || ''}`" size="640px">
-      <div v-if="messages.length === 0" class="muted" style="padding: 20px; text-align: center">
-        这个会话还没有消息
-      </div>
-      <div v-for="m in messages" :key="m.id" class="msg" :class="m.direction === 'IN' ? 'msg-in' : 'msg-out'">
-        <div class="msg-hd">
-          <span>{{ m.direction === 'IN' ? '用户' : '小明' }}</span>
-          <span class="muted tiny">{{ m.createdAt }}</span>
-          <el-tag
-            v-if="m.direction === 'OUT' && m.sendStatus !== 'SENT'"
-            :type="m.sendStatus === 'QUEUED' ? 'warning' : 'danger'"
+          <el-switch
+            :model-value="!!ov.allowUnknown"
             size="small"
-            effect="plain"
-          >
-            {{ m.sendStatus === 'QUEUED' ? '待发箱' : '失败' }}
-          </el-tag>
+            @change="(v: boolean) => onToggleAllowUnknown(v)"
+          />
         </div>
-        <div class="msg-body">{{ m.content }}</div>
+
+        <p class="panel__note">
+          <button class="link" @click="idHelp = !idHelp">
+            身份来源是怎么判断的？{{ idHelp ? '收起' : '展开' }}
+          </button>
+        </p>
+        <div v-if="idHelp" class="note">
+          自研通道直连微信 iLink 协议，<code>getupdates</code> 的响应里带
+          <code>from_user_id</code>，所以会话会标为 <b>IDENTIFIED</b>（真拿到标识），不同的人不会串上下文。
+          只有在用旧的 WeClaw HTTP 网关模式时，才会退化成 <b>INFERRED</b>（按默认用户推断）——
+          那种模式下它只发 <code>{"model", "messages"}</code>，不传发送者。核实见
+          <code>docs/WeClaw协议核实报告.md</code>。
+        </div>
+      </section>
+    </div>
+
+    <!-- 白名单 -->
+    <section class="panel">
+      <header class="panel__head">
+        <div>
+          <h2 class="panel__title">白名单 <span class="panel__count">{{ ov.whitelistCount ?? 0 }} 人</span></h2>
+          <p class="panel__sub">
+            {{ isNative
+              ? '自研通道能拿到真实发送者标识，这里加的人才是真正的授权名单 —— 不在名单里的人发消息会被直接拒绝。'
+              : '拿不到发送者标识时，系统取第一个「允许」的成员作为默认身份。单账号自用时通常只有一条。' }}
+          </p>
+        </div>
+        <el-button size="small" type="primary" @click="openUserDlg">添加</el-button>
+      </header>
+
+      <el-table :data="ov.whitelist || []" size="small" empty-text="还没有白名单成员">
+        <el-table-column label="微信标识" min-width="230">
+          <template #default="{ row }">
+            <div class="wxid">
+              <code class="mono copyable" @click.stop="copyId(row.externalUserId)">{{ row.externalUserId }}</code>
+              <span v-if="row.displayName" class="wxid__name">{{ row.displayName }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="88">
+          <template #default="{ row }">
+            <span class="pill" :class="row.allowed ? 'pill--ok' : 'pill--mute'">
+              {{ row.allowed ? '允许' : '停用' }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="系统账号" width="160">
+          <template #default="{ row }">
+            <!-- 绑了账号就有自己的小明；没绑就用兜底身份。这里必须显示清楚，
+                 否则用户不知道为什么"我跟他聊的明明是同一件事" -->
+            <span v-if="row.userId" class="pill pill--brand">{{ userName(row.userId) }}</span>
+            <span v-else class="dim">兜底身份</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="176" align="right">
+          <template #default="{ row }">
+            <el-button link size="small" @click="onBindUser(row)">
+              {{ row.userId ? '换绑' : '绑定账号' }}
+            </el-button>
+            <el-button link size="small" @click="onToggleUser(row)">
+              {{ row.allowed ? '停用' : '启用' }}
+            </el-button>
+            <el-button link type="danger" size="small" @click="onDeleteUser(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </section>
+
+    <!-- 会话 -->
+    <section class="panel">
+      <header class="panel__head">
+        <h2 class="panel__title">会话 <span class="panel__count">{{ (ov.sessions || []).length }}</span></h2>
+        <span class="panel__sub">点一行看消息回放</span>
+      </header>
+      <el-table
+        :data="ov.sessions || []"
+        size="small"
+        empty-text="还没有会话。微信发一条消息就会创建"
+        @row-click="onOpenSession"
+      >
+        <el-table-column label="标题" min-width="120">
+          <template #default="{ row }">{{ row.title || row.externalUserId }}</template>
+        </el-table-column>
+        <!-- 对方标识：加白名单时要照着填这个值，所以必须能直接看到、能复制 -->
+        <el-table-column label="对方标识" min-width="210">
+          <template #default="{ row }">
+            <code class="mono copyable" @click.stop="copyId(row.externalUserId)">
+              {{ row.externalUserId }}
+            </code>
+          </template>
+        </el-table-column>
+        <el-table-column label="身份来源" width="104">
+          <template #default="{ row }">
+            <el-tooltip
+              :content="
+                row.identitySource === 'IDENTIFIED'
+                  ? '请求里带了发送者标识，会话归属可信'
+                  : 'HTTP 模式不带发送者标识，按默认白名单用户推断 —— 多人共用同一个微信号时会串上下文'
+              "
+            >
+              <span class="pill" :class="row.identitySource === 'IDENTIFIED' ? 'pill--ok' : 'pill--warn'">
+                {{ row.identitySource === 'IDENTIFIED' ? '已识别' : '推断' }}
+              </span>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column prop="messageCount" label="消息数" width="84" align="right" />
+        <el-table-column label="最近消息" width="168">
+          <template #default="{ row }">
+            <span class="mono dim">{{ row.lastMessageAt || '—' }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </section>
+
+    <!-- 消息回放 -->
+    <el-drawer v-model="msgDrawer" :title="`消息回放 · ${currentSession?.title || ''}`" size="620px">
+      <div v-if="messages.length === 0" class="blank">这个会话还没有消息</div>
+      <div v-for="m in messages" :key="m.id" class="msg" :class="m.direction === 'IN' ? 'msg--in' : 'msg--out'">
+        <div class="msg__hd">
+          <span class="msg__who">{{ m.direction === 'IN' ? '用户' : '小明' }}</span>
+          <span class="mono dim">{{ m.createdAt }}</span>
+          <!--
+            SENT 是正常；QUEUED 是进了待发箱；SKIPPED 是"按设计不主动推送"
+            （比如 WeClaw 的 HTTP 模式拿不到发送者标识）。SKIPPED 不能用
+            红色 —— 它不是故障，标红会让人去查好的通道。
+          -->
+          <span
+            v-if="m.direction === 'OUT' && m.sendStatus !== 'SENT'"
+            class="pill"
+            :class="'pill--' + sendTone(m.sendStatus)"
+          >
+            {{ sendText(m.sendStatus) }}
+          </span>
+        </div>
+        <div class="msg__body">{{ m.content }}</div>
         <div v-if="m.sendError" class="tiny bad">{{ m.sendError }}</div>
       </div>
     </el-drawer>
 
+    <!-- 白名单成员 -->
     <el-dialog v-model="userDlg" title="添加白名单成员" width="520px">
-      <el-form label-width="110px">
+      <el-form label-width="96px">
         <el-form-item label="微信标识">
           <el-input v-model="userForm.externalUserId" placeholder="形如 wxid_xxx@im.wechat" />
         </el-form-item>
@@ -357,29 +334,28 @@
           <el-input v-model="userForm.note" type="textarea" :rows="2" placeholder="可空" />
         </el-form-item>
       </el-form>
-      <div class="tip">
+      <p class="dlg-tip">
         <template v-if="isNative">
           自研通道会带上真实的发送者标识（from_user_id），所以这里填的必须是对方的微信标识，
-          否则它发来的消息会被当成"未授权"拒掉。
-          <br />
-          不知道自己的标识时，先扫码登录、给自己发一条消息，然后到「会话」里点进去看
-          「对方标识」那一栏 —— 那里就是。
+          否则它发来的消息会被当成"未授权"拒掉。<br />
+          不知道自己的标识时，先扫码登录、给自己发一条消息，然后到「会话」里点进去看「对方标识」那一栏。
         </template>
         <template v-else>
           HTTP 模式下系统拿不到发送者标识，所以这个标识目前主要用于「默认身份」与将来网关升级后使用。
           如果你只有一个微信号，填你自己的标识即可。
         </template>
-      </div>
+      </p>
       <template #footer>
         <el-button @click="userDlg = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="onAddUser">添加</el-button>
       </template>
     </el-dialog>
 
+    <!-- 绑定系统账号 -->
     <el-dialog v-model="bindDlg" title="绑定系统账号" width="520px">
-      <el-form label-width="110px">
+      <el-form label-width="96px">
         <el-form-item label="微信标识">
-          <code>{{ bindTarget?.externalUserId }}</code>
+          <code class="mono">{{ bindTarget?.externalUserId }}</code>
         </el-form-item>
         <el-form-item label="系统账号">
           <el-select v-model="bindUserId" clearable placeholder="不绑（用兜底身份）" style="width: 100%">
@@ -390,26 +366,25 @@
               :value="u.id"
             />
           </el-select>
-          <div v-if="sysUserError" class="tiny" style="color: #f56c6c">
+          <div v-if="sysUserError" class="tiny bad" style="margin-top: 4px">
             读不到账号列表：{{ sysUserError }}
-            <br />
-            （绑定需要「用户管理」权限，请让管理员来绑，或给当前账号加上 user:view）
+            <br />（绑定需要 user:view 权限，请让管理员来绑）
           </div>
         </el-form-item>
       </el-form>
-      <div class="tip">
+      <p class="dlg-tip">
         绑定后，这个人发来的消息会用<b>他自己的</b>小明 —— 他的职责、性格、规则、记忆。
-        不绑（或清空）就用兜底身份：所有没绑账号的人共用同一个小明。
-        <br />
-        改完立刻生效，不需要重启。
-      </div>
+        不绑（或清空）就用兜底身份：所有没绑账号的人共用同一个小明。改完立刻生效，不需要重启。
+      </p>
       <template #footer>
         <el-button @click="bindDlg = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="onSaveBind">保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- 新建微信号 -->
     <el-dialog v-model="channelDlg" title="加一个微信号" width="520px">
-      <el-form label-width="110px">
+      <el-form label-width="96px">
         <el-form-item label="名称">
           <el-input v-model="channelForm.displayName" placeholder="比如「客服号」「测试号」" />
         </el-form-item>
@@ -424,18 +399,19 @@
           </el-select>
         </el-form-item>
       </el-form>
-      <div class="tip">
+      <p class="dlg-tip">
         建好之后还需要<b>扫那个号的码</b>才算真正接上。归属账号的意思是：
         这个号收到的消息，默认用那个人的 AI 总管回复。
-      </div>
+      </p>
       <template #footer>
         <el-button @click="channelDlg = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="onSaveChannel">新建</el-button>
       </template>
     </el-dialog>
 
+    <!-- 改归属 -->
     <el-dialog v-model="ownerDlg" title="改归属账号" width="480px">
-      <el-form label-width="110px">
+      <el-form label-width="96px">
         <el-form-item label="微信号">
           <b>{{ ownerTarget?.displayName || ownerTarget?.channelKey }}</b>
         </el-form-item>
@@ -448,14 +424,12 @@
               :value="u.id"
             />
           </el-select>
-          <div v-if="sysUserError" class="tiny" style="color: #f56c6c">
+          <div v-if="sysUserError" class="tiny bad" style="margin-top: 4px">
             读不到账号列表：{{ sysUserError }}
           </div>
         </el-form-item>
       </el-form>
-      <div class="tip">
-        这个号收到的消息，默认用归属人的 AI 总管回复。收回成无主就走默认身份。
-      </div>
+      <p class="dlg-tip">这个号收到的消息，默认用归属人的 AI 总管回复。收回成无主就走默认身份。</p>
       <template #footer>
         <el-button @click="ownerDlg = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="onSaveOwner">保存</el-button>
@@ -497,6 +471,9 @@ const channelForm = reactive({ displayName: '', ownerUserId: null as number | nu
 const ownerDlg = ref(false)
 const ownerTarget = ref<ChannelItem | null>(null)
 const ownerUserId = ref<number | null>(null)
+
+/** 「身份来源」那段长说明默认收起：它是解释性文字，不是每天要看的东西。 */
+const idHelp = ref(false)
 
 async function loadChannels() {
   try {
@@ -623,11 +600,6 @@ const qrLabel = computed(() => {
     }[qrStatus.value] ?? qrStatus.value
   )
 })
-const qrTagType = computed(() => {
-  if (qrStatus.value === 'confirmed') return 'success'
-  if (qrStatus.value === 'expired' || qrStatus.value === 'error') return 'danger'
-  return 'warning'
-})
 /**
  * 二维码图片源。
  *
@@ -731,6 +703,19 @@ const checking = ref(false)
 const saving = ref(false)
 const userDlg = ref(false)
 const msgDrawer = ref(false)
+
+/** 出站消息的结果标签。SKIPPED 是灰的：它表示"按设计没发"，不是故障。 */
+function sendTone(status: string) {
+  if (status === 'QUEUED') return 'warn'
+  if (status === 'SKIPPED') return 'mute'
+  return 'bad'
+}
+
+function sendText(status: string) {
+  if (status === 'QUEUED') return '待发箱'
+  if (status === 'SKIPPED') return '未主动推送'
+  return '失败'
+}
 const messages = ref<ChannelMessage[]>([])
 const currentSession = ref<ChannelSession | null>(null)
 const userForm = reactive({ externalUserId: '', displayName: '', note: '' })
@@ -770,6 +755,13 @@ const statusLabel = computed(() => {
     { CONNECTED: '已连接', DISCONNECTED: '未连接', ERROR: '异常', DISABLED: '已停用' }[s || ''] ?? s ?? '未知'
   )
 })
+/** 连接状态三档，用来决定左上角那颗色点。 */
+const statusTone = computed(() => {
+  const s = ov.value.status
+  if (s === 'CONNECTED') return 'ok'
+  if (s === 'ERROR') return 'bad'
+  return 'mute'
+})
 /**
  * 是否走自研通道。
  *
@@ -777,13 +769,6 @@ const statusLabel = computed(() => {
  * 根本不参与收发，显示"连不上 18011"会让人以为系统坏了。
  */
 const isNative = computed(() => (ov.value.transport ?? 'NATIVE') === 'NATIVE')
-
-const statusType = computed(() => {
-  const s = ov.value.status
-  if (s === 'CONNECTED') return 'success'
-  if (s === 'ERROR') return 'danger'
-  return 'info'
-})
 
 async function load() {
   try {
@@ -800,7 +785,7 @@ async function onCheck() {
     if (r.reachable) {
       ElMessage.success(r.detail)
     } else {
-      // 不可达是最常见的故障（WeClaw 没启动），把原因原样给出来
+      // 不可达是最常见的故障（网关没启动），把原因原样给出来
       ElMessage.warning(r.detail)
     }
     await load()
@@ -830,6 +815,13 @@ async function onToggleAllowUnknown(v: boolean) {
   } catch (e) {
     ElMessage.error((e as Error).message)
   }
+}
+
+function openUserDlg() {
+  userForm.externalUserId = ''
+  userForm.displayName = ''
+  userForm.note = ''
+  userDlg.value = true
 }
 
 async function onAddUser() {
@@ -862,7 +854,8 @@ async function onToggleUser(row: ChannelUser) {
   }
 }
 
-async function onDeleteUser(row: ChannelUser) {  try {
+async function onDeleteUser(row: ChannelUser) {
+  try {
     await ElMessageBox.confirm(
       `把 ${row.externalUserId} 从白名单移除？\n\n移除后这个微信标识不能再指挥 Agent。`,
       '确认移除',
@@ -945,142 +938,283 @@ onUnmounted(stopPoll)
 </script>
 
 <style scoped>
-.bar {
+.page {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 14px;
-}
-.bar-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.hint {
-  color: var(--ink-600);
-  font-size: 13px;
-}
-.grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-.card {
-  background: var(--bg-surface);
-  border-radius: 8px;
-  border: 1px solid var(--border);
-}
-.card-hd {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--brand-50);
-  font-weight: 600;
-  font-size: 14px;
-}
-.card-bd {
-  padding: 14px 16px;
-}
-.kv {
-  display: flex;
-  gap: 10px;
-  font-size: 13px;
-  margin-bottom: 8px;
-  align-items: center;
-}
-.kv > span:first-child {
-  flex: 0 0 92px;
-  color: var(--ink-500);
-}
-.ok {
-  color: var(--success);
-}
-.bad {
-  color: var(--danger);
-}
-.tip {
-  margin-top: 10px;
-  padding: 8px 10px;
-  background: var(--warning-bg);
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--ink-500);
-  line-height: 1.6;
-}
-.alert-body {
-  font-size: 12px;
-  line-height: 1.8;
-}
-.tiny {
-  font-size: 12px;
-}
-.muted {
-  color: var(--ink-500);
-}
-.msg {
-  margin-bottom: 14px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  max-width: 92%;
-}
-.msg-in {
-  background: var(--ink-100);
-}
-.msg-out {
-  background: var(--brand-50);
-  margin-left: auto;
-}
-.msg-hd {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 6px;
-  font-size: 12px;
-  color: var(--ink-500);
-}
-.msg-body {
-  font-size: 13px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  word-break: break-word;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
-.login-row {
+/* ------------------------------------------------------------------ 号选择条 */
+.chs {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 20px;
+  gap: var(--space-2);
+  flex-wrap: wrap;
 }
-.login-info {
+.ch {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+  min-width: 172px;
+}
+.ch:hover {
+  border-color: var(--brand-200);
+}
+/* 选中的号用淡蓝底 + 蓝边，和未选中的白卡区分开 */
+.ch.is-on {
+  border-color: var(--brand-500);
+  background: var(--brand-50);
+}
+.ch__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.ch__dot--ok {
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.12);
+}
+.ch__dot--off {
+  background: var(--ink-300);
+}
+.ch__body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ch__name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-800);
+}
+.ch__def {
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--ink-100);
+  color: var(--ink-500);
+  font-weight: 400;
+}
+.ch__meta {
+  font-size: 11px;
+  color: var(--ink-400);
+  white-space: nowrap;
+}
+.ch--add {
+  border-style: dashed;
+  color: var(--ink-400);
+  justify-content: center;
+  min-width: 120px;
+}
+.ch__plus {
+  font-size: var(--text-md);
+  line-height: 1;
+}
+
+/* ------------------------------------------------------------------ 工具栏 */
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 0 var(--space-1);
+  flex-wrap: wrap;
+}
+.bar__left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.bar__name {
+  font-size: var(--text-sm);
+  color: var(--ink-800);
+}
+.bar__id {
+  font-size: 11px;
+  color: var(--ink-400);
+}
+.bar__poll {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-400);
+}
+.dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.dot--ok {
+  background: var(--success);
+}
+.dot--off {
+  background: var(--ink-300);
+}
+.bar__acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* 连接状态胶囊 */
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--bg-subtle);
+  color: var(--ink-500);
+}
+.state__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.state--ok {
+  background: var(--success-bg);
+  color: var(--success-dark);
+}
+.state--bad {
+  background: var(--danger-bg);
+  color: var(--danger-dark);
+}
+
+/* ------------------------------------------------------------------ 面板 */
+.cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+}
+.panel__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.panel__title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+.panel__count {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-400);
+  font-variant-numeric: tabular-nums;
+}
+.panel__sub {
+  margin: 3px 0 0;
+  font-size: 11px;
+  color: var(--ink-400);
+  line-height: 1.65;
+  max-width: 720px;
+}
+.panel__note {
+  margin: var(--space-3) 0 0;
+}
+
+/* 键值表：比 el-descriptions 边框少一层，行高更紧 */
+.facts {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+.facts__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 6px 0;
+  font-size: var(--text-xs);
+}
+.facts__row + .facts__row {
+  border-top: 1px dashed var(--border);
+}
+.facts dt {
+  color: var(--ink-400);
+  flex: none;
+}
+.facts dd {
+  margin: 0;
+  color: var(--ink-800);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* 登录空闲态 */
+.login-idle {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.login-idle__text {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.75;
+  color: var(--ink-500);
+}
+.login-idle__text b {
+  color: var(--ink-700);
+}
+
+.qr-wrap {
+  display: flex;
+  gap: var(--space-4);
+  align-items: flex-start;
+}
+.qr {
+  width: 168px;
+  height: 168px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  flex: none;
+}
+.qr-fallback {
   flex: 1;
   min-width: 0;
 }
-.login-actions {
-  display: flex;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.qr-wrap {
-  display: flex;
-  gap: 18px;
-  align-items: center;
-}
-.qr {
-  width: 180px;
-  height: 180px;
-  object-fit: contain;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-surface);
-}
-.qr-fallback {
-  max-width: 320px;
-}
 .qr-code {
   display: block;
+  margin-top: 6px;
   word-break: break-all;
   font-size: 11px;
+  font-family: var(--font-mono);
   color: var(--ink-600);
   background: var(--bg-subtle);
   padding: 6px 8px;
@@ -1089,16 +1223,205 @@ onUnmounted(stopPoll)
 .qr-state {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: flex-start;
+  gap: var(--space-2);
 }
 
+.acts {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* 危险开关：淡黄底 + 开关，比普通键值行多一层强调 */
+.danger-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+.danger-switch.is-on {
+  background: var(--warning-bg);
+  border-color: #f2ddb4;
+}
+.danger-switch__text {
+  min-width: 0;
+}
+.danger-switch__text b {
+  display: block;
+  font-size: var(--text-xs);
+  color: var(--ink-800);
+  margin-bottom: 1px;
+}
+.danger-switch__text span {
+  font-size: 11px;
+  color: var(--ink-500);
+  line-height: 1.6;
+}
+
+.note {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.8;
+  color: var(--ink-500);
+}
+.note code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--ink-100);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.note b {
+  color: var(--ink-700);
+}
+
+/* ------------------------------------------------------------------ 小件 */
+.pill {
+  display: inline-block;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ink-100);
+  color: var(--ink-600);
+  white-space: nowrap;
+  line-height: 1.6;
+}
+.pill--ok {
+  background: var(--success-bg);
+  color: var(--success-dark);
+}
+.pill--warn {
+  background: var(--warning-bg);
+  color: var(--warning-dark);
+}
+.pill--bad {
+  background: var(--danger-bg);
+  color: var(--danger-dark);
+}
+.pill--mute {
+  background: var(--ink-100);
+  color: var(--ink-500);
+}
+.pill--brand {
+  background: var(--brand-50);
+  color: var(--brand-700);
+}
+
+.wxid {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.wxid__name {
+  font-size: 11px;
+  color: var(--ink-400);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .copyable {
   cursor: pointer;
-  font-size: 12px;
   word-break: break-all;
 }
 .copyable:hover {
-  color: var(--brand-500);
+  color: var(--brand-600);
   text-decoration: underline;
+}
+.dim {
+  color: var(--ink-400);
+}
+.good {
+  color: var(--success-dark);
+}
+.bad {
+  color: var(--danger);
+}
+.tiny {
+  font-size: 11px;
+}
+.muted {
+  color: var(--ink-500);
+}
+.link {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 11px;
+  color: var(--brand-600);
+  cursor: pointer;
+}
+.link:hover {
+  text-decoration: underline;
+}
+
+/* 消息回放 */
+.blank {
+  padding: var(--space-6) 0;
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--ink-400);
+}
+.msg {
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  max-width: 90%;
+}
+.msg--in {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+.msg--out {
+  background: var(--brand-50);
+  border: 1px solid var(--brand-200);
+  margin-left: auto;
+}
+.msg__hd {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: 4px;
+}
+.msg__who {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-600);
+}
+.msg__body {
+  font-size: var(--text-xs);
+  line-height: 1.75;
+  color: var(--ink-800);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.dlg-tip {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.75;
+  color: var(--ink-500);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+}
+
+@media (max-width: 1180px) {
+  .cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

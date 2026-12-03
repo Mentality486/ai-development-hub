@@ -152,8 +152,7 @@ onMounted(load)
           <div class="day-label">{{ shortDay(d.day) }}</div>
         </div>
         <el-empty v-if="!byDay.length" description="还没有调用记录" :image-size="60" />
-      </div>
-    </el-card>
+      </div>    </el-card>
 
     <div class="two-col">
       <el-card shadow="never">
@@ -249,10 +248,18 @@ onMounted(load)
 .tip { color: var(--ink-400); font-size: 12px; }
 
 .days { display: flex; align-items: flex-end; gap: 8px; height: 180px; padding-top: 8px; }
-.day-col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+.day-col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; height: 100%; min-width: 0; }
 .day-bar-wrap { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
-.day-val { color: var(--ink-600); font-size: 11px; margin-bottom: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.day-bar { width: 100%; background: linear-gradient(180deg, #79bbff, var(--brand-500)); border-radius: 3px 3px 0 0; min-height: 2px; transition: height 0.3s; }
+.day-val { color: var(--ink-600); font-size: 11px; margin-bottom: 3px; font-family: var(--font-mono); }
+/* 柱子限宽：7 列铺满整宽会变成一块大方块，看不出这是"按天" */
+.day-bar {
+  width: 100%;
+  max-width: 42px;
+  background: linear-gradient(180deg, #79bbff, var(--brand-500));
+  border-radius: 3px 3px 0 0;
+  min-height: 2px;
+  transition: height 0.3s;
+}
 .day-bar.empty { min-height: 0; background: none; }
 .day-label { text-align: center; color: var(--ink-400); font-size: 11px; margin-top: 6px; }
 

@@ -1,120 +1,101 @@
 <template>
   <div class="page">
-    <el-alert
-      v-if="!canManage"
-      type="info"
-      show-icon
-      :closable="false"
-      title="你只有查看权限"
-      description="修改配置需要 setting:manage 权限。当前显示的是实际生效的取值。"
-      style="margin-bottom: 16px"
-    />
+    <div v-if="!canManage" class="notice">
+      你只有查看权限。修改配置需要 <code>setting:manage</code> 权限 —— 下面显示的是实际生效的取值。
+    </div>
 
-    <el-row :gutter="16">
-      <el-col :xs="24" :lg="15">
-        <el-card v-for="grp in groups" :key="grp.key" shadow="never" class="grp-card">
-          <template #header>
-            <div class="grp-head">
-              <div>
-                <span class="grp-title">{{ grp.title }}</span>
-                <span class="grp-sub">{{ grp.desc }}</span>
+    <div class="layout">
+      <div class="layout__main">
+        <section v-for="grp in groups" :key="grp.key" class="panel">
+          <header class="panel__head">
+            <div>
+              <h2 class="panel__title">{{ grp.title }}</h2>
+              <p class="panel__sub">{{ grp.desc }}</p>
+            </div>
+          </header>
+
+          <div class="rows">
+            <div v-for="row in rowsOf(grp.key)" :key="row.settingKey" class="row" :class="{ 'is-dirty': isDirty(row) }">
+              <div class="row__text">
+                <div class="row__label">
+                  {{ row.label }}
+                  <span class="row__range">{{ row.minVal ?? '—' }}~{{ row.maxVal ?? '—' }}</span>
+                </div>
+                <div class="row__hint">{{ row.hint }}</div>
+              </div>
+
+              <div class="row__eff">
+                <span class="eff">{{ effectiveOf(row.settingKey) }}</span>
+                <span class="eff__unit">{{ unitOf(row.settingKey) }}</span>
+              </div>
+
+              <div class="row__edit">
+                <el-input-number
+                  v-model="draft[row.settingKey]"
+                  :min="row.minVal ?? 0"
+                  :max="row.maxVal ?? 999999"
+                  :step="1"
+                  size="small"
+                  :disabled="!canManage || savingKey === row.settingKey"
+                  controls-position="right"
+                  style="width: 108px"
+                />
+                <!--
+                  没有改动时整组按钮都不显示，而不是显示成禁用态。
+                  Element Plus 的禁用 link 按钮是浅蓝色，视觉上和可点的几乎一样，
+                  用户会反复点它然后疑惑"为什么没反应"。留白比灰按钮表意更准。
+                -->
+                <template v-if="isDirty(row)">
+                  <el-button
+                    type="primary"
+                    size="small"
+                    :disabled="!canManage"
+                    :loading="savingKey === row.settingKey"
+                    @click="onSaveOne(row)"
+                  >
+                    保存
+                  </el-button>
+                  <el-button size="small" text @click="draft[row.settingKey] = Number(row.settingVal)">
+                    撤回
+                  </el-button>
+                </template>
               </div>
             </div>
-          </template>
+          </div>
+        </section>
+      </div>
 
-          <el-table :data="rowsOf(grp.key)" style="width: 100%">
-            <el-table-column label="配置项" min-width="200">
-              <template #default="{ row }">
-                <div class="item-label">{{ row.label }}</div>
-                <div class="item-hint">{{ row.hint }}</div>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="当前生效" width="110" align="center">
-              <template #default="{ row }">
-                <span class="eff-val">{{ effectiveOf(row.settingKey) }}</span>
-                <span class="eff-unit">{{ unitOf(row.settingKey) }}</span>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="调整" width="220">
-              <template #default="{ row }">
-                <div class="edit-row">
-                  <el-input-number
-                    v-model="draft[row.settingKey]"
-                    :min="row.minVal ?? 0"
-                    :max="row.maxVal ?? 999999"
-                    :step="1"
-                    :disabled="!canManage || savingKey === row.settingKey"
-                    controls-position="right"
-                    style="width: 110px"
-                  />
-                  <!--
-                    没有改动时整组按钮都不显示，而不是显示成禁用态。
-                    Element Plus 的禁用 link 按钮是浅蓝色，视觉上和可点的几乎一样，
-                    用户会反复点它然后疑惑"为什么没反应"。留白比灰按钮表意更准。
-                  -->
-                  <template v-if="isDirty(row)">
-                    <el-button
-                      type="primary"
-                      link
-                      :disabled="!canManage"
-                      :loading="savingKey === row.settingKey"
-                      @click="onSaveOne(row)"
-                    >
-                      保存
-                    </el-button>
-                    <el-button
-                      link
-                      :disabled="savingKey === row.settingKey"
-                      @click="draft[row.settingKey] = Number(row.settingVal)"
-                    >
-                      撤回
-                    </el-button>
-                  </template>
-                </div>
-              </template>
-            </el-table-column>
-
-            <el-table-column label="范围" width="110" align="center">
-              <template #default="{ row }">
-                <span class="range">{{ row.minVal ?? '-' }} ~ {{ row.maxVal ?? '-' }}</span>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
-      </el-col>
-
-      <el-col :xs="24" :lg="9">
-        <el-card shadow="never" class="grp-card">
-          <template #header><span class="grp-title">改了会怎样</span></template>
+      <aside class="layout__side">
+        <section class="panel">
+          <header class="panel__head">
+            <h2 class="panel__title">改了会怎样</h2>
+          </header>
           <div class="note">
-            <p v-for="(n, i) in notes" :key="i" class="note-item">
-              <span class="note-key">{{ n.key }}</span>
-              <span class="note-text">{{ n.text }}</span>
+            <p v-for="(n, i) in notes" :key="i">
+              <b>{{ n.key }}</b>{{ n.text }}
             </p>
           </div>
-        </el-card>
+        </section>
 
-        <el-card shadow="never" class="grp-card">
-          <template #header><span class="grp-title">不在这个页面里的配置</span></template>
+        <section class="panel">
+          <header class="panel__head">
+            <h2 class="panel__title">不在这个页面里的配置</h2>
+          </header>
           <div class="note">
-            <p class="note-text">
+            <p>
               端口、数据库地址、Redis 地址、密钥的环境变量名都不在这里。改了它们等于换一套部署形态，
               需要改 <code>deploy/.env</code> 或 <code>application-dev.yml</code> 后重启服务，
               放成页面上的输入框只会让人以为点一下就能换库。
             </p>
-            <p class="note-text">
+            <p>
               调度权重在<a class="link" @click="gotoDispatch">「调度规则」</a>页 —— 那边有合计校验，
               在这里改单项会卡在合计不为 100 的中间态。
             </p>
-            <p class="note-text">
-              AI 的模型接入点、人格文件在<a class="link" @click="gotoIdentity">「AI 身份」</a>页。
-            </p>
+            <p>AI 的模型接入点、人格文件在<a class="link" @click="gotoIdentity">「AI 身份」</a>页。</p>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
+        </section>
+      </aside>
+    </div>
   </div>
 </template>
 
@@ -195,19 +176,19 @@ function isDirty(row: SettingItem) {
 
 const notes = [
   {
-    key: '审计保留',
+    key: '审计保留：',
     text: '调小只会让定时任务下次少删几天，不会立刻删；已经删掉的日志不会回来。调大之前先想清楚磁盘还有多少。',
   },
   {
-    key: '审批有效期',
+    key: '审批有效期：',
     text: '只影响之后新建的单子，已经在等的那几张按建单时的值到期。调太短的风险是单子还没人看见就作废，执行方一直挂着等。',
   },
   {
-    key: '执行硬超时',
+    key: '执行硬超时：',
     text: '这是兜底闸门，比「调度规则」里的单步超时优先级更低（谁先到用谁）。设得比单步超时还小，等于单步超时形同虚设。',
   },
   {
-    key: '记忆注入',
+    key: '记忆注入：',
     text: '三项是乘数关系：每层条数 × 单条字数 决定总量，总字数上限再从总量里砍。体系化的做法是先调总字数，观察对话质量后再动条数。',
   },
 ]
@@ -270,107 +251,183 @@ defineExpose({ loading, saving })
 
 <style scoped>
 .page {
-  padding: 4px;
-}
-
-.grp-card {
-  margin-bottom: 16px;
-  border-radius: 10px;
-}
-
-.grp-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-}
-
-.grp-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ink-900);
-}
-
-.grp-sub {
-  margin-left: 10px;
-  font-size: 12px;
-  color: var(--ink-500);
-}
-
-.item-label {
-  font-size: 13px;
-  color: var(--ink-900);
-}
-
-.item-hint {
-  margin-top: 2px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink-500);
-}
-
-.eff-val {
-  font-size: 15px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-900);
-}
-
-.eff-unit {
-  margin-left: 2px;
-  font-size: 12px;
-  color: var(--ink-500);
-}
-
-.edit-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.range {
-  font-size: 12px;
-  color: #a8aeb8;
-  font-variant-numeric: tabular-nums;
-}
-
-.note {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
 }
 
-.note-item {
-  margin: 0;
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-}
-
-.note-key {
-  flex: none;
-  width: 76px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #4c5566;
-}
-
-.note-text {
-  margin: 0;
-  flex: 1;
-  font-size: 12px;
+.notice {
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  color: var(--ink-500);
   line-height: 1.7;
-  color: #5f6674;
 }
-
-.note-text code {
+.notice code {
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--ink-100);
+  font-family: var(--font-mono);
   font-size: 11px;
 }
 
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+.layout__main,
+.layout__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+}
+.panel__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+.panel__title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+.panel__sub {
+  margin: 3px 0 0;
+  font-size: 11px;
+  color: var(--ink-400);
+  line-height: 1.6;
+}
+
+/* 两行一组改成"一行一项"的清单：每项右侧对齐 生效值 / 输入框 / 按钮，
+   比表格少一层网格线，扫读更快 */
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px 210px;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 10px 0;
+}
+.row + .row {
+  border-top: 1px dashed var(--border);
+}
+/* 改过的那行左侧加一道竖线，一眼知道"这行还没保存" */
+.row.is-dirty {
+  position: relative;
+}
+.row.is-dirty::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--brand-500);
+}
+
+.row__label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-sm);
+  font-weight: 550;
+  color: var(--ink-800);
+}
+.row__range {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--ink-400);
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-subtle);
+}
+.row__hint {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--ink-400);
+}
+
+.row__eff {
+  text-align: right;
+  white-space: nowrap;
+}
+.eff {
+  font-size: var(--text-md);
+  font-weight: 650;
+  color: var(--ink-900);
+  font-variant-numeric: tabular-nums;
+}
+.eff__unit {
+  margin-left: 2px;
+  font-size: 11px;
+  color: var(--ink-400);
+}
+
+.row__edit {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.note p {
+  margin: 0 0 10px;
+  font-size: var(--text-xs);
+  line-height: 1.75;
+  color: var(--ink-600);
+}
+.note p:last-child {
+  margin-bottom: 0;
+}
+.note b {
+  color: var(--ink-800);
+}
+.note code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--ink-100);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
 .link {
-  color: #2f6fed;
+  color: var(--brand-600);
   cursor: pointer;
+}
+.link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 1180px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 780px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+  .row__eff {
+    text-align: left;
+  }
+  .row__edit {
+    justify-content: flex-start;
+  }
 }
 </style>

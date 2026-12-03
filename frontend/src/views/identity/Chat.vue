@@ -22,11 +22,13 @@ const messages = ref<ChatMsg[]>([])
 const draft = ref('')
 const sending = ref(false)
 const testing = ref(false)
+/** null = 还没测过。三态，不拿 false 当"没测过"，否则一进来就挂个红标。 */
 const testResult = ref<SelfTestResult | null>(null)
-const online = ref(true)
 const scrollEl = ref<HTMLElement | null>(null)
 const previewIntent = ref<IntentName>('CHAT')
 const sessionKey = 'web-chat'
+
+const online = computed(() => testResult.value?.ok !== false)
 
 /**
  * 这段对话当前占了多少上下文。
@@ -81,20 +83,18 @@ async function loadIdentity() {
   }
 }
 
-/** silent=true 时不弹成功提示，用于挂载时先探一次。 */
+/** silent=true 时不弹提示，用于挂载时先探一次。 */
 async function onSelfTest(silent = false) {
   testing.value = true
   try {
     const r = await selfTest()
     testResult.value = r
-    online.value = r.ok
     if (r.ok) {
       if (!silent) ElMessage.success(`连通正常（${r.usedModel}，${r.durationMs}ms）`)
     } else if (!silent) {
       ElMessage.error({ message: `模型不可用：${r.error}`, duration: 8000 })
     }
   } catch (e) {
-    online.value = false
     testResult.value = { provider: '', model: '', ok: false, error: (e as Error).message }
     if (!silent) ElMessage.error((e as Error).message)
   } finally {
@@ -136,7 +136,6 @@ async function onSend() {
     token,
     (delta) => {
       reply.text += delta
-      online.value = true
       scrollToBottom()
     },
     () => {
@@ -150,7 +149,7 @@ async function onSend() {
       reply.streaming = false
       reply.text = reply.text || `出错了：${msg}`
       sending.value = false
-      online.value = false
+      testResult.value = { provider: '', model: '', ok: false, error: msg }
       ElMessage.error(msg)
     }
   )
@@ -185,56 +184,69 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="chat-page">
-    <!-- 左栏：跟小明对话 -->
-    <el-card class="chat-card" shadow="never">
-      <template #header>
-        <div class="chat-head">
-          <div class="who">
-            <el-avatar :size="34" class="avatar">{{ identity?.name?.[0] ?? '明' }}</el-avatar>
-            <div>
-              <div class="name-line">
-                <b>{{ identity?.name ?? '小明' }}</b>
-                <span class="pos">{{ identity?.position ?? 'AI 研发总监' }}</span>
-              </div>
-              <div class="model-line">
-                当前模型 {{ identity?.llmModel ?? '未配置' }}
-                <el-tag v-if="!online" type="danger" size="small">未连通</el-tag>
-              </div>
+  <div class="page">
+    <!-- 左：对话 -->
+    <section class="talk">
+      <header class="talk__head">
+        <div class="who">
+          <span class="who__mark">{{ identity?.name?.[0] ?? '明' }}</span>
+          <div class="who__text">
+            <div class="who__line">
+              <b class="who__name">{{ identity?.name ?? '小明' }}</b>
+              <span class="who__pos">{{ identity?.position ?? 'AI 研发总监' }}</span>
+            </div>
+            <div class="who__model">
+              <span class="dot" :class="online ? 'dot--ok' : 'dot--bad'" />
+              {{ online ? (identity?.llmModel ?? '未配置模型') : '模型不通' }}
             </div>
           </div>
-          <div class="head-actions">
-            <el-button text size="small" :loading="testing" @click="onSelfTest(false)">测试模型</el-button>
-            <el-button text size="small" @click="onReset">重新开始</el-button>
-          </div>
         </div>
-      </template>
+        <div class="talk__acts">
+          <el-button size="small" :loading="testing" @click="onSelfTest(false)">测试模型</el-button>
+          <el-button size="small" text @click="onReset">重新开始</el-button>
+        </div>
+      </header>
 
-      <div ref="scrollEl" class="messages">
-        <div v-if="messages.length === 0" class="empty">
-          <div class="empty-title">跟小明说点什么</div>
-          <div class="empty-hint">
-            他能理解需求、派活给 Claude Code / Codex / OpenCode，做完给你汇报。<br />
-            试试：「帮我在这三个文件里找一下空指针风险」
+      <div ref="scrollEl" class="msgs">
+        <!-- 空态给三个可直接点的开局，比一段说明文字有用 -->
+        <div v-if="messages.length === 0" class="blank">
+          <div class="blank__mark">{{ identity?.name?.[0] ?? '明' }}</div>
+          <div class="blank__title">跟 {{ identity?.name ?? '小明' }} 说点什么</div>
+          <div class="blank__hint">
+            他能理解需求、拆解、派活给 Claude Code / Codex / OpenCode，做完给你汇报结果。
+          </div>
+          <div class="blank__ideas">
+            <button
+              v-for="idea in [
+                '看一下 mgiot-pms 里最近改过的接口，有没有漏掉的空指针',
+                '把 ai-development-hub 的单元测试跑一遍，失败的列出来',
+                '今天有哪些任务还没跑完，分别卡在哪一步',
+              ]"
+              :key="idea"
+              class="idea"
+              @click="draft = idea; scheduleIntentPreview()"
+            >
+              {{ idea }}
+            </button>
           </div>
         </div>
+
         <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
-          <el-avatar :size="28" class="msg-avatar">
-            {{ m.role === 'user' ? '我' : (identity?.name?.[0] ?? '明') }}
-          </el-avatar>
-          <div class="bubble">
-            <div v-if="m.intent" class="intent-line">
-              <el-tag :type="intentLabel(m.intent).type" size="small" effect="plain">
+          <span class="msg__avatar">{{ m.role === 'user' ? '我' : (identity?.name?.[0] ?? '明') }}</span>
+          <div class="msg__body">
+            <div v-if="m.intent" class="msg__intent">
+              <span class="intent" :class="'intent--' + m.intent.toLowerCase()">
                 {{ intentLabel(m.intent).text }}
-              </el-tag>
-              <span class="intent-reason">{{ m.intentReason }}</span>
+              </span>
+              <span v-if="m.intentReason" class="msg__reason">{{ m.intentReason }}</span>
             </div>
-            <div class="text" v-text="m.text || (m.streaming ? '…' : '')"></div>
+            <div class="bubble" v-text="m.text || (m.streaming ? '' : '')" />
+            <span v-if="m.streaming && !m.text" class="typing"><i /><i /><i /></span>
           </div>
         </div>
       </div>
 
-      <div class="composer">
+      <footer class="composer">
         <el-input
           v-model="draft"
           type="textarea"
@@ -244,45 +256,45 @@ onMounted(async () => {
           @input="scheduleIntentPreview"
           @keydown.ctrl.enter.prevent="onSend"
         />
-        <div class="composer-right">
-          <div class="hint">
-            {{ draft.trim() ? `将判定为「${intentLabel(previewIntent).text}」` : '' }}
-          </div>
+        <div class="composer__foot">
+          <span class="composer__hint">
+            <template v-if="draft.trim()">
+              将判定为 <b>{{ intentLabel(previewIntent).text }}</b>
+            </template>
+            <template v-else>Ctrl + Enter 发送</template>
+          </span>
           <el-button type="primary" :loading="sending" :disabled="!draft.trim()" @click="onSend">
             发送
           </el-button>
         </div>
-      </div>
-    </el-card>
+      </footer>
+    </section>
 
-    <!-- 右栏：身份摘要 -->
-    <!--
-      这里只放"我现在是谁、用什么模型"，改配置去 /identity 页。
-      原先整块身份管理与人格编辑器都塞在这里，导致同一份内容在两个页面各有一份，
-      改了一处另一处没改就会打架。
-    -->
-    <div class="side">
-      <el-card shadow="never">
-        <template #header>
-          <div class="card-hd">
-            <b>我现在的状态</b>
-            <el-button link type="primary" size="small" @click="router.push('/identity')">
-              去改
-            </el-button>
+    <!-- 右：状态摘要（配置都去 /identity 改，这里只读） -->
+    <aside class="side">
+      <section class="panel">
+        <header class="panel__head">
+          <h2 class="panel__title">我现在的状态</h2>
+          <button class="link" @click="router.push('/identity')">去改</button>
+        </header>
+        <dl class="facts">
+          <div class="facts__row">
+            <dt>名字</dt>
+            <dd>{{ identity?.name ?? '—' }}</dd>
           </div>
-        </template>
-        <el-descriptions :column="1" size="small" border>
-          <el-descriptions-item label="名字">{{ identity?.name ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="职位">{{ identity?.position ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="接入点">{{ identity?.llmProvider ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="模型">
-            {{ identity?.llmModel ?? '未配置' }}
-            <el-tag v-if="!online" type="danger" size="small" style="margin-left: 6px">未连通</el-tag>
-          </el-descriptions-item>
-        </el-descriptions>
-        <div class="test-row">
-          <el-button size="small" :loading="testing" @click="onSelfTest(false)">测一下通不通</el-button>
-        </div>
+          <div class="facts__row">
+            <dt>职位</dt>
+            <dd>{{ identity?.position ?? '—' }}</dd>
+          </div>
+          <div class="facts__row">
+            <dt>接入点</dt>
+            <dd class="mono">{{ identity?.llmProvider ?? '—' }}</dd>
+          </div>
+          <div class="facts__row">
+            <dt>模型</dt>
+            <dd class="mono">{{ identity?.llmModel ?? '未配置' }}</dd>
+          </div>
+        </dl>
 
         <!--
           上下文占用。
@@ -290,107 +302,539 @@ onMounted(async () => {
           只显示已用 token，不画进度条。给一个"用了 37%"的假进度条，
           比不画更让人误判"还很宽裕"。
         -->
-        <div class="ctx-block">
-          <div class="ctx-hd">
-            <span class="ctx-label">本次对话上下文</span>
-            <span class="ctx-num">
-              <template v-if="ctx?.known">
-                {{ (ctx.promptTokens ?? 0).toLocaleString() }} tokens
-              </template>
+        <div class="ctx">
+          <div class="ctx__head">
+            <span class="ctx__label">本次对话上下文</span>
+            <span class="ctx__num">
+              <template v-if="ctx?.known">{{ (ctx.promptTokens ?? 0).toLocaleString() }}</template>
               <template v-else>—</template>
             </span>
           </div>
-          <el-progress
-            v-if="ctx?.known && ctx.ratio != null"
-            :percentage="Math.min(ctx.ratio, 100)"
-            :stroke-width="8"
-            :status="ctx.ratio >= 80 ? 'warning' : undefined"
-            :format="() => `${ctx?.ratio}%`"
-          />
-          <div v-if="ctx?.known && ctx.contextWindow" class="ctx-sub">
-            上限 {{ ctx.contextWindow.toLocaleString() }} · 模型 {{ ctx.model }}
+          <div v-if="ctx?.known && ctx.ratio != null" class="ctx__track">
+            <span
+              class="ctx__fill"
+              :class="{ 'ctx__fill--warn': ctx.ratio >= 80 }"
+              :style="{ width: Math.min(ctx.ratio, 100) + '%' }"
+            />
           </div>
-          <div v-else-if="ctx?.known" class="ctx-sub">这个模型没登记上下文窗口，只能看已用量</div>
-          <div v-else class="ctx-sub">还没调用过，或这个模型不返回用量</div>
+          <div class="ctx__foot">
+            <template v-if="ctx?.known && ctx.contextWindow">
+              上限 {{ ctx.contextWindow.toLocaleString() }} tokens · 已用 {{ ctx.ratio }}%
+            </template>
+            <template v-else-if="ctx?.known">这个模型没登记上下文窗口，只能看已用量</template>
+            <template v-else>还没调用过，或这个模型不返回用量</template>
+          </div>
         </div>
 
-        <el-alert
-          v-if="testResult && !testResult.ok"
-          type="error"
-          :closable="false"
-          show-icon
-          style="margin-top: 10px"
-          title="模型不通"
-          :description="testResult.error"
-        />
-      </el-card>
+        <div v-if="testResult && !testResult.ok" class="fail">
+          <b>模型不通</b>
+          <p>{{ testResult.error }}</p>
+        </div>
+      </section>
 
-      <el-card shadow="never">
-        <template #header>
-          <div class="card-hd">
-            <b>我的人格</b>
-            <el-tag v-if="!personaReady" type="warning" size="small">有文件缺失</el-tag>
-          </div>
-        </template>
-        <div class="persona-list">
-          <div v-for="k in fileKeys" :key="k" class="persona-row">
-            <span class="persona-name">{{ fileLabel(k) }}</span>
-            <el-tag v-if="!identity?.files?.[k]?.exists" type="warning" size="small">文件不存在</el-tag>
-            <span v-else class="persona-ok">
+      <section class="panel">
+        <header class="panel__head">
+          <h2 class="panel__title">我的人格</h2>
+          <span v-if="!personaReady" class="warn-pill">有文件缺失</span>
+        </header>
+        <div class="persona">
+          <div v-for="k in fileKeys" :key="k" class="persona__row">
+            <span class="persona__name">{{ fileLabel(k) }}</span>
+            <span v-if="!identity?.files?.[k]?.exists" class="persona__miss">文件不存在</span>
+            <span v-else class="persona__ok">
               已加载 {{ (identity?.files?.[k]?.content ?? '').length }} 字
             </span>
           </div>
         </div>
-        <el-button size="small" style="margin-top: 10px" @click="router.push('/identity')">
-          编辑人格
-        </el-button>
-        <div class="tip">改完立即生效，下一句话就用新的。</div>
-      </el-card>
-    </div>
+        <button class="ghost" @click="router.push('/identity')">编辑人格</button>
+        <p class="panel__note">改完立即生效，下一句话就用新的。</p>
+      </section>
+    </aside>
   </div>
 </template>
 
 <style scoped>
-.chat-page { display: grid; grid-template-columns: 1fr 380px; gap: 16px; align-items: start; }
-.chat-card { display: flex; flex-direction: column; height: calc(100vh - 130px); }
-.chat-head { display: flex; align-items: center; justify-content: space-between; }
-.who { display: flex; align-items: center; gap: 10px; }
-.avatar { background: var(--brand-500); font-size: 15px; }
-.name-line { display: flex; align-items: baseline; gap: 8px; }
-.pos { color: var(--ink-500); font-size: 12px; }
-.model-line { color: var(--ink-400); font-size: 12px; display: flex; align-items: center; gap: 6px; }
-.head-actions { display: flex; gap: 4px; }
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 336px;
+  gap: var(--space-3);
+  align-items: stretch;
+  height: calc(100vh - var(--header-height) - var(--space-5) * 2);
+  min-height: 460px;
+}
 
-.messages { flex: 1; overflow-y: auto; padding: 4px 4px 12px; }
-.empty { text-align: center; padding: 80px 20px; }
-.empty-title { font-size: 16px; color: var(--ink-600); margin-bottom: 10px; }
-.empty-hint { color: var(--ink-500); font-size: 13px; line-height: 1.9; }
+/* ------------------------------------------------------------------ 对话区 */
+.talk {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
 
-.msg { display: flex; gap: 10px; margin-bottom: 16px; }
-.msg.user { flex-direction: row-reverse; }
-.msg-avatar { flex: 0 0 28px; background: var(--ink-100); color: var(--ink-600); font-size: 12px; }
-.msg.user .msg-avatar { background: var(--brand-500); color: var(--bg-surface); }
-.bubble { max-width: 76%; background: var(--bg-subtle); border-radius: 8px; padding: 10px 12px; }
-.msg.user .bubble { background: var(--brand-50); }
-.intent-line { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.intent-reason { color: var(--ink-400); font-size: 11px; }
-.text { white-space: pre-wrap; word-break: break-word; font-size: 14px; line-height: 1.75; color: var(--ink-900); }
+.talk__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.who__mark {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 9px;
+  background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
+  color: #fff;
+  font-size: var(--text-sm);
+  font-weight: 650;
+  display: grid;
+  place-items: center;
+}
+.who__line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.who__name {
+  font-size: var(--text-base);
+  color: var(--ink-900);
+}
+.who__pos {
+  font-size: var(--text-xs);
+  color: var(--ink-400);
+}
+.who__model {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-500);
+  margin-top: 1px;
+}
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.dot--ok {
+  background: var(--success);
+}
+.dot--bad {
+  background: var(--danger);
+}
+.talk__acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
 
-.composer { border-top: 1px solid var(--ink-100); padding-top: 12px; }
-.composer-right { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
-.hint { color: var(--ink-400); font-size: 12px; }
+.msgs {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  background: var(--bg-subtle);
+}
 
-.side { display: flex; flex-direction: column; gap: 16px; }
-.card-hd { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
-.tip { color: var(--ink-400); font-size: 12px; margin-top: 8px; line-height: 1.7; }
-.test-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
-.ctx-block { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); }
-.ctx-hd { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
-.ctx-label { color: var(--ink-600); font-size: 13px; }
-.ctx-num { color: var(--ink-900); font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.ctx-sub { color: var(--ink-400); font-size: 11px; margin-top: 6px; line-height: 1.6; }
-.persona-list { display: flex; flex-direction: column; gap: 8px; }
-.persona-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
-.persona-name { color: var(--ink-600); }
-.persona-ok { color: var(--success); font-size: 12px; }
+/* 空态 */
+.blank {
+  margin: auto;
+  text-align: center;
+  max-width: 460px;
+  padding: var(--space-6) var(--space-4);
+}
+.blank__mark {
+  width: 44px;
+  height: 44px;
+  margin: 0 auto var(--space-3);
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
+  color: #fff;
+  font-size: var(--text-lg);
+  font-weight: 650;
+  display: grid;
+  place-items: center;
+}
+.blank__title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-800);
+  margin-bottom: 6px;
+}
+.blank__hint {
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+  line-height: 1.8;
+}
+.blank__ideas {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: var(--space-4);
+}
+.idea {
+  text-align: left;
+  padding: 9px var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: var(--text-xs);
+  color: var(--ink-600);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+.idea:hover {
+  border-color: var(--brand-200);
+  color: var(--brand-600);
+}
+
+/* 消息 */
+.msg {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+}
+.msg.user {
+  flex-direction: row-reverse;
+}
+.msg__avatar {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--ink-500);
+  font-size: 11px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+.msg.user .msg__avatar {
+  background: var(--ink-100);
+  border-color: transparent;
+  color: var(--ink-600);
+}
+.msg__body {
+  max-width: min(76%, 720px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.msg.user .msg__body {
+  align-items: flex-end;
+}
+.msg__intent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.intent {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ink-100);
+  color: var(--ink-600);
+  letter-spacing: 0.02em;
+}
+.intent--create_task {
+  background: var(--brand-50);
+  color: var(--brand-700);
+}
+.intent--query {
+  background: var(--success-bg);
+  color: var(--success-dark);
+}
+.msg__reason {
+  font-size: 11px;
+  color: var(--ink-400);
+}
+.bubble {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px var(--space-3);
+  font-size: var(--text-base);
+  line-height: 1.78;
+  color: var(--ink-800);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg.user .bubble {
+  background: var(--brand-500);
+  border-color: var(--brand-500);
+  color: #fff;
+}
+
+/* 三个跳动的点，表示还在生成 */
+.typing {
+  display: inline-flex;
+  gap: 3px;
+  padding: 4px 2px;
+}
+.typing i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-300);
+  animation: blink 1.2s infinite;
+}
+.typing i:nth-child(2) {
+  animation-delay: 0.18s;
+}
+.typing i:nth-child(3) {
+  animation-delay: 0.36s;
+}
+@keyframes blink {
+  0%, 60%, 100% { opacity: 0.35; }
+  30% { opacity: 1; }
+}
+
+/* 输入区 */
+.composer {
+  flex: none;
+  padding: var(--space-3) var(--space-4) var(--space-3);
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.composer__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--space-2);
+}
+.composer__hint {
+  font-size: 11px;
+  color: var(--ink-400);
+}
+.composer__hint b {
+  color: var(--brand-600);
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------------ 右栏 */
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+}
+.panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+.panel__title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+.panel__note {
+  margin: var(--space-2) 0 0;
+  font-size: 11px;
+  color: var(--ink-400);
+  line-height: 1.7;
+}
+
+.link {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: var(--text-xs);
+  color: var(--brand-600);
+  cursor: pointer;
+}
+.link:hover {
+  color: var(--brand-700);
+  text-decoration: underline;
+}
+
+.facts {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+.facts__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 5px 0;
+  font-size: var(--text-xs);
+}
+.facts__row + .facts__row {
+  border-top: 1px dashed var(--border);
+}
+.facts dt {
+  color: var(--ink-400);
+  flex: none;
+}
+.facts dd {
+  margin: 0;
+  color: var(--ink-800);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* 上下文条 */
+.ctx {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--border);
+}
+.ctx__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.ctx__label {
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+}
+.ctx__num {
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  color: var(--ink-800);
+  font-variant-numeric: tabular-nums;
+}
+.ctx__track {
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: var(--ink-100);
+  overflow: hidden;
+}
+.ctx__fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--brand-500);
+  transition: width 0.25s;
+}
+.ctx__fill--warn {
+  background: var(--warning);
+}
+.ctx__foot {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--ink-400);
+  line-height: 1.6;
+}
+
+/* 模型不通 */
+.fail {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  border: 1px solid #f7d2d2;
+}
+.fail b {
+  font-size: var(--text-xs);
+  color: var(--danger-dark);
+}
+.fail p {
+  margin: 3px 0 0;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--ink-600);
+  word-break: break-word;
+}
+
+/* 人格 */
+.persona {
+  display: flex;
+  flex-direction: column;
+}
+.persona__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 0;
+  font-size: var(--text-xs);
+}
+.persona__row + .persona__row {
+  border-top: 1px dashed var(--border);
+}
+.persona__name {
+  color: var(--ink-500);
+}
+.persona__ok {
+  color: var(--success-dark);
+  font-size: 11px;
+}
+.persona__miss {
+  color: var(--warning-dark);
+  font-size: 11px;
+}
+.warn-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--warning-bg);
+  color: var(--warning-dark);
+}
+.ghost {
+  width: 100%;
+  margin-top: var(--space-3);
+  padding: 7px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: var(--text-xs);
+  color: var(--ink-600);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+.ghost:hover {
+  border-color: var(--brand-200);
+  color: var(--brand-600);
+}
+
+@media (max-width: 1180px) {
+  .page {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .talk {
+    height: 68vh;
+    min-height: 420px;
+  }
+  .side {
+    overflow: visible;
+  }
+}
 </style>

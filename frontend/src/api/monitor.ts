@@ -47,7 +47,12 @@ export interface TaskStats {
   queued: number
   failed: number
   success: number
-  daily: Array<{ day: string; total: number; success: number; failed: number }>
+  /**
+   * 近 7 天每天的任务数。
+   * `date` 与 `day` 是同一个值的两个名字（date 给表格类展示用，day 给图表用），
+   * 后端为了兼容两边的取法都给了；新增代码统一读 `day`。
+   */
+  daily: Array<{ date: string; day: string; count: number; total: number; success: number; failed: number }>
   recent: TaskRow[]
 }
 

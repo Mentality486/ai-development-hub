@@ -206,6 +206,10 @@ class MonitorServiceTest {
         Map<String, Object> oneRow = new HashMap<>();
         oneRow.put("d", today);
         oneRow.put("c", 5L);
+        // SQL 里同时选了 s/f 两列，桩也要给全 —— 这是桩不全，不是代码有问题。
+        // 反过来，代码那边也不该假设这两列一定在（见 MonitorService.num）。
+        oneRow.put("s", 4L);
+        oneRow.put("f", 1L);
 
         StubDb db = new StubDb()
                 .with("GROUP BY DATE(created_at)", new ArrayList<>(List.of(oneRow)))

@@ -148,23 +148,51 @@ public class MonitorService {
     }
 
     private List<Map<String, Object>> dailyTasks(int days) {
+        // 一次查完三列，不要按天循环查 —— 7 天就 7 次往返，而这里只是首页的一个小图。
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT DATE(created_at) AS d, COUNT(*) AS c FROM hub_task "
+                "SELECT DATE(created_at) AS d, COUNT(*) AS c, "
+                        + "SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS s, "
+                        + "SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS f "
+                        + "FROM hub_task "
                         + "WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY) GROUP BY DATE(created_at)", days);
-        Map<String, Integer> byDay = new LinkedHashMap<>();
+        Map<String, Map<String, Object>> byDay = new LinkedHashMap<>();
         for (Map<String, Object> r : rows) {
-            byDay.put(String.valueOf(r.get("d")), ((Number) r.get("c")).intValue());
+            byDay.put(String.valueOf(r.get("d")), r);
         }
         List<Map<String, Object>> out = new ArrayList<>();
         var today = java.time.LocalDate.now();
         for (int i = days - 1; i >= 0; i--) {
             String d = today.minusDays(i).toString();
+            Map<String, Object> src = byDay.get(d);
             Map<String, Object> one = new LinkedHashMap<>();
             one.put("date", d);
-            one.put("count", byDay.getOrDefault(d, 0));
+            one.put("count", num(src, "c"));
+            // day/total/success/failed 是给趋势图用的明确命名。
+            // 原先只给 date/count，前端按 success/failed 取，取到 undefined，
+            // 柱高算出来是 NaN —— 图就成了空白，只剩图例，看着像"没有数据"。
+            one.put("day", d);
+            one.put("total", num(src, "c"));
+            one.put("success", num(src, "s"));
+            one.put("failed", num(src, "f"));
             out.add(one);
         }
         return out;
+    }
+
+    /**
+     * 从结果行里取一个整数，缺失或为 null 时返回 0。
+     *
+     * <p>不直接 {@code ((Number) row.get(k)).intValue()}：SQL 的聚合列
+     * 在某些驱动/某些行上会缺席，而这里拿到 null 会抛 NPE 把整张趋势图
+     * 打成空白。图上"某天是 0"和"整张图崩了"是两种完全不同的观感，
+     * 前者用户能理解，后者只会让人以为监控坏了。
+     */
+    private static int num(Map<String, Object> row, String key) {
+        if (row == null) {
+            return 0;
+        }
+        Object v = row.get(key);
+        return v instanceof Number n ? n.intValue() : 0;
     }
 
     // -------------------------------------------------------------- Agent 执行

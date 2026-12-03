@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { User, UserFilled, Plus, RefreshLeft, ArrowDown } from '@element-plus/icons-vue'
+import { Plus, Search, MoreFilled } from '@element-plus/icons-vue'
 import {
   listUsers, listRoles, listPermissions, createUser, updateUser,
   setUserStatus, resetUserPassword, deleteUser, setUserTeamLead,
@@ -59,6 +59,18 @@ const GROUP_LABELS: Record<string, string> = {
   audit: '操作日志', setting: '调度规则', identity: 'AI 身份', user: '用户'
 }
 const groupLabel = (g: string) => GROUP_LABELS[g] || g
+
+/** 头像里的那个字：优先姓名首字，没有就用登录名首字母。 */
+function initial(u: HubUser) {
+  const s = (u.displayName || u.username || '?').trim()
+  return s.slice(0, 1).toUpperCase()
+}
+
+/** 头像配色按 id 取模，纯为了让人在列表里靠颜色认人，没有语义。 */
+const AVATAR_TONES = ['a', 'b', 'c', 'd', 'e']
+function tone(u: HubUser) {
+  return AVATAR_TONES[Math.abs(u.id) % AVATAR_TONES.length]
+}
 
 // ------------------------------------------------------------------ 加载
 
@@ -393,101 +405,125 @@ async function doDeleteRole(r: HubRole) {
 
 const roleLabel = (code: string) => roles.value.find((r) => r.code === code)?.name || code
 const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user:manage'))
+
+const activeCount = computed(() => users.value.filter((u) => u.status === 'ACTIVE').length)
+const leadCount = computed(() => users.value.filter((u) => u.teamLead).length)
+const boundCount = computed(() => users.value.filter((u) => boundByUser.value.get(u.id)).length)
 </script>
 
 <template>
   <div class="page">
-    <el-card shadow="never">
-      <div class="head">
-        <el-radio-group v-model="tab">
-          <el-radio-button value="users">用户</el-radio-button>
-          <el-radio-button value="roles">角色与权限</el-radio-button>
-        </el-radio-group>
-        <div class="head-right">
-          <template v-if="tab === 'users'">
-            <el-input v-model="keyword" placeholder="搜登录名 / 姓名 / 手机 / 备注" clearable style="width: 240px" />
-            <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 120px">
-              <el-option label="启用中" value="ACTIVE" />
-              <el-option label="已停用" value="DISABLED" />
-            </el-select>
-            <el-button type="primary" :icon="Plus" :disabled="!canManage" @click="openCreate">
-              新增用户
-            </el-button>
-          </template>
-          <el-button v-else type="primary" :icon="Plus" :disabled="!canManage" @click="openCreateRole">
-            新增角色
-          </el-button>
-          <el-button :icon="RefreshLeft" @click="reload">刷新</el-button>
-        </div>
+    <!-- 页面级切换用 chip，不用 radio-group：和审批/记忆两页保持同一套语言 -->
+    <div class="toolbar">
+      <div class="chips">
+        <button class="chip" :class="{ 'is-active': tab === 'users' }" @click="tab = 'users'">
+          用户 <b class="n">{{ users.length }}</b>
+        </button>
+        <button class="chip" :class="{ 'is-active': tab === 'roles' }" @click="tab = 'roles'">
+          角色与权限 <b class="n">{{ roles.length }}</b>
+        </button>
+      </div>
+      <div class="toolbar__right">
+        <template v-if="tab === 'users'">
+          <el-input
+            v-model="keyword"
+            placeholder="搜登录名 / 姓名 / 手机 / 备注"
+            clearable
+            size="small"
+            class="toolbar__search"
+          >
+            <template #prefix><el-icon><Search /></el-icon></template>
+          </el-input>
+          <el-select v-model="statusFilter" placeholder="全部状态" clearable size="small" style="width: 118px">
+            <el-option label="启用中" value="ACTIVE" />
+            <el-option label="已停用" value="DISABLED" />
+          </el-select>
+        </template>
+        <el-button
+          type="primary"
+          size="small"
+          :icon="Plus"
+          :disabled="!canManage"
+          @click="tab === 'users' ? openCreate() : openCreateRole()"
+        >
+          {{ tab === 'users' ? '新增用户' : '新增角色' }}
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 只读权限的提示压成一行，不用 el-alert 占掉 60px -->
+    <div v-if="!canManage" class="notice">
+      你只有查看权限。修改用户与角色需要「用户管理」权限，找管理员加。
+    </div>
+
+    <template v-if="tab === 'users'">
+      <div class="summary">
+        <span><b>{{ users.length }}</b> 个账号</span>
+        <span class="dot">·</span>
+        <span><b>{{ activeCount }}</b> 启用中</span>
+        <span class="dot">·</span>
+        <span><b>{{ leadCount }}</b> 团队长</span>
+        <span class="dot">·</span>
+        <span><b>{{ boundCount }}</b> 已绑微信</span>
       </div>
 
-      <el-alert
-        v-if="!canManage"
-        type="info"
-        :closable="false"
-        show-icon
-        title="你只有查看权限"
-        description="修改用户与角色需要「用户管理」权限。找管理员给你加。"
-        style="margin-bottom: 12px"
-      />
-
-      <!-- 用户表 -->
-      <el-table v-if="tab === 'users'" v-loading="loading" :data="filteredUsers" stripe>
-        <el-table-column prop="username" label="登录名" min-width="175">
+      <el-table v-loading="loading" :data="filteredUsers" size="small">
+        <el-table-column label="账号" min-width="190">
           <template #default="{ row }">
-            <div class="user-cell">
-              <el-icon><User /></el-icon>
-              <span>{{ row.username }}</span>
-              <el-tag v-if="row.id === auth.userId" size="small" type="success" effect="plain">我</el-tag>
-              <el-tag v-if="row.teamLead" size="small" type="warning" effect="plain">团队长</el-tag>
+            <div class="who">
+              <span class="avatar" :class="'avatar--' + tone(row)">{{ initial(row) }}</span>
+              <div class="who__text">
+                <div class="who__name">
+                  {{ row.displayName || row.username }}
+                  <span v-if="row.id === auth.userId" class="mini mini--me">我</span>
+                  <span v-if="row.teamLead" class="mini mini--lead">团队长</span>
+                </div>
+                <div class="who__sub">{{ row.username }}</div>
+              </div>
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="displayName" label="姓名" min-width="100" />
         <el-table-column label="角色" min-width="150">
           <template #default="{ row }">
-            <el-tag
-              v-for="c in row.roleCodes"
-              :key="c"
-              size="small"
-              :type="c === 'ADMIN' ? 'danger' : 'info'"
-              effect="plain"
-              style="margin-right: 4px"
-            >
+            <span v-for="c in row.roleCodes" :key="c" class="role" :class="c === 'ADMIN' ? 'role--admin' : ''">
               {{ roleLabel(c) }}
-            </el-tag>
-            <span v-if="!row.roleCodes.length" class="muted">无角色</span>
+            </span>
+            <span v-if="!row.roleCodes.length" class="dash">无角色</span>
           </template>
         </el-table-column>
-        <el-table-column prop="phone" label="手机" min-width="110">
-          <template #default="{ row }">{{ row.phone || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="绑定微信" min-width="160">
+        <el-table-column label="手机" width="126">
           <template #default="{ row }">
-            <template v-if="boundByUser.get(row.id)">
-              <el-tag size="small" type="success" effect="plain">
-                {{ boundByUser.get(row.id)!.displayName || boundByUser.get(row.id)!.externalUserId }}
-              </el-tag>
-            </template>
-            <span v-else class="muted">未绑定</span>
+            <span v-if="row.phone" class="num">{{ row.phone }}</span>
+            <span v-else class="dash">—</span>
           </template>
         </el-table-column>
-        <el-table-column prop="remark" label="备注" min-width="120" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.remark || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="130">
+        <el-table-column label="绑定微信" min-width="152">
           <template #default="{ row }">
-            <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'info'" size="small">
-              {{ row.status === 'ACTIVE' ? '启用中' : '已停用' }}
-            </el-tag>
-            <el-tag v-if="row.mustChangePassword" type="warning" size="small" style="margin-left: 4px">
-              待改密
-            </el-tag>
+            <span v-if="boundByUser.get(row.id)" class="wx">
+              <span class="wx__dot" />
+              {{ boundByUser.get(row.id)!.displayName || boundByUser.get(row.id)!.externalUserId }}
+            </span>
+            <span v-else class="dash">未绑定</span>
           </template>
         </el-table-column>
-        <el-table-column label="最近登录" min-width="140">
+        <el-table-column label="备注" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">
-            <span class="muted">{{ row.lastLoginAt || '从未登录' }}</span>
+            <span v-if="row.remark">{{ row.remark }}</span>
+            <span v-else class="dash">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="128">
+          <template #default="{ row }">
+            <span class="state" :class="row.status === 'ACTIVE' ? 'state--on' : 'state--off'">
+              <span class="state__dot" />{{ row.status === 'ACTIVE' ? '启用中' : '已停用' }}
+            </span>
+            <span v-if="row.mustChangePassword" class="mini mini--warn">待改密</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近登录" width="150">
+          <template #default="{ row }">
+            <span v-if="row.lastLoginAt" class="num">{{ row.lastLoginAt }}</span>
+            <span v-else class="dash">从未登录</span>
           </template>
         </el-table-column>
         <!--
@@ -495,13 +531,17 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
           六个按钮平铺要 390px，表格本身才 1500px 出头，结果把「状态」列
           挤得只剩半个「启」字 —— 列宽在这里不是排版偏好，是能不能读的问题。
         -->
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" width="196" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" :disabled="!canManage" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="primary" :disabled="!canManage" @click="openBind(row)">绑定微信</el-button>
+            <el-button link type="primary" size="small" :disabled="!canManage" @click="openEdit(row)">
+              编辑
+            </el-button>
+            <el-button link type="primary" size="small" :disabled="!canManage" @click="openBind(row)">
+              绑定微信
+            </el-button>
             <el-dropdown trigger="click" @command="(c: string) => onMoreAction(c, row)">
-              <el-button link type="primary" :disabled="!canManage" style="margin-left: 8px">
-                更多<el-icon style="margin-left: 2px"><ArrowDown /></el-icon>
+              <el-button link size="small" :disabled="!canManage" class="more">
+                <el-icon><MoreFilled /></el-icon>
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
@@ -513,7 +553,7 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
                   </el-dropdown-item>
                   <el-dropdown-item command="reset" divided>重置密码</el-dropdown-item>
                   <el-dropdown-item command="delete" :disabled="row.id === auth.userId" divided>
-                    删除账号
+                    <span class="danger-text">删除账号</span>
                   </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -521,43 +561,60 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
           </template>
         </el-table-column>
       </el-table>
+    </template>
 
-      <!-- 角色表 -->
-      <el-table v-else v-loading="loading" :data="roles" stripe>
-        <el-table-column prop="name" label="角色名" min-width="140">
+    <template v-else>
+      <el-table v-loading="loading" :data="roles" size="small">
+        <el-table-column label="角色" min-width="170">
           <template #default="{ row }">
-            <div class="user-cell">
-              <el-icon><UserFilled /></el-icon>
-              <span>{{ row.name }}</span>
-              <el-tag v-if="row.builtin" size="small" type="info" effect="plain">内置</el-tag>
+            <div class="who__name">
+              {{ row.name }}
+              <span v-if="row.builtin" class="mini">内置</span>
             </div>
+            <code class="mono role__code">{{ row.code }}</code>
           </template>
         </el-table-column>
-        <el-table-column prop="code" label="角色码" width="130" />
-        <el-table-column prop="description" label="说明" min-width="180" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.description || '—' }}</template>
+        <el-table-column label="说明" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span v-if="row.description">{{ row.description }}</span>
+            <span v-else class="dash">—</span>
+          </template>
         </el-table-column>
         <el-table-column label="用户数" width="90">
-          <template #default="{ row }">{{ row.userCount }}</template>
+          <template #default="{ row }">
+            <span class="num">{{ row.userCount }}</span>
+            <span class="unit">人</span>
+          </template>
         </el-table-column>
         <el-table-column label="权限" min-width="300">
           <template #default="{ row }">
-            <span v-if="row.code === 'ADMIN'" class="muted">全部权限（不受清单限制）</span>
-            <template v-else>
-              <el-tag v-for="c in row.permissions.slice(0, 6)" :key="c" size="small" effect="plain" style="margin: 2px">
-                {{ c }}
-              </el-tag>
-              <span v-if="row.permissions.length > 6" class="muted">等 {{ row.permissions.length }} 项</span>
-              <span v-if="!row.permissions.length" class="muted">未分配权限</span>
+            <span v-if="row.code === 'ADMIN'" class="all-perm">全部权限（不受清单限制）</span>
+            <template v-else-if="row.permissions.length">
+              <!--
+                六个码 + 「等 N 项」必须同一行。原先让它自然换行，21 项的
+                OPERATOR 在 1600px 下会折成两行，把行高从 44px 撑到 76px，
+                三行数据看起来像六行；而那个折下去的还是"等 21 项"这个
+                最该被看见的补充说明。
+              -->
+              <div class="perms">
+                <span v-for="c in row.permissions.slice(0, 6)" :key="c" class="perm">{{ c }}</span>
+                <span v-if="row.permissions.length > 6" class="perms__more">
+                  +{{ row.permissions.length - 6 }}
+                </span>
+              </div>
             </template>
+            <span v-else class="dash">未分配权限</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" :disabled="!canManage" @click="openEditRole(row)">配置权限</el-button>
+            <el-button link type="primary" size="small" :disabled="!canManage" @click="openEditRole(row)">
+              配置权限
+            </el-button>
             <el-button
               link
               type="danger"
+              size="small"
               :disabled="!canManage || row.builtin"
               @click="doDeleteRole(row)"
             >
@@ -566,9 +623,9 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
           </template>
         </el-table-column>
       </el-table>
-    </el-card>
+    </template>
 
-    <!-- 用户抽屉 -->
+    <!-- 用户表单 -->
     <el-dialog
       v-model="userDialog"
       :title="editing ? `编辑用户：${editing.username}` : '新增用户'"
@@ -605,14 +662,10 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
 
     <!-- 绑定微信 -->
     <el-dialog v-model="bindDlg" :title="`绑定微信：${bindTarget?.displayName || bindTarget?.username || ''}`" width="520px">
-      <el-alert
-        type="info"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 14px"
-        title="绑定之后，这个人从那个微信发消息，用的是他自己的 AI 总管"
-        description="职责、性格、规则都是他自己的那一份，与别人的互不影响。不绑也能用，只是会用兜底身份回复。"
-      />
+      <div class="tip tip--info">
+        绑定之后，这个人从那个微信发消息，用的是<b>他自己的 AI 总管</b> ——
+        职责、性格、规则都是他自己的那一份，与别人的互不影响。不绑也能用，只是会用兜底身份回复。
+      </div>
       <el-form label-width="90px">
         <el-form-item label="微信">
           <el-select
@@ -637,23 +690,21 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
           </el-select>
         </el-form-item>
       </el-form>
-      <el-alert
+      <div
         v-if="bindChoice != null && whitelist.find((w) => w.id === bindChoice)?.userId != null
           && whitelist.find((w) => w.id === bindChoice)!.userId !== bindTarget?.id"
-        type="warning"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 6px"
-        title="这个微信已经绑了别人"
-        description="保存会把它改绑到当前这个人身上 —— 原来那位会退回兜底身份。一个微信只能对一个人。"
-      />
+        class="tip tip--warn"
+      >
+        <b>这个微信已经绑了别人。</b>保存会把它改绑到当前这个人身上 ——
+        原来那位会退回兜底身份。一个微信只能对一个人。
+      </div>
       <template #footer>
         <el-button @click="bindDlg = false">取消</el-button>
         <el-button type="primary" :loading="binding" @click="submitBind">保存</el-button>
       </template>
     </el-dialog>
 
-    <!-- 角色抽屉 -->
+    <!-- 角色表单 -->
     <el-dialog
       v-model="roleDialog"
       :title="editingRole ? `配置角色：${editingRole.name}` : '新增角色'"
@@ -692,25 +743,336 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
 </template>
 
 <style scoped>
-.page { padding: 4px; }
-.head {
-  display: flex; justify-content: space-between; align-items: center;
-  margin-bottom: 14px; gap: 10px; flex-wrap: wrap;
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
-.head-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-/*
- * 登录名单元格：图标 + 名字 + 「我」/「团队长」两个标记。
- * 所有子项都设 flex: none —— 默认 flex-shrink 是 1，列一挤就把
- * 「团队长」压成「团队」，右侧还硬切一刀，看起来像数据被截断了。
- */
-.user-cell { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
-.user-cell > * { flex: none; }
-.muted { color: var(--ink-500); font-size: 12px; }
-.hint { color: var(--ink-500); font-size: 12px; margin-top: 4px; }
-.perm-box { max-height: 380px; overflow-y: auto; width: 100%; }
-.perm-group { margin-bottom: 14px; }
-.perm-group-title { font-weight: 600; font-size: 13px; margin-bottom: 4px; color: var(--ink-900); }
-.perm-code { color: var(--ink-300); font-size: 11px; margin-left: 4px; }
-.opt { display: flex; justify-content: space-between; gap: 12px; }
-.opt-note { color: var(--ink-500); font-size: 12px; }
+
+/* ------------------------------------------------------------------ 工具条 */
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.chips {
+  display: flex;
+  gap: 6px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  color: var(--ink-600);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.chip:hover {
+  border-color: var(--brand-200);
+  color: var(--brand-600);
+}
+.chip.is-active {
+  background: var(--brand-50);
+  border-color: var(--brand-200);
+  color: var(--brand-700);
+  font-weight: 600;
+}
+.chip .n {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-400);
+  font-variant-numeric: tabular-nums;
+}
+.chip.is-active .n {
+  color: var(--brand-600);
+}
+.toolbar__right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.toolbar__search {
+  width: 236px;
+}
+
+.notice {
+  padding: 6px 10px;
+  background: var(--info-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  color: var(--info-dark);
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+}
+.summary b {
+  color: var(--ink-800);
+  font-variant-numeric: tabular-nums;
+}
+.summary .dot {
+  color: var(--ink-300);
+}
+
+/* ------------------------------------------------------------------ 账号单元格 */
+.who {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+/* 头像给 ID 取模上色：列表里靠颜色认人比靠读名字快，
+   但它是纯装饰，不能承载"这个人是管理员"这类信息 */
+.avatar {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: #fff;
+}
+.avatar--a {
+  background: linear-gradient(135deg, #3d6af5, #2745b0);
+}
+.avatar--b {
+  background: linear-gradient(135deg, #16a34a, #15803d);
+}
+.avatar--c {
+  background: linear-gradient(135deg, #d97706, #b45309);
+}
+.avatar--d {
+  background: linear-gradient(135deg, #7c3aed, #5b21b6);
+}
+.avatar--e {
+  background: linear-gradient(135deg, #0891b2, #0e7490);
+}
+.who__text {
+  min-width: 0;
+}
+.who__name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-base);
+  color: var(--ink-900);
+  font-weight: 500;
+  line-height: 1.35;
+}
+.who__sub {
+  font-size: 11px;
+  color: var(--ink-400);
+  font-family: var(--font-mono);
+  line-height: 1.2;
+}
+
+/* 小标记统一成 10px 的方角胶囊，不用 el-tag —— 一列里堆两三个 tag 会显得比数据还重 */
+.mini {
+  font-size: 10px;
+  line-height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--ink-100);
+  color: var(--ink-500);
+  font-weight: 500;
+  flex: none;
+}
+.mini--me {
+  background: var(--brand-50);
+  color: var(--brand-600);
+}
+.mini--lead {
+  background: var(--warning-bg);
+  color: var(--warning-dark);
+}
+.mini--warn {
+  background: var(--warning-bg);
+  color: var(--warning-dark);
+  margin-left: 4px;
+}
+
+.role {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 6px;
+  line-height: 18px;
+  border-radius: 4px;
+  background: var(--ink-100);
+  color: var(--ink-600);
+  font-size: 11px;
+}
+.role--admin {
+  background: var(--danger-bg);
+  color: var(--danger-dark);
+}
+.role__code {
+  font-size: 10px;
+  color: var(--ink-400);
+}
+
+.wx {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  color: var(--ink-700);
+}
+.wx__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+}
+.state__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.state--on {
+  color: var(--success-dark);
+}
+.state--on .state__dot {
+  background: var(--success);
+}
+.state--off {
+  color: var(--ink-500);
+}
+.state--off .state__dot {
+  background: var(--ink-300);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+  color: var(--ink-600);
+}
+.dash {
+  color: var(--ink-300);
+  font-size: var(--text-xs);
+}
+.more {
+  margin-left: 6px;
+  padding: 0 4px;
+}
+.danger-text {
+  color: var(--danger);
+}
+
+.all-perm {
+  font-size: var(--text-xs);
+  color: var(--ink-500);
+}
+/* 权限码单行不折。运算符角色有 21 项，允许折行会把行高翻倍 */
+.perms {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.perm {
+  flex: none;
+  padding: 0 5px;
+  line-height: 17px;
+  border-radius: 4px;
+  background: var(--ink-50);
+  border: 1px solid var(--border);
+  color: var(--ink-500);
+  font-size: 10px;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+.perms__more {
+  flex: none;
+  font-size: 10px;
+  color: var(--ink-400);
+  font-variant-numeric: tabular-nums;
+}
+.unit {
+  margin-left: 2px;
+  font-size: 10px;
+  color: var(--ink-400);
+}
+
+/* ------------------------------------------------------------------ 弹窗内 */
+.hint {
+  color: var(--ink-500);
+  font-size: var(--text-xs);
+  margin-top: 4px;
+}
+.tip {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  margin-bottom: var(--space-3);
+}
+.tip--info {
+  background: var(--info-bg);
+  border: 1px solid var(--border);
+  color: var(--ink-600);
+}
+.tip--warn {
+  background: var(--warning-bg);
+  border: 1px solid #f6e0b8;
+  color: var(--warning-dark);
+  margin-bottom: 0;
+}
+
+.perm-box {
+  max-height: 380px;
+  overflow-y: auto;
+  width: 100%;
+}
+.perm-group {
+  margin-bottom: 14px;
+}
+.perm-group-title {
+  font-weight: 600;
+  font-size: var(--text-xs);
+  margin-bottom: 4px;
+  color: var(--ink-900);
+}
+.perm-code {
+  color: var(--ink-300);
+  font-size: 10px;
+  margin-left: 4px;
+  font-family: var(--font-mono);
+}
+
+.opt {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.opt-note {
+  color: var(--ink-400);
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
 </style>

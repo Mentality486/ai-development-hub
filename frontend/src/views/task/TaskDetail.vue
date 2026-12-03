@@ -1,188 +1,197 @@
 <template>
-  <div v-loading="loading">
+  <div v-loading="loading" class="page">
     <!-- 头部：编号、状态、一句话标题、右侧动作。看完这一行就知道这任务什么情况 -->
-    <el-card shadow="never" class="head-card">
-      <div class="head">
-        <div class="head-left">
-          <div class="head-line1">
-            <code class="task-no">{{ task?.taskNo }}</code>
-            <el-tag :type="statusTagType(task?.status || '')" size="small">{{ task?.statusLabel }}</el-tag>
-            <el-tag size="small" type="info">{{ task?.taskTypeLabel }}</el-tag>
-            <el-tag
-              size="small"
-              :type="task?.complexity === 'COMPLEX' ? 'danger' : task?.complexity === 'MEDIUM' ? 'warning' : 'info'"
-            >{{ task?.complexityLabel }}</el-tag>
-          </div>
-          <div class="task-title">{{ task?.title }}</div>
+    <section class="head">
+      <div class="head__main">
+        <div class="head__line">
+          <code class="head__no">{{ task?.taskNo }}</code>
+          <span class="pill" :class="'pill--' + statusTone(task?.status || '')">{{ task?.statusLabel }}</span>
+          <span class="pill pill--mute">{{ task?.taskTypeLabel }}</span>
+          <span class="pill" :class="'pill--' + complexityTone(task?.complexity)">{{ task?.complexityLabel }}</span>
         </div>
-        <div class="head-right">
-          <el-button v-if="task && isActive(task.status)" type="warning" plain size="small" @click="onPause">暂停</el-button>
-          <el-button v-if="task?.status === 'PAUSED'" type="primary" plain size="small" @click="onResume">恢复</el-button>
-          <el-button v-if="task && (isActive(task.status) || task.status === 'PAUSED')" type="danger" plain size="small" @click="onCancel">取消</el-button>
-          <el-button v-if="task && (task.status === 'FAILED' || task.status === 'CANCELLED')" type="primary" size="small" @click="onRetry">重试</el-button>
-          <el-button text size="small" @click="$router.push('/tasks')">返回列表</el-button>
-        </div>
+        <h1 class="head__title">{{ task?.title || '—' }}</h1>
       </div>
-    </el-card>
+      <div class="head__act">
+        <el-button v-if="task && isActive(task.status)" size="small" @click="onPause">暂停</el-button>
+        <el-button v-if="task?.status === 'PAUSED'" size="small" @click="onResume">恢复</el-button>
+        <el-button
+          v-if="task && (isActive(task.status) || task.status === 'PAUSED')"
+          size="small"
+          class="btn--danger"
+          @click="onCancel"
+        >取消</el-button>
+        <el-button v-if="task && (task.status === 'FAILED' || task.status === 'CANCELLED')" type="primary" size="small" @click="onRetry">
+          重试
+        </el-button>
+        <el-button text size="small" @click="$router.push('/tasks')">返回列表</el-button>
+      </div>
+    </section>
 
-    <el-row :gutter="16" style="margin-top: 16px">
-      <el-col :xs="24" :sm="24" :md="16" :lg="16">
+    <div class="cols">
+      <div class="col col--main">
         <!-- 用户原话：一字不改地展示，这是判断"AI 有没有跑偏"的基准 -->
-        <el-card shadow="never" class="block">
-          <template #header><b>用户原始需求</b></template>
-          <div class="quote">{{ task?.rawRequirement }}</div>
-        </el-card>
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">用户原始需求</h2>
+          </div>
+          <div class="quote">{{ task?.rawRequirement || '—' }}</div>
+        </section>
 
         <!-- 调度决策：需求强制要记录"为什么选它"，所以放在显眼位置 -->
-        <el-card shadow="never" class="block">
-          <template #header>
-            <div class="block-head">
-              <b>调度决策</b>
-              <span class="hint">为什么选这个 Agent、为什么没选别的</span>
-            </div>
-          </template>
-          <pre class="reason">{{ task?.dispatchReason || '（无）' }}</pre>
-          <el-divider v-if="task?.analysisSummary" />
-          <div v-if="task?.analysisSummary" class="analysis">
-            <span class="lbl">分析：</span>{{ task.analysisSummary }}
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">调度决策</h2>
+            <span class="panel__note">为什么选这个 Agent、为什么没选别的</span>
           </div>
-        </el-card>
+          <pre class="reason">{{ task?.dispatchReason || '（无）' }}</pre>
+          <div v-if="task?.analysisSummary" class="analysis">
+            <span class="analysis__lb">分析</span>{{ task.analysisSummary }}
+          </div>
+        </section>
 
         <!-- 步骤：带依赖关系，一眼看出哪一步在等哪一步 -->
-        <el-card shadow="never" class="block">
-          <template #header><b>执行步骤</b></template>
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">执行步骤</h2>
+            <span class="panel__note">{{ task?.steps?.length || 0 }} 步</span>
+          </div>
           <el-table :data="task?.steps || []" size="small" empty-text="还没有拆解步骤">
-            <el-table-column label="序" prop="seq" width="50" />
-            <el-table-column label="步骤" min-width="150">
+            <el-table-column label="序" prop="seq" width="46">
               <template #default="{ row }">
-                {{ row.title }}
+                <span class="num">{{ row.seq }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="步骤" min-width="170">
+              <template #default="{ row }">
+                <span>{{ row.title }}</span>
                 <span v-if="row.dependsOn" class="dep">依赖 #{{ row.dependsOn }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="状态" width="90">
+            <el-table-column label="状态" width="82">
               <template #default="{ row }">
-                <el-tag size="small" :type="stepTag(row.status)">{{ stepLabel(row.status) }}</el-tag>
+                <span class="pill" :class="'pill--' + stepTone(row.status)">{{ stepLabel(row.status) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="执行记录" width="110">
+            <el-table-column label="执行记录" width="86">
               <template #default="{ row }">
                 <router-link v-if="row.runId" :to="`/agents/console?run=${runNoOf(row.runId)}`" class="link">
                   查看
                 </router-link>
-                <span v-else class="muted">—</span>
+                <span v-else class="dash">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="结论" min-width="220" show-overflow-tooltip>
+            <el-table-column label="结论" min-width="200" show-overflow-tooltip>
               <template #default="{ row }">
-                <span class="muted">{{ row.outputSummary || row.errorMessage || '—' }}</span>
+                <span class="cell-note">{{ row.outputSummary || row.errorMessage || '—' }}</span>
               </template>
             </el-table-column>
           </el-table>
-        </el-card>
+        </section>
 
         <!-- 验收结果：编译/测试/AI 自己的结论 -->
-        <el-card shadow="never" class="block">
-          <template #header>
-            <div class="block-head">
-              <b>验收结果</b>
-              <span class="hint">Agent 说完成不等于完成</span>
-            </div>
-          </template>
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">验收结果</h2>
+            <span class="panel__note">Agent 说完成不等于完成</span>
+          </div>
+
           <div class="gates">
             <div class="gate">
-              <span class="gl">编译</span>
-              <el-tag size="small" :type="gateType(task?.buildResult)">{{ gateLabel(task?.buildResult) }}</el-tag>
+              <span class="gate__lb">编译</span>
+              <span class="pill" :class="'pill--' + gateTone(task?.buildResult)">{{ gateLabel(task?.buildResult) }}</span>
             </div>
             <div class="gate">
-              <span class="gl">测试</span>
-              <el-tag size="small" :type="gateType(task?.testResult)">{{ gateLabel(task?.testResult) }}</el-tag>
+              <span class="gate__lb">测试</span>
+              <span class="pill" :class="'pill--' + gateTone(task?.testResult)">{{ gateLabel(task?.testResult) }}</span>
             </div>
             <div class="gate">
-              <span class="gl">改动</span>
-              <span>{{ task?.diffStat || '—' }}</span>
+              <span class="gate__lb">改动</span>
+              <span class="gate__v">{{ task?.diffStat || '—' }}</span>
             </div>
           </div>
-          <el-alert v-if="task?.buildResult === 'SKIPPED'" type="info" :closable="false" show-icon style="margin-top: 12px">
+
+          <div v-if="task?.buildResult === 'SKIPPED'" class="notice">
             这个目录不是 Maven 项目，所以编译与测试没有执行（如实记 SKIPPED，不假装通过）。
-          </el-alert>
-          <el-alert v-if="task?.errorMessage" type="error" :closable="false" show-icon style="margin-top: 12px">
-            {{ task.errorMessage }}
-          </el-alert>
-          <template v-if="task?.resultSummary">
-            <el-divider />
-            <pre class="summary">{{ task.resultSummary }}</pre>
-          </template>
-        </el-card>
+          </div>
+          <div v-if="task?.errorMessage" class="notice notice--bad">{{ task.errorMessage }}</div>
+          <div v-if="task?.resultSummary" class="summary">
+            <div class="summary__lb">Agent 自己的结论</div>
+            <pre class="summary__text">{{ task.resultSummary }}</pre>
+          </div>
+        </section>
 
         <!-- 日志给整栏宽度。
              为什么不放在右栏（踩过）：先放在 390px 宽的右栏里，时间戳占 132px、
              类型占 62px，剩不到 200px，一行日志只显示两三个字就折行，
              实际上等于不可读。日志是判断"任务到底怎么跑的"主要依据，必须给足宽度。 -->
-        <el-card shadow="never" class="block">
-          <template #header>
-            <div class="block-head">
-              <b>任务日志</b>
-              <span class="hint">共 {{ task?.logs?.length || 0 }} 条</span>
-              <el-button text size="small" style="margin-left: auto" @click="load">刷新</el-button>
-            </div>
-          </template>
-          <div class="logbox">
-            <div v-if="!task?.logs?.length" class="empty">还没有日志</div>
-            <div v-for="l in task?.logs || []" :key="l.id" class="logline" :class="'lv-' + l.level.toLowerCase()">
-              <span class="lt">{{ fmtTimeShort(l.time) }}</span>
-              <span class="lk">{{ l.type }}</span>
-              <span class="lc">{{ l.content }}</span>
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">任务日志</h2>
+            <span class="panel__note">共 {{ task?.logs?.length || 0 }} 条</span>
+            <el-button text size="small" class="panel__act" @click="load">刷新</el-button>
+          </div>
+          <div class="log">
+            <div v-if="!task?.logs?.length" class="log__empty">还没有日志</div>
+            <div v-for="l in task?.logs || []" :key="l.id" class="log__line" :class="'is-' + l.level.toLowerCase()">
+              <span class="log__t">{{ fmtTimeShort(l.time) }}</span>
+              <span class="log__k">{{ l.type }}</span>
+              <span class="log__c">{{ l.content }}</span>
             </div>
           </div>
-        </el-card>
-      </el-col>
+        </section>
+      </div>
 
-      <el-col :xs="24" :sm="24" :md="8" :lg="8">
-        <el-card shadow="never" class="block">
-          <template #header><b>任务信息</b></template>
-          <el-descriptions :column="1" size="small" border>
-            <el-descriptions-item label="负责人">
-              {{ primaryAgent ? `${primaryAgent.displayName}（${primaryAgent.agentKey}）` : '—' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="复核 Agent">
-              {{ reviewerAgent ? reviewerAgent.displayName : '无需复核' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="工作目录">
-              <code class="path">{{ task?.worktreePath || '—' }}</code>
-            </el-descriptions-item>
-            <el-descriptions-item label="分支">
-              <code class="path">{{ task?.branchName || '—' }}</code>
-            </el-descriptions-item>
-            <el-descriptions-item label="创建">{{ fmtTime(task?.createdAt) }}</el-descriptions-item>
-            <el-descriptions-item label="开始">{{ fmtTime(task?.startedAt) }}</el-descriptions-item>
-            <el-descriptions-item label="结束">{{ fmtTime(task?.finishedAt) }}</el-descriptions-item>
-            <el-descriptions-item label="重试">{{ task?.retryCount }} / {{ task?.maxRetry }}</el-descriptions-item>
-          </el-descriptions>
-        </el-card>
+      <aside class="col col--side">
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">任务信息</h2>
+          </div>
+          <dl class="facts">
+            <dt>负责人</dt>
+            <dd>{{ primaryAgent ? `${primaryAgent.displayName}（${primaryAgent.agentKey}）` : '—' }}</dd>
+            <dt>复核 Agent</dt>
+            <dd>{{ reviewerAgent ? reviewerAgent.displayName : '无需复核' }}</dd>
+            <dt>工作目录</dt>
+            <dd><code class="path">{{ task?.worktreePath || '—' }}</code></dd>
+            <dt>分支</dt>
+            <dd><code class="path">{{ task?.branchName || '—' }}</code></dd>
+            <dt>创建</dt>
+            <dd class="num">{{ fmtTime(task?.createdAt) }}</dd>
+            <dt>开始</dt>
+            <dd class="num">{{ fmtTime(task?.startedAt) }}</dd>
+            <dt>结束</dt>
+            <dd class="num">{{ fmtTime(task?.finishedAt) }}</dd>
+            <dt>重试</dt>
+            <dd class="num">{{ task?.retryCount }} / {{ task?.maxRetry }}</dd>
+          </dl>
+        </section>
 
-        <el-card shadow="never" class="block">
-          <template #header><b>参战 Agent</b></template>
-          <div v-if="!task?.agents?.length" class="empty">还没有分配</div>
-          <div v-for="a in task?.agents || []" :key="a.id" class="agent-row">
-            <div class="ar-line">
-              <span class="ar-name">{{ agentName(a.agentId) }}</span>
-              <el-tag size="small" :type="a.role === 'PRIMARY' ? 'primary' : 'info'">
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">参战 Agent</h2>
+            <span class="panel__note">{{ task?.agents?.length || 0 }} 个</span>
+          </div>
+          <div v-if="!task?.agents?.length" class="blank">还没有分配</div>
+          <div v-for="a in task?.agents || []" :key="a.id" class="agent">
+            <div class="agent__row">
+              <span class="agent__name">{{ agentName(a.agentId) }}</span>
+              <span class="pill" :class="a.role === 'PRIMARY' ? 'pill--brand' : 'pill--mute'">
                 {{ a.role === 'PRIMARY' ? '主执行' : a.role === 'REVIEWER' ? '复核' : '协助' }}
-              </el-tag>
-              <el-tag size="small" :type="agentStatusTag(a.status)">{{ agentStatusLabel(a.status) }}</el-tag>
-              <span class="ar-score">{{ a.score }} 分</span>
+              </span>
+              <span class="pill" :class="'pill--' + agentStatusTone(a.status)">{{ agentStatusLabel(a.status) }}</span>
+              <span class="agent__score">{{ a.score }}<i>分</i></span>
             </div>
-            <div v-if="a.scoreDetail" class="ar-detail">{{ a.scoreDetail }}</div>
+            <div v-if="a.scoreDetail" class="agent__detail">{{ a.scoreDetail }}</div>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
+        </section>
+      </aside>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   cancelTask,
@@ -191,13 +200,11 @@ import {
   pauseTask,
   resumeTask,
   retryTask,
-  statusTagType,
   type TaskDetailView
 } from '@/api/task'
 import { listAgents, type AgentView } from '@/api/agent'
 
 const route = useRoute()
-const router = useRouter()
 
 const task = ref<TaskDetailView | null>(null)
 const agents = ref<AgentView[]>([])
@@ -229,26 +236,40 @@ function fmtTimeShort(t?: string | null): string {
   return s.length > 11 ? s.substring(11, 19) : s
 }
 
+function statusTone(s: string): string {
+  if (s === 'SUCCESS') return 'ok'
+  if (s === 'FAILED') return 'bad'
+  if (s === 'PAUSED' || s === 'CANCELLED' || s === 'BLOCKED') return 'warn'
+  if (isActive(s)) return 'brand'
+  return 'mute'
+}
+
+function complexityTone(c?: string | null): string {
+  if (c === 'COMPLEX') return 'bad'
+  if (c === 'MEDIUM') return 'warn'
+  return 'mute'
+}
+
 function stepLabel(s: string): string {
   return ({ PENDING: '未开始', RUNNING: '执行中', SUCCESS: '成功', FAILED: '失败', SKIPPED: '跳过' } as Record<string, string>)[s] || s
 }
 
-function stepTag(s: string): 'success' | 'warning' | 'danger' | 'info' | 'primary' {
-  if (s === 'SUCCESS') return 'success'
-  if (s === 'FAILED') return 'danger'
-  if (s === 'RUNNING') return 'primary'
-  return 'info'
+function stepTone(s: string): string {
+  if (s === 'SUCCESS') return 'ok'
+  if (s === 'FAILED') return 'bad'
+  if (s === 'RUNNING') return 'brand'
+  return 'mute'
 }
 
 function agentStatusLabel(s: string): string {
   return ({ ASSIGNED: '已分配', RUNNING: '执行中', DONE: '已完成', FAILED: '失败' } as Record<string, string>)[s] || s
 }
 
-function agentStatusTag(s: string): 'success' | 'warning' | 'danger' | 'info' | 'primary' {
-  if (s === 'DONE') return 'success'
-  if (s === 'FAILED') return 'danger'
-  if (s === 'RUNNING') return 'primary'
-  return 'info'
+function agentStatusTone(s: string): string {
+  if (s === 'DONE') return 'ok'
+  if (s === 'FAILED') return 'bad'
+  if (s === 'RUNNING') return 'brand'
+  return 'mute'
 }
 
 function gateLabel(v?: string | null): string {
@@ -256,10 +277,11 @@ function gateLabel(v?: string | null): string {
   return ({ SUCCESS: '通过', FAILED: '未通过', SKIPPED: '未执行' } as Record<string, string>)[v] || v
 }
 
-function gateType(v?: string | null): 'success' | 'danger' | 'info' | 'warning' {
-  if (v === 'SUCCESS') return 'success'
-  if (v === 'FAILED') return 'danger'
-  return 'info'
+function gateTone(v?: string | null): string {
+  if (v === 'SUCCESS') return 'ok'
+  if (v === 'FAILED') return 'bad'
+  if (v === 'SKIPPED') return 'warn'
+  return 'mute'
 }
 
 /** runId 是自增主键，runNo 是 RUN-10000+id，这里换算成可点的链接。 */
@@ -346,183 +368,380 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.head-card :deep(.el-card__body) {
-  padding: 14px 18px;
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
+
+/* ------------------------------------------------------------------ 头部 */
 .head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-4);
   flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
-.head-line1 {
+.head__line {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: 6px;
+  margin-bottom: 5px;
 }
-.task-no {
-  font-size: 15px;
+.head__no {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-700);
+  letter-spacing: 0.01em;
+}
+.head__title {
+  margin: 0;
+  font-size: var(--text-lg);
   font-weight: 600;
   color: var(--ink-900);
+  line-height: 1.4;
 }
-.task-title {
-  font-size: 13px;
-  color: var(--ink-600);
-}
-.head-right {
+.head__act {
   display: flex;
-  gap: 8px;
   align-items: center;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
-.block {
-  margin-bottom: 16px;
+
+/* ------------------------------------------------------------------ 布局 */
+.cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: var(--space-3);
+  align-items: start;
 }
-.block-head {
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+.panel__head {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
 }
-.hint {
-  color: var(--ink-500);
-  font-size: 12px;
+.panel__title {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-700);
+  letter-spacing: 0.01em;
 }
+.panel__note {
+  font-size: 10px;
+  color: var(--ink-400);
+}
+.panel__act {
+  margin-left: auto;
+}
+
+/* ------------------------------------------------------------------ 需求与决策 */
 .quote {
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid var(--brand-500);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--bg-subtle);
-  border-left: 3px solid var(--brand-500);
-  padding: 10px 14px;
-  border-radius: 4px;
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: var(--text-xs);
+  line-height: 1.8;
+  color: var(--ink-800);
   white-space: pre-wrap;
   word-break: break-word;
 }
 .reason {
   margin: 0;
-  font-size: 12.5px;
-  line-height: 1.75;
-  color: var(--ink-900);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.8;
+  color: var(--ink-600);
   white-space: pre-wrap;
   word-break: break-word;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: var(--bg-subtle);
-  padding: 10px 12px;
-  border-radius: 4px;
 }
 .analysis {
-  font-size: 13px;
-  color: var(--ink-600);
+  margin-top: var(--space-2);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  color: var(--ink-700);
 }
-.lbl {
+.analysis__lb {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--ink-100);
   color: var(--ink-500);
+  font-size: 10px;
+}
+
+/* ------------------------------------------------------------------ 步骤表 */
+.num {
+  font-variant-numeric: tabular-nums;
 }
 .dep {
   margin-left: 6px;
-  font-size: 11px;
-  color: var(--warning);
+  font-size: 10px;
+  color: var(--warning-dark);
 }
+.cell-note {
+  color: var(--ink-500);
+  font-size: 11px;
+}
+.dash {
+  color: var(--ink-300);
+}
+.link {
+  color: var(--brand-600);
+  font-size: 11px;
+}
+
+/* ------------------------------------------------------------------ 验收 */
 .gates {
   display: flex;
-  gap: 28px;
+  align-items: center;
+  gap: var(--space-5);
   flex-wrap: wrap;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
 }
 .gate {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: 7px;
 }
-.gl {
-  color: var(--ink-500);
+.gate__lb {
+  font-size: 11px;
+  color: var(--ink-400);
 }
-.summary {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.8;
-  color: var(--ink-900);
+.gate__v {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-700);
+}
+
+.notice {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--ink-600);
+}
+.notice--bad {
+  background: var(--danger-bg);
+  border-color: #f7d2d2;
+  color: var(--danger-dark);
   white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.summary {
+  margin-top: var(--space-3);
+}
+.summary__lb {
+  font-size: 10px;
+  color: var(--ink-400);
+  margin-bottom: 4px;
+}
+.summary__text {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--success-bg);
+  border: 1px solid #cdebd8;
+  font-size: var(--text-xs);
+  line-height: 1.8;
+  color: var(--ink-800);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ------------------------------------------------------------------ 日志 */
+.log {
+  max-height: 460px;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: #16181d;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.8;
+}
+.log__empty {
+  color: #5a6270;
+  padding: var(--space-3) 0;
+  text-align: center;
+}
+.log__line {
+  display: flex;
+  gap: var(--space-2);
+}
+.log__t {
+  flex: 0 0 62px;
+  color: #5f7f5f;
+  font-variant-numeric: tabular-nums;
+}
+.log__k {
+  flex: 0 0 72px;
+  color: #6f7d92;
+  text-transform: uppercase;
+  font-size: 10px;
+  padding-top: 2px;
+}
+.log__c {
+  color: #c9d1d9;
+  white-space: pre-wrap;
+  word-break: break-word;
+  min-width: 0;
+}
+.log__line.is-error .log__c {
+  color: #ff7b72;
+}
+.log__line.is-warn .log__c {
+  color: #e3b341;
+}
+.log__line.is-debug .log__c {
+  color: #8b949e;
+}
+
+/* ------------------------------------------------------------------ 侧栏 */
+.facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  row-gap: 7px;
+  column-gap: var(--space-2);
+  font-size: 11px;
+}
+.facts dt {
+  color: var(--ink-400);
+}
+.facts dd {
+  margin: 0;
+  color: var(--ink-800);
   word-break: break-word;
 }
 .path {
-  font-size: 11.5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-600);
   word-break: break-all;
 }
-.agent-row {
-  padding: 8px 0;
+
+.agent {
+  padding: var(--space-2) 0;
   border-bottom: 1px dashed var(--border);
 }
-.agent-row:last-child {
+.agent:last-child {
   border-bottom: none;
 }
-.ar-line {
+.agent__row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
-.ar-name {
-  font-size: 13px;
-  font-weight: 500;
+.agent__name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-800);
 }
-.ar-score {
+.agent__score {
   margin-left: auto;
-  font-size: 12px;
-  color: var(--brand-500);
+  font-size: var(--text-xs);
+  font-weight: 650;
+  color: var(--brand-600);
+  font-variant-numeric: tabular-nums;
 }
-.ar-detail {
-  margin-top: 4px;
-  font-size: 11.5px;
-  color: var(--ink-500);
+.agent__score i {
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 400;
+  color: var(--ink-400);
+  margin-left: 1px;
+}
+.agent__detail {
+  margin-top: 3px;
+  font-size: 10px;
   line-height: 1.6;
+  color: var(--ink-400);
   word-break: break-word;
 }
-.logbox {
-  max-height: 480px;
-  overflow: auto;
-  background: #1e1e1e;
+
+/* ------------------------------------------------------------------ 小件 */
+.pill {
+  display: inline-block;
+  font-size: 10px;
+  padding: 1px 6px;
   border-radius: 4px;
-  padding: 10px 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--ink-100);
+  color: var(--ink-600);
+  white-space: nowrap;
 }
-.empty {
-  color: var(--ink-400);
-  font-size: 13px;
-  padding: 16px 0;
-  text-align: center;
+.pill--ok {
+  background: var(--success-bg);
+  color: var(--success-dark);
 }
-.logline {
-  display: flex;
-  gap: 10px;
-  font-size: 12px;
-  line-height: 1.75;
-  color: #d4d4d4;
+.pill--bad {
+  background: var(--danger-bg);
+  color: var(--danger-dark);
 }
-.lt {
-  color: #6a9955;
-  flex: 0 0 62px;
+.pill--warn {
+  background: var(--warning-bg);
+  color: var(--warning-dark);
 }
-.lk {
-  color: #569cd6;
-  flex: 0 0 74px;
+.pill--brand {
+  background: var(--brand-50);
+  color: var(--brand-700);
 }
-.lc {
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.lv-error .lc {
-  color: #f48771;
-}
-.lv-warn .lc {
-  color: #dcdcaa;
-}
-.link {
-  color: var(--brand-500);
-  font-size: 12px;
-}
-.muted {
+.pill--mute {
+  background: var(--ink-100);
   color: var(--ink-500);
-  font-size: 12px;
+}
+
+.btn--danger {
+  color: var(--danger-dark);
+  border-color: #f0c2c2;
+}
+.btn--danger:hover {
+  background: var(--danger-bg);
+  color: var(--danger-dark);
+  border-color: var(--danger);
+}
+
+.blank {
+  padding: var(--space-5) 0;
+  text-align: center;
+  font-size: 11px;
+  color: var(--ink-400);
+}
+
+@media (max-width: 1180px) {
+  .cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

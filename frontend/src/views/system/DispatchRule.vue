@@ -1,42 +1,52 @@
 <template>
-  <div v-loading="loading">
-    <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px">
-      这五项决定任务派给谁。<b>合计必须始终是 100</b>，所以要一次性调完再保存 ——
-      如果单独改一项，中间会经过合计 110 或 90 的状态，系统会拒绝。
-      改完立刻生效，下一个任务就按新权重大分。
-    </el-alert>
+  <div class="page" v-loading="loading">
+    <div class="tip">
+      <b>五项权重合计必须始终是 100。</b>
+      所以要一次性调完再保存 —— 单独改一项会经过合计 110 或 90 的中间状态，后端会拒绝。
+      保存后立刻生效，下一个任务就按新权重打分。
+    </div>
 
-    <el-row :gutter="16">
-      <el-col :span="14">
-        <el-card shadow="never" header="五维权重">
+    <div class="layout">
+      <div class="layout__main">
+        <!-- 权重 -->
+        <section class="panel">
+          <header class="panel__head">
+            <h2 class="panel__title">五维权重</h2>
+            <span class="panel__hint">拖动滑块，或直接改数字</span>
+          </header>
+
           <div v-for="w in weightRows" :key="w.key" class="wrow">
-            <div class="whead">
-              <span class="wlabel">{{ w.label }}</span>
-              <span class="wpct" :class="{ bad: !balanced }">{{ draft[w.key] }}</span>
+            <div class="wrow__head">
+              <span class="wrow__label">{{ w.label }}</span>
+              <!--
+                数字单独成一列、用 tabular-nums。原来是 show-input 小输入框贴在
+                滑块右边，1600px 下只有 140px 宽且默认显示 0 —— 滑块与数字互相
+                打架，读数还得眯眼。
+              -->
+              <span class="wrow__val" :class="{ 'is-bad': !balanced }">{{ draft[w.key] }}</span>
             </div>
             <el-slider
               v-model="draft[w.key]"
               :min="0"
               :max="100"
               :step="1"
-              show-input
-              :show-input-controls="false"
+              :show-tooltip="false"
               size="small"
-              @input="clamp(w)"
             />
-            <div class="whint">{{ w.hint }}</div>
+            <div class="wrow__hint">{{ w.hint }}</div>
           </div>
 
-          <div class="wtotal" :class="totalClass">
-            <span>合计</span>
-            <b>{{ total }}</b>
-            <span v-if="balanced" class="ok-text">· 可以保存</span>
-            <span v-else class="bad-text">
-              · 还差 {{ 100 - total > 0 ? `+${100 - total}` : total - 100 }}，不能保存
+          <!-- 合计：够 100 才绿，不够就红并说清差多少 -->
+          <div class="total" :class="balanced ? 'total--ok' : 'total--bad'">
+            <span class="total__label">合计</span>
+            <span class="total__bar">
+              <span class="total__fill" :style="{ width: Math.min(total, 100) + '%' }" />
             </span>
+            <b class="total__num">{{ total }}</b>
+            <span class="total__state">{{ balanced ? '可以保存' : `还差 ${100 - total > 0 ? '+' + (100 - total) : total - 100}` }}</span>
           </div>
 
-          <div class="wfoot">
+          <footer class="panel__foot">
             <el-button size="small" @click="resetDraft">重置</el-button>
             <el-button
               type="primary"
@@ -48,24 +58,30 @@
               保存权重
             </el-button>
             <span v-if="!dirty" class="dim">没有改动</span>
-          </div>
-        </el-card>
+            <span v-else-if="!balanced" class="dim dim--bad">合计不是 100，不能保存</span>
+            <span v-else class="dim">保存后下一个任务生效</span>
+          </footer>
+        </section>
 
-        <el-card shadow="never" header="执行限制" style="margin-top: 16px">
+        <!-- 执行限制 -->
+        <section class="panel">
+          <header class="panel__head">
+            <h2 class="panel__title">执行限制</h2>
+            <span class="panel__hint">改完单独保存，互不影响</span>
+          </header>
           <div v-for="d in dispatchRows" :key="d.key" class="drow">
-            <div class="dlabel">
-              <span>{{ d.label }}</span>
-              <div class="dhint">{{ d.hint }}</div>
+            <div class="drow__text">
+              <div class="drow__label">{{ d.label }}</div>
+              <div class="drow__hint">{{ d.hint }}</div>
             </div>
-            <div class="dinput">
+            <div class="drow__input">
               <el-input-number
-                :model-value="Number(draft[d.key])"
+                v-model="draft[d.key]"
                 :min="d.min"
                 :max="d.max"
                 size="small"
                 controls-position="right"
-                style="width: 130px"
-                @update:model-value="(v: number | undefined) => (draft[d.key] = String(v ?? d.min))"
+                style="width: 118px"
               />
               <el-button
                 size="small"
@@ -73,43 +89,47 @@
                 :loading="savingKey === d.key"
                 @click="onSaveOne(d)"
               >
-                保存
+                {{ String(draft[d.key]) === String(d.original) ? '已保存' : '保存' }}
               </el-button>
             </div>
           </div>
-        </el-card>
-      </el-col>
+        </section>
+      </div>
 
-      <el-col :span="10">
-        <el-card shadow="never" header="改动会影响什么">
-          <div class="note">
-            <p><b>能力匹配</b>调高：更倾向把活派给"这个任务类型它最擅长"的 Agent。
-              调太高时，一个能力分高但经常失败的 Agent 也会被反复选中。</p>
-            <p><b>历史成功率</b>调高：跑得多且成功的更受青睐。新 Agent 没有历史，
-              按 60% 计算 —— 既不会被判死，也不会无理由压过老手。</p>
-            <p><b>当前负载</b>调高：更倾向把活摊开，避免一个 Agent 堵住全部任务。
-              调太低时，同一个 Agent 会被连续派多个任务然后排队。</p>
-            <p><b>用户偏好</b>：只在用户点名某个 Agent 时给分，
-              所以它的大小决定"点名的分量有多重"。</p>
-            <p><b>执行成本</b>：目前三个 Agent 成本相同，这项暂不区分。
-              接上不同计费的模型后才有实际效果。</p>
+      <aside class="layout__side">
+        <section class="panel">
+          <header class="panel__head">
+            <h2 class="panel__title">当前生效</h2>
+            <span class="panel__hint">{{ lastUpdated ? fmt(lastUpdated) : '—' }}</span>
+          </header>
+          <div class="eff">
+            <div v-for="w in savedWeightRows" :key="w.label" class="eff__row">
+              <span class="eff__label">{{ w.label }}</span>
+              <span class="eff__bar"><span class="eff__fill" :style="{ width: w.pct + '%' }" /></span>
+              <span class="eff__num">{{ w.pct }}%</span>
+            </div>
           </div>
-        </el-card>
+          <div class="eff__sep" />
+          <div v-for="d in savedDispatchRows" :key="d.label" class="eff__row eff__row--plain">
+            <span class="eff__label">{{ d.label }}</span>
+            <span class="eff__val">{{ d.value }}</span>
+          </div>
+        </section>
 
-        <el-card shadow="never" header="当前生效的取值" style="margin-top: 16px">
-          <el-descriptions :column="1" size="small" border>
-            <el-descriptions-item label="能力匹配">{{ saved.weights.capability }}%</el-descriptions-item>
-            <el-descriptions-item label="历史成功率">{{ saved.weights.success }}%</el-descriptions-item>
-            <el-descriptions-item label="当前负载">{{ saved.weights.load }}%</el-descriptions-item>
-            <el-descriptions-item label="用户偏好">{{ saved.weights.preference }}%</el-descriptions-item>
-            <el-descriptions-item label="执行成本">{{ saved.weights.cost }}%</el-descriptions-item>
-            <el-descriptions-item label="最后修改">
-              {{ lastUpdated || '—' }}
-            </el-descriptions-item>
-          </el-descriptions>
-        </el-card>
-      </el-col>
-    </el-row>
+        <section class="panel">
+          <header class="panel__head">
+            <h2 class="panel__title">改动会影响什么</h2>
+          </header>
+          <div class="note">
+            <p><b>能力匹配</b>调高：更倾向把活派给「这个任务类型它最擅长」的 Agent。调太高时，一个能力分高但经常失败的 Agent 也会被反复选中。</p>
+            <p><b>历史成功率</b>调高：跑得多且成功的更受青睐。新 Agent 没有历史，按 60% 计算 —— 既不会被判死，也不会无理由压过老手。</p>
+            <p><b>当前负载</b>调高：更倾向把活摊开，避免一个 Agent 堵住全部任务。调太低时，同一个 Agent 会被连续派多个任务然后排队。</p>
+            <p><b>用户偏好</b>：只在用户点名某个 Agent 时给分，所以它的大小决定「点名的分量有多重」。</p>
+            <p><b>执行成本</b>：目前三个 Agent 成本相同，这项暂不区分。接上不同计费的模型后才有实际效果。</p>
+          </div>
+        </section>
+      </aside>
+    </div>
   </div>
 </template>
 
@@ -121,7 +141,6 @@ import {
   updateSetting,
   updateWeights,
   type SettingBundle,
-  type SettingItem,
 } from '@/api/setting'
 
 /** 与后端 SettingService 的键名一一对应。 */
@@ -153,13 +172,15 @@ const DISPATCH_META = [
     hint: '失败后自动换一个 Agent 重试的次数。设太大会让坏任务反复烧时间',
     min: 0,
     max: 10,
+    unit: '次',
   },
   {
     key: 'dispatch.timeout.minutes',
-    label: '单次执行超时（分钟）',
+    label: '单次执行超时',
     hint: '超过这个时间还没结束的执行会被判超时并终止，避免僵尸进程占着并发位',
     min: 1,
     max: 480,
+    unit: '分钟',
   },
   {
     key: 'dispatch.queue.max',
@@ -167,6 +188,7 @@ const DISPATCH_META = [
     hint: '排队中的任务超过这个数就不再接收新任务',
     min: 1,
     max: 1000,
+    unit: '个',
   },
 ]
 
@@ -189,7 +211,16 @@ const saved = ref<SettingBundle>({
   },
 })
 
-const draft = reactive<Record<string, string>>({})
+/**
+ * 草稿必须是 number，不能是 string。
+ *
+ * <p>原先用 `Record<string, string>` 加 `show-input`：el-slider 拿到的
+ * modelValue 是 `"40"` 这种字符串，它不认，滑块位置与输入框都渲染成 0 ——
+ * 而右边的百分比标签读的是同一份 `"40"`，显示正确。
+ * 结果就是"标签写 40、滑块和数字都是 0"，看起来像权重被清空了。
+ * 这种不一致比单纯样式问题更糟：它让人不敢点保存。
+ */
+const draft = reactive<Record<string, number>>({})
 
 const weightRows = computed(() =>
   (Object.keys(KEYS) as WeightKey[]).map((k) => ({
@@ -210,7 +241,6 @@ const total = computed(() =>
   weightRows.value.reduce((sum, r) => sum + (Number(draft[r.key]) || 0), 0),
 )
 const balanced = computed(() => total.value === 100)
-const totalClass = computed(() => (balanced.value ? 'ok' : 'bad'))
 
 /** 只有改动过才让保存按钮可点，避免用户以为"点了没反应"其实是没改。 */
 const dirty = computed(() =>
@@ -222,27 +252,40 @@ const lastUpdated = computed(() => {
     .map((i) => i.updatedAt)
     .filter(Boolean)
     .sort()
-  return times.length ? times[times.length - 1] : ''
+  return times.length ? (times[times.length - 1] as string) : ''
 })
+
+/** 右栏「当前生效」直接读库里的值，不读草稿 —— 它回答的是"现在跑的是哪套"。 */
+const savedWeightRows = computed(() =>
+  (Object.keys(KEYS) as WeightKey[]).map((k) => ({
+    label: WEIGHT_META[k].label,
+    pct: (saved.value.weights as unknown as Record<string, number>)[k] ?? 0,
+  })),
+)
+const savedDispatchRows = computed(() =>
+  dispatchRows.value.map((d) => {
+    const meta = DISPATCH_META.find((m) => m.key === d.key)
+    return { label: d.label, value: `${d.original || '—'} ${meta?.unit ?? ''}` }
+  }),
+)
+
+function fmt(v?: string) {
+  if (!v) return '—'
+  return v.replace('T', ' ').slice(0, 16)
+}
 
 function itemValue(key: string): string {
   return saved.value.items.find((i) => i.settingKey === key)?.settingVal ?? ''
 }
 
-/**
- * 滑块允许滑到超出的位置，但即时把"合计"标红并禁用保存。
- * 不在这里强行改别人的值（比如自动从负载里扣）：用户看到数字被莫名改动会更困惑。
- */
-function clamp(row: { key: string }) {
-  const v = Number(draft[row.key])
-  if (Number.isNaN(v)) draft[row.key] = '0'
-  else if (v < 0) draft[row.key] = '0'
-  else if (v > 100) draft[row.key] = '100'
+function toNum(v: string, fallback = 0): number {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : fallback
 }
 
 function resetDraft() {
-  for (const r of weightRows.value) draft[r.key] = itemValue(r.key)
-  for (const d of DISPATCH_META) draft[d.key] = itemValue(d.key)
+  for (const r of weightRows.value) draft[r.key] = toNum(itemValue(r.key))
+  for (const d of DISPATCH_META) draft[d.key] = toNum(itemValue(d.key), d.min)
 }
 
 async function reload() {
@@ -293,107 +336,278 @@ onMounted(reload)
 </script>
 
 <style scoped>
-.wrow {
-  margin-bottom: 18px;
-}
-.whead {
+.page {
   display: flex;
-  justify-content: space-between;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.tip {
+  padding: var(--space-2) var(--space-3);
+  background: var(--brand-50);
+  border: 1px solid var(--brand-200);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  color: var(--ink-600);
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+.layout__main,
+.layout__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+}
+.panel__head {
+  display: flex;
   align-items: baseline;
-  margin-bottom: 2px;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
 }
-.wlabel {
+.panel__title {
+  margin: 0;
+  font-size: var(--text-md);
   font-weight: 600;
+  color: var(--ink-900);
 }
-.wpct {
+.panel__hint {
+  font-size: 11px;
+  color: var(--ink-400);
   font-variant-numeric: tabular-nums;
+}
+.panel__foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* ---------------------------------------------------------------- 权重行 */
+.wrow {
+  padding: var(--space-2) 0;
+}
+.wrow + .wrow {
+  border-top: 1px dashed var(--border);
+}
+.wrow__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.wrow__label {
+  font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--el-color-primary);
+  color: var(--ink-800);
 }
-.wpct.bad {
-  color: var(--el-color-danger);
+.wrow__val {
+  font-size: var(--text-lg);
+  font-weight: 650;
+  color: var(--brand-600);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
 }
-.whint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+.wrow__val.is-bad {
+  color: var(--danger);
+}
+.wrow__hint {
+  font-size: 11px;
+  color: var(--ink-400);
   line-height: 1.5;
   margin-top: -2px;
 }
-.wtotal {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: 6px;
-  font-size: 13px;
+
+/* 滑块压薄一点，五行排下来不至于像一堆横条 */
+.wrow :deep(.el-slider) {
+  height: 24px;
+  margin: 2px 0 4px;
 }
-.wtotal.ok {
-  background: var(--el-color-success-light-9);
+.wrow :deep(.el-slider__runway) {
+  height: 6px;
 }
-.wtotal.bad {
-  background: var(--el-color-danger-light-9);
+.wrow :deep(.el-slider__bar) {
+  height: 6px;
 }
-.wtotal b {
-  font-size: 18px;
-  font-variant-numeric: tabular-nums;
+.wrow :deep(.el-slider__button) {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
 }
-.wtotal.ok b {
-  color: var(--el-color-success);
-}
-.wtotal.bad b {
-  color: var(--el-color-danger);
-}
-.ok-text {
-  color: var(--el-color-success);
-}
-.bad-text {
-  color: var(--el-color-danger);
-}
-.wfoot {
+
+/* ---------------------------------------------------------------- 合计 */
+.total {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 14px;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
 }
+.total--ok {
+  background: var(--success-bg);
+  border: 1px solid #cdebd8;
+}
+.total--bad {
+  background: var(--danger-bg);
+  border: 1px solid #f7d2d2;
+}
+.total__label {
+  color: var(--ink-600);
+}
+/* 用进度条表达"离 100 还有多远"，比只给个数字直观 */
+.total__bar {
+  flex: 1;
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: rgba(0, 0, 0, 0.07);
+  overflow: hidden;
+}
+.total__fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-full);
+  transition: width 0.2s;
+}
+.total--ok .total__fill {
+  background: var(--success);
+}
+.total--bad .total__fill {
+  background: var(--danger);
+}
+.total__num {
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+}
+.total--ok .total__num {
+  color: var(--success-dark);
+}
+.total--bad .total__num {
+  color: var(--danger-dark);
+}
+.total__state {
+  color: var(--ink-500);
+}
+
 .dim {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  color: var(--ink-400);
 }
+.dim--bad {
+  color: var(--danger);
+}
+
+/* ---------------------------------------------------------------- 执行限制 */
 .drow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 10px 0;
-  border-bottom: 1px dashed var(--el-border-color-lighter);
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
 }
-.drow:last-child {
-  border-bottom: none;
+.drow + .drow {
+  border-top: 1px dashed var(--border);
 }
-.dlabel span {
+.drow__label {
+  font-size: var(--text-sm);
   font-weight: 600;
-  font-size: 13px;
+  color: var(--ink-800);
 }
-.dhint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+.drow__hint {
+  font-size: 11px;
+  color: var(--ink-400);
   line-height: 1.5;
   margin-top: 2px;
-  max-width: 340px;
+  max-width: 420px;
 }
-.dinput {
+.drow__input {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  gap: var(--space-2);
+  flex: none;
 }
+
+/* ---------------------------------------------------------------- 右栏 */
+.eff {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.eff__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+}
+.eff__row--plain {
+  justify-content: space-between;
+}
+.eff__label {
+  width: 72px;
+  flex: none;
+  color: var(--ink-500);
+}
+.eff__bar {
+  flex: 1;
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: var(--ink-100);
+  overflow: hidden;
+}
+.eff__fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--brand-400, var(--brand-500));
+  opacity: 0.75;
+}
+.eff__num {
+  width: 34px;
+  flex: none;
+  text-align: right;
+  color: var(--ink-700);
+  font-variant-numeric: tabular-nums;
+}
+.eff__val {
+  color: var(--ink-800);
+  font-variant-numeric: tabular-nums;
+}
+.eff__sep {
+  height: 1px;
+  background: var(--border);
+  margin: var(--space-3) 0;
+}
+
 .note p {
-  margin: 0 0 10px;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--el-text-color-regular);
+  margin: 0 0 9px;
+  font-size: var(--text-xs);
+  line-height: 1.75;
+  color: var(--ink-600);
 }
 .note p:last-child {
   margin-bottom: 0;
+}
+.note b {
+  color: var(--ink-800);
+}
+
+@media (max-width: 1180px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

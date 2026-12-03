@@ -150,7 +150,8 @@ public class ChannelSendService {
      * 如果先发后落库，进程在两者之间崩掉就会丢记录，用户看到微信收到过、
      * 但系统里查不到 —— 这种"数据不一致"比"发了没发成"难排查得多。
      */
-    public HubMessage recordOutbound(Long sessionId, String text, SendResult result) {
+    /** 出站消息的公共部分：方向、类型、超长截断。截断规则必须两处一致。 */
+    private HubMessage buildOutbound(Long sessionId, String text) {
         HubMessage m = new HubMessage();
         m.setSessionId(sessionId);
         m.setDirection(HubMessage.DIR_OUT);
@@ -158,6 +159,30 @@ public class ChannelSendService {
         boolean truncated = text != null && text.length() > HubMessage.MAX_CONTENT;
         m.setContent(truncated ? text.substring(0, HubMessage.MAX_CONTENT) : text);
         m.setTruncated(truncated ? 1 : 0);
+        return m;
+    }
+
+    /**
+     * 记一条"按设计没有主动推送"的出站消息。
+     *
+     * <p>和 {@link #recordOutbound} 的区别是状态：那个方法的 result==null
+     * 会写成 FAILED + "未尝试发送"，而这里写 SKIPPED。
+     *
+     * <p>为什么非要分开：WeClaw 的 HTTP 模式不携带发送者标识，这种会话
+     * 我们本来就发不出去（回复随 HTTP 响应返回给网关），但它被记成
+     * "失败"之后，页面上和真正的发送失败一模一样地标红。用户看到一屏
+     * 红色会去查通道，而通道是好的 —— "查不出问题"比"有问题"更耗人。
+     */
+    public HubMessage recordSkipped(Long sessionId, String text, String reason) {
+        HubMessage m = buildOutbound(sessionId, text);
+        m.setSendStatus(HubMessage.SEND_SKIPPED);
+        m.setSendError(reason);
+        messageMapper.insert(m);
+        return m;
+    }
+
+    public HubMessage recordOutbound(Long sessionId, String text, SendResult result) {
+        HubMessage m = buildOutbound(sessionId, text);
         if (result == null) {
             m.setSendStatus(HubMessage.SEND_FAILED);
             m.setSendError("未尝试发送");
