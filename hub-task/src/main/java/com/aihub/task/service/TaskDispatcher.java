@@ -14,6 +14,7 @@ import com.aihub.task.entity.TaskAgent;
 import com.aihub.task.entity.TaskLog;
 import com.aihub.task.entity.TaskStatus;
 import com.aihub.task.entity.TaskStep;
+import com.aihub.task.dispatch.ReviewPlanner;
 import com.aihub.task.event.TaskOutcomeEvent;
 import com.aihub.task.mapper.HubTaskMapper;
 import com.aihub.task.mapper.TaskAgentMapper;
@@ -343,9 +344,15 @@ public class TaskDispatcher {
                 return;
             }
 
+            // 复核：中等以上任务在派发时挑了一个复核者，但此前全仓只有
+            // "写 hub_task_agent 记录"这一半，执行路径从没派过它 ——
+            // 库里三条复核记录停在 ASSIGNED，界面写着"复核者：X"实际没跑。
+            // 复核在编译测试通过之后、判 SUCCESS 之前做，结论并入执行报告。
+            String review = runReview(task, cwd, bo);
+
             taskService.transition(task, TaskStatus.SUCCESS);
             task.setFinishedAt(java.time.LocalDateTime.now());
-            task.setResultSummary(buildResultSummary(task, agent, lastRun, bo));
+            task.setResultSummary(buildResultSummary(task, agent, lastRun, bo, review));
             taskMapper.updateById(task);
             // 重试成功的任务，库里那条上一轮的错误信息必须抹掉。
             // updateById 对 null 字段是忽略的（FieldStrategy.NOT_NULL），
@@ -793,7 +800,86 @@ public class TaskDispatcher {
         }
     }
 
-    private String buildResultSummary(HubTask task, AgentRegistry agent, AgentRun lastRun, BuildOutcome bo) {
+    /**
+     * 让派发阶段挑出的复核者独立看一遍改动。
+     *
+     * <p>刻意做成"尽力而为"：复核者起不来、跑挂、超时，都只记日志并把原因写进报告，
+     * 不让任务因此失败。理由是主任务的成败已经由编译与测试这类客观判据决定了，
+     * 复核者是补充视角；它的结论是模型输出，没有可复核的证据链，
+     * 拿它去否掉一次编译测试都通过的任务，比不复核更糟。
+     *
+     * @return 复核结论（含失败原因）；无需复核或没派成功时返回 null
+     */
+    private String runReview(HubTask task, String cwd, BuildOutcome bo) {
+        ReviewPlanner.Plan plan;
+        try {
+            plan = ReviewPlanner.plan(task, taskAgentMapper.selectByTask(task.getId()),
+                    bo.result(), bo.testResult());
+        } catch (RuntimeException e) {
+            log.warn("任务 {} 准备复核时出错，跳过复核：{}", task.getTaskNo(), e.toString());
+            return null;
+        }
+        if (plan == null) {
+            return null;
+        }
+        AgentRegistry reviewer = agentMapper.selectById(plan.agentId());
+        if (reviewer == null) {
+            taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                    "复核者已被删除，跳过复核");
+            return null;
+        }
+        if (!AgentStatus.dispatchable(reviewer.getStatus())) {
+            // 复核者忙着别的任务时不排队等它——那会把已经做完的任务卡在这里。
+            taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                    "复核者 " + reviewer.getDisplayName() + " 当前为"
+                            + AgentStatus.label(reviewer.getStatus()) + "，本次跳过复核");
+            return null;
+        }
+
+        TaskAgent record = taskAgentMapper.selectByTaskAndRole(task.getId(), TaskAgent.ROLE_REVIEWER)
+                .stream().findFirst().orElse(null);
+        try {
+            taskService.log(task.getId(), TaskLog.TYPE_STATE,
+                    "开始复核：由 " + reviewer.getDisplayName() + "（" + reviewer.getAgentKey() + "）独立检查改动");
+            var session = executionService.createSession(reviewer.getAgentKey(), cwd,
+                    "任务 " + task.getTaskNo() + " 复核");
+            if (record != null) {
+                taskAgentMapper.updateSession(record.getId(), session.getId());
+                taskAgentMapper.updateStatus(record.getId(), TaskAgent.STATUS_RUNNING);
+            }
+            AgentRun run = executionService.startRun(session.getSessionKey(), plan.prompt());
+            taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已下发复核：" + run.getRunNo());
+            AgentRun finished = awaitRun(run.getId(), stepTimeoutMs());
+
+            boolean ok = finished != null && AgentRun.STATUS_SUCCESS.equals(finished.getStatus());
+            if (record != null) {
+                taskAgentMapper.updateStatus(record.getId(),
+                        ok ? TaskAgent.STATUS_DONE : TaskAgent.STATUS_FAILED);
+            }
+            if (!ok) {
+                String why = finished == null ? "未取得复核结果"
+                        : safe(finished.getError(), safe(finished.getStopReason(), "复核未成功"));
+                taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                        "复核未完成：" + why);
+                return "（复核未完成：" + why + "）";
+            }
+            String text = safe(finished.getOutput(), "").trim();
+            taskService.log(task.getId(), TaskLog.TYPE_AGENT,
+                    "复核完成，结论 " + text.length() + " 字");
+            return text.isBlank() ? "（复核者没有给出结论）" : text;
+        } catch (RuntimeException e) {
+            if (record != null) {
+                taskAgentMapper.updateStatus(record.getId(), TaskAgent.STATUS_FAILED);
+            }
+            log.warn("任务 {} 复核失败：{}", task.getTaskNo(), e.toString());
+            taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                    "复核异常，已跳过：" + e.getMessage());
+            return "（复核异常，已跳过：" + e.getMessage() + "）";
+        }
+    }
+
+    private String buildResultSummary(HubTask task, AgentRegistry agent, AgentRun lastRun, BuildOutcome bo,
+                                      String review) {
         StringBuilder sb = new StringBuilder();
         sb.append("任务 ").append(task.getTaskNo()).append(" 由 ").append(agent.getDisplayName())
                 .append("（").append(agent.getAgentKey()).append("）执行完成。\n");
@@ -808,6 +894,9 @@ public class TaskDispatcher {
                 .append("；").append(bo.diffStat()).append("。\n");
         if (lastRun != null && lastRun.getOutput() != null && !lastRun.getOutput().isBlank()) {
             sb.append("\nAgent 结论：").append(truncate(lastRun.getOutput().trim(), 1500));
+        }
+        if (review != null && !review.isBlank()) {
+            sb.append("\n\n独立复核：").append(truncate(review.trim(), 1500));
         }
         return sb.toString();
     }

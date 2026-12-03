@@ -11,6 +11,7 @@ import {
 } from '@/api/user'
 import { listWhitelist, bindWhitelistUser, listChannels, type ChannelUser } from '@/api/channel'
 import { useAuthStore } from '@/stores/auth'
+import { fmtAgo, fmtTimeSec } from '@/utils/time'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -522,7 +523,10 @@ const boundCount = computed(() => users.value.filter((u) => boundByUser.value.ge
         </el-table-column>
         <el-table-column label="最近登录" width="150">
           <template #default="{ row }">
-            <span v-if="row.lastLoginAt" class="num">{{ row.lastLoginAt }}</span>
+            <!-- 之前直接渲染 lastLoginAt，用户看到的是 2026-12-03T14:56:37.127 这种原文 -->
+            <el-tooltip v-if="row.lastLoginAt" :content="fmtTimeSec(row.lastLoginAt)" placement="top">
+              <span class="num">{{ fmtAgo(row.lastLoginAt) }}</span>
+            </el-tooltip>
             <span v-else class="dash">从未登录</span>
           </template>
         </el-table-column>

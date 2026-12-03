@@ -157,7 +157,7 @@
             </div>
             <div class="facts__row">
               <dt>最近心跳</dt>
-              <dd class="mono">{{ ov.lastHeartbeatAt || '—' }}</dd>
+              <dd class="mono">{{ fmtTime(ov.lastHeartbeatAt) }}</dd>
             </div>
           </template>
           <div v-if="ov.lastError" class="facts__row">
@@ -290,7 +290,11 @@
         <el-table-column prop="messageCount" label="消息数" width="84" align="right" />
         <el-table-column label="最近消息" width="168">
           <template #default="{ row }">
-            <span class="mono dim">{{ row.lastMessageAt || '—' }}</span>
+            <!-- 之前直接渲染 lastMessageAt，界面上是 2026-12-03T10:08:10.285 这种原文 -->
+            <el-tooltip v-if="row.lastMessageAt" :content="fmtTimeSec(row.lastMessageAt)" placement="top">
+              <span class="mono dim">{{ fmtAgo(row.lastMessageAt) }}</span>
+            </el-tooltip>
+            <span v-else class="dash">—</span>
           </template>
         </el-table-column>
       </el-table>
@@ -302,7 +306,7 @@
       <div v-for="m in messages" :key="m.id" class="msg" :class="m.direction === 'IN' ? 'msg--in' : 'msg--out'">
         <div class="msg__hd">
           <span class="msg__who">{{ m.direction === 'IN' ? '用户' : '小明' }}</span>
-          <span class="mono dim">{{ m.createdAt }}</span>
+          <span class="mono dim">{{ fmtTimeSec(m.createdAt) }}</span>
           <!--
             SENT 是正常；QUEUED 是进了待发箱；SKIPPED 是"按设计不主动推送"
             （比如 WeClaw 的 HTTP 模式拿不到发送者标识）。SKIPPED 不能用
