@@ -58,12 +58,70 @@ public class UserService {
 
     /** 用户列表，带角色码与角色名。密码哈希不出这个类。 */
     public List<Map<String, Object>> list() {
-        List<SysUser> users = userMapper.selectAllOrdered();
+        return list(null);
+    }
+
+    /**
+     * 按可见范围取用户列表。
+     *
+     * <p><b>口径</b>：团队长看全部；普通成员只看到自己。
+     *
+     * <p><b>为什么不给普通成员看全量</b>：这张表里有手机号、备注、角色、
+     * 最后登录时间 —— 一份完整的通讯录加权限清单。需求原话是
+     * 「admin 能看到当前环境的所有成员」，反过来说就是别人不该看到。
+     *
+     * <p><b>为什么不是"只能看自己"这种更严的做法</b>：成员要在
+     * 「绑定微信」「项目负责人」这类下拉里选到同事，一个也选不到会让人
+     * 以为系统坏了。所以列表按团队长 / 非团队长两档，而不是按"自己"硬切。
+     *
+     * @param viewerId 当前登录者；null（内部调用）按全量处理
+     */
+    public List<Map<String, Object>> list(Long viewerId) {
+        List<SysUser> users;
+        if (viewerId != null && !isTeamLead(viewerId)) {
+            SysUser self = userMapper.selectById(viewerId);
+            users = self == null ? List.of() : List.of(self);
+        } else {
+            users = userMapper.selectAllOrdered();
+        }
         List<Map<String, Object>> out = new ArrayList<>(users.size());
         for (SysUser u : users) {
             out.add(toView(u));
         }
         return out;
+    }
+
+    /**
+     * 这个人是不是团队长。
+     *
+     * <p>查不到一律按"不是"处理 —— 判定失败时给出更小的可见范围，
+     * 而不是更大的。
+     */
+    public boolean isTeamLead(Long userId) {
+        if (userId == null) {
+            return false;
+        }
+        SysUser u = userMapper.selectById(userId);
+        return u != null && Boolean.TRUE.equals(u.getTeamLead());
+    }
+
+    /** 设为 / 取消团队长。 */
+    @Transactional
+    public SysUser setTeamLead(Long id, boolean teamLead, Long operatorId) {
+        SysUser u = requireUser(id);
+        if (!teamLead && !isTeamLead(id)) {
+            return u;
+        }
+        if (!teamLead && id.equals(operatorId)) {
+            // 自己把自己从团队长降下来，页面上会立刻看不到成员列表 ——
+            // 而且如果他是最后一个团队长，就没人能再把团队打开
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "不能取消自己的团队长身份 —— 取消后会立刻看不到成员列表，也改不回来");
+        }
+        u.setTeamLead(teamLead);
+        userMapper.updateById(u);
+        log.info("用户 {}（id={}）团队长标记改为 {}", u.getUsername(), id, teamLead);
+        return u;
     }
 
     /** 单个用户详情。 */
@@ -320,6 +378,9 @@ public class UserService {
         m.put("phone", u.getPhone());
         m.put("remark", u.getRemark());
         m.put("status", u.getStatus());
+        // 用 Boolean.TRUE.equals 而不是直接放字段值：存量行在 V23 之前是 null，
+        // 直接放会让前端拿到 undefined，el-tag 的 v-if 判不出来
+        m.put("teamLead", Boolean.TRUE.equals(u.getTeamLead()));
         m.put("mustChangePassword", Boolean.TRUE.equals(u.getMustChangePassword()));
         m.put("lastLoginAt", u.getLastLoginAt());
         m.put("createdAt", u.getCreatedAt());

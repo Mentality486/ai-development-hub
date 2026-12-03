@@ -49,6 +49,18 @@ public class IdentityService {
     private final LlmProviderMapper providerMapper;
 
     /**
+     * 用户表。
+     *
+     * <p>只看一个字段：{@code team_lead}。团队长能看到全部项目，
+     * 普通成员只看到自己负责的与公共项目。
+     *
+     * <p>为什么在这里直接查而没有再抽一层"团队接口"：这个判断只有一个调用点、
+     * 一个字段，为它开一个跨模块接口是过度设计。而且 {@code sys_user} 和
+     * {@code IdentityService} 本来就在同一个模块里，不存在循环依赖。
+     */
+    private final com.aihub.system.mapper.SysUserMapper userMapper;
+
+    /**
      * 记忆召回器。
      *
      * <p>用 {@code ObjectProvider} 而不是直接注入：hub-memory 是可选模块，
@@ -69,12 +81,14 @@ public class IdentityService {
                            LlmModelOptionMapper modelOptionMapper,
                            LlmProviderMapper providerMapper,
                            ObjectProvider<MemoryRecaller> memoryRecaller,
-                           ObjectProvider<ProjectDigest> projectDigest) {
+                           ObjectProvider<ProjectDigest> projectDigest,
+                           com.aihub.system.mapper.SysUserMapper userMapper) {
         this.identityMapper = identityMapper;
         this.modelOptionMapper = modelOptionMapper;
         this.providerMapper = providerMapper;
         this.memoryRecaller = memoryRecaller;
         this.projectDigest = projectDigest;
+        this.userMapper = userMapper;
     }
 
     /** 当前在用的身份。库还没初始化时返回 null，调用方要判空。 */
@@ -626,7 +640,10 @@ public class IdentityService {
         // 项目清单：放在 Agent 清单之前 —— 先知道"给谁干活"，再知道"谁能干"。
         // 这一段曾经完全缺失，导致用户在微信里问"你知道 mgiot-pms 项目吗"，
         // 小明如实回答"没有任何记录"，而项目其实就注册在库里的第一行。
-        String projects = projectDigestText();
+        //
+        // 现在按人裁剪：成员只看到自己负责的与公共项目。全量清单会让成员的小明
+        // 以为自己也能改别人的仓库，而派活是照着这份清单挑项目的。
+        String projects = projectDigestText(id == null ? null : id.getUserId());
         if (!projects.isBlank()) {
             sb.append("\n【你负责的项目】\n");
             sb.append("这些是登记在册、你有权调度的项目。");
@@ -683,8 +700,10 @@ public class IdentityService {
      * 这里不吞掉"没有项目"和"读失败"的区别，两种情况调用方看到的是同一种
      * 空串，但措辞上都会落进"目前没有在用的项目"分支，这是刻意的：
      * 读失败时最坏结果是小明说"没登记项目"，比让它编一个项目安全。
+     *
+     * @param userId 身份归属的用户；null 表示系统级兜底身份，取全量清单
      */
-    private String projectDigestText() {
+    private String projectDigestText(Long userId) {
         if (projectDigest == null) {
             return "";
         }
@@ -693,11 +712,34 @@ public class IdentityService {
             if (d == null) {
                 return "";
             }
-            String s = d.digest();
+            // 团队长看全部项目。这个判断必须和项目中心页面用同一套口径
+            // （HubProject.ownerUserId 的注释里写了），否则会出现
+            // "页面上看不到、小明的提示词里却有"这种自相矛盾。
+            String s = isTeamLead(userId) ? d.digest() : d.digest(userId);
             return s == null ? "" : s;
         } catch (Exception e) {
             log.warn("拼装项目清单失败，本次提示词不带项目列表：{}", e.getMessage());
             return "";
+        }
+    }
+
+    /**
+     * 这个人是不是团队长。
+     *
+     * <p>查不到、userId 为 null、字段为 null 一律按"不是"处理。宁可少给一点
+     * 可见范围，也不要在身份查不清的时候给出超出授权的视野 —— 多看到一个
+     * 项目，代价是小明可能把活派到别人的仓库里。
+     */
+    public boolean isTeamLead(Long userId) {
+        if (userId == null || userMapper == null) {
+            return false;
+        }
+        try {
+            com.aihub.system.entity.SysUser u = userMapper.selectById(userId);
+            return u != null && Boolean.TRUE.equals(u.getTeamLead());
+        } catch (RuntimeException e) {
+            log.warn("判断用户 {} 是否团队长失败，按普通成员处理：{}", userId, e.getMessage());
+            return false;
         }
     }
 

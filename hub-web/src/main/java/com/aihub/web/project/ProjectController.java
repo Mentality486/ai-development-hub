@@ -30,16 +30,31 @@ public class ProjectController {
 
     private final ProjectService projectService;
     private final com.aihub.system.audit.AuditService audit;
+    private final com.aihub.system.user.UserService userService;
 
     public ProjectController(ProjectService projectService,
-                             com.aihub.system.audit.AuditService audit) {
+                             com.aihub.system.audit.AuditService audit,
+                             com.aihub.system.user.UserService userService) {
         this.projectService = projectService;
         this.audit = audit;
+        this.userService = userService;
     }
 
+    /**
+     * 项目列表。
+     *
+     * <p>团队长看全部；普通成员看"自己负责的 + 公共的"。口径与
+     * {@code IdentityService.projectDigestText} 完全一致 —— 两处必须是同一套判断，
+     * 否则会出现「页面上看不到、小明的提示词里却有」这种自相矛盾：
+     * 用户看不见那个项目，小明却能拿它去开 worktree。
+     */
     @GetMapping
     public R<List<HubProject>> list() {
-        return R.ok(projectService.list());
+        Long me = com.aihub.web.security.WhoAmI.userId();
+        if (me == null || userService.isTeamLead(me)) {
+            return R.ok(projectService.list());
+        }
+        return R.ok(projectService.listForUser(me));
     }
 
     @GetMapping("/{id}")
@@ -98,6 +113,48 @@ public class ProjectController {
     public R<Void> setConfig(@PathVariable Long id, @RequestBody ConfigRequest req) {
         projectService.setConfig(id, req.key(), req.value(), req.type(), req.description());
         return R.ok(null, "已保存");
+    }
+
+    /**
+     * 改项目负责人。
+     *
+     * <p>body 里 {@code ownerUserId} 传 null 表示收回成公共项目 ——
+     * 用 {@code @RequestBody Map} 而不是 record，正是为了能区分
+     * "没传这个字段"和"明确传了 null"：前者不该把归属清掉。
+     */
+    @PostMapping("/{id}/owner")
+    public R<HubProject> setOwner(@PathVariable Long id, @RequestBody Map<String, Object> req) {
+        // 只有团队长能改归属。
+        //
+        // 光靠 project:manage 不够：OPERATOR 也有这个权限，于是任何成员都能
+        // 把任意项目改到自己名下 —— 归属本身就是可见范围的开关，能改归属
+        // 等于能给自己发权限。实测过：李卓壮（OPERATOR）一次 POST 就把
+        // 项目 1 的负责人改成了自己。
+        Long me = com.aihub.web.security.WhoAmI.userId();
+        if (me == null || !userService.isTeamLead(me)) {
+            throw new com.aihub.common.BusinessException(
+                    com.aihub.common.ErrorCode.FORBIDDEN,
+                    "只有团队长能改项目负责人。需要把某个项目交给你负责，请找团队长。");
+        }
+        Long owner = null;
+        if (req.containsKey("ownerUserId") && req.get("ownerUserId") != null) {
+            Object v = req.get("ownerUserId");
+            if (v instanceof Number n) {
+                owner = n.longValue();
+            } else {
+                try {
+                    owner = Long.valueOf(String.valueOf(v).trim());
+                } catch (NumberFormatException e) {
+                    throw new com.aihub.common.BusinessException(
+                            com.aihub.common.ErrorCode.PARAM_INVALID,
+                            "负责人 id 不是合法的数字：" + v);
+                }
+            }
+        }
+        HubProject p = projectService.setOwner(id, owner);
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_PROJECT, p.getProjectNo(),
+                "项目 " + p.getName() + " 的负责人改为 " + (owner == null ? "公共（所有人可用）" : owner));
+        return R.ok(p, owner == null ? "已收回为公共项目" : "已指定负责人");
     }
 
     @DeleteMapping("/{id}/configs/{key}")

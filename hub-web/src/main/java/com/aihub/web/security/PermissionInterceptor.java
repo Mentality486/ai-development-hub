@@ -31,7 +31,13 @@ public class PermissionInterceptor implements HandlerInterceptor {
     private static final Map<String, String[]> RULES = new LinkedHashMap<>();
 
     static {
-        RULES.put("/api/users", new String[]{"user:view", "user:manage"});
+        // 读不设权限门槛，写才要 user:manage。
+        //
+        // 读之所以放开：列表本身已经按可见范围裁剪（团队长看全部、成员只看自己，
+        // 见 UserService.list(viewerId)），单条详情在 UserController.detail 里
+        // 另有归属校验。而 OPERATOR 角色本来就没有 user:view —— 保持要求的话，
+        // 成员打开「用户与角色」直接 403，连自己都看不到，页面上表现为整页报错。
+        RULES.put("/api/users", new String[]{null, "user:manage"});
         RULES.put("/api/agents", new String[]{"agent:view", "agent:manage"});
         RULES.put("/api/agent-runs", new String[]{"agent:view", "agent:execute"});
         RULES.put("/api/tasks", new String[]{"task:view", "task:operate"});

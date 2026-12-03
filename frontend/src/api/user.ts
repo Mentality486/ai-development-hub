@@ -7,6 +7,8 @@ export interface HubUser {
   phone?: string
   remark?: string
   status: 'ACTIVE' | 'DISABLED'
+  /** 是否团队长：能看到团队全部成员与全部项目。后端 V23 起才有这个字段。 */
+  teamLead?: boolean
   mustChangePassword: boolean
   lastLoginAt?: string
   createdAt?: string
@@ -38,6 +40,8 @@ export interface Me {
   roleCodes: string[]
   permissions: string[]
   admin: boolean
+  /** 团队长。前端据此决定「用户与角色」页是列全团队还是只列自己。 */
+  teamLead?: boolean
 }
 
 /** 注意：http 的 baseURL 已经是 /api，路径不能再带 /api 前缀。 */
@@ -67,6 +71,16 @@ export const resetUserPassword = (id: number) =>
   http.post<{ username: string; tempPassword: string }>(`/users/${id}/reset-password`)
 
 export const deleteUser = (id: number) => http.delete(`/users/${id}`)
+
+/**
+ * 设为 / 取消团队长。
+ *
+ * 单独一个接口而不是并进 updateUser：这是授权变更，不是改备注。
+ * 混进资料表单里，一次手滑保存就把一个人的可见范围放大到全团队，
+ * 而页面上只体现为一个勾选框。
+ */
+export const setUserTeamLead = (id: number, teamLead: boolean) =>
+  http.post(`/users/${id}/team-lead`, { teamLead })
 
 export const changeOwnPassword = (oldPassword: string, newPassword: string) =>
   http.post('/users/change-password', { oldPassword, newPassword })

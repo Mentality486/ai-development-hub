@@ -58,7 +58,7 @@ class IdentityServicePathTest {
     // 注意这里必须只有一个构造器。曾经为了"不打扰既有调用点"保留了一个四参重载，
     // 结果 Spring 面对两个构造器又都没有 @Autowired，直接判定"没有默认构造器"启动失败 ——
     // 编译期全绿、单测全绿，只有真正启动才炸。少一个构造器比少一次启动事故便宜。
-    private final IdentityService service = new IdentityService(null, null, null, null, null);
+    private final IdentityService service = new IdentityService(null, null, null, null, null, null);
 
     @Test
     @DisplayName("身份目录下的文件允许写")
@@ -168,7 +168,7 @@ class IdentityServicePathTest {
         org.mockito.Mockito.when(mapper.selectSystemDefault()).thenReturn(null);
         org.mockito.Mockito.when(mapper.selectEarliestActive()).thenReturn(earliest);
 
-        IdentityService svc = new IdentityService(mapper, null, null, null, null);
+        IdentityService svc = new IdentityService(mapper, null, null, null, null, null);
         HubIdentity got = svc.current();
         assertNotNull(got, "systemDefault 为空时必须退回 earliestActive，不能返回 null");
         assertEquals("group/never-stuck", got.getLlmModel());
@@ -181,7 +181,7 @@ class IdentityServicePathTest {
         org.mockito.Mockito.when(mapper.selectSystemDefault()).thenReturn(null);
         org.mockito.Mockito.when(mapper.selectEarliestActive()).thenReturn(null);
 
-        IdentityService svc = new IdentityService(mapper, null, null, null, null);
+        IdentityService svc = new IdentityService(mapper, null, null, null, null, null);
         assertNull(svc.current(), "库还没初始化时要返回 null，让调用方判空，而不是崩在启动路径上");
     }
 }

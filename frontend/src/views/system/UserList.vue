@@ -2,10 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { User, UserFilled, Lock, Plus, RefreshLeft } from '@element-plus/icons-vue'
+import { User, UserFilled, Lock, Plus, RefreshLeft, ArrowDown } from '@element-plus/icons-vue'
 import {
   listUsers, listRoles, listPermissions, createUser, updateUser,
-  setUserStatus, resetUserPassword, deleteUser,
+  setUserStatus, resetUserPassword, deleteUser, setUserTeamLead,
   createRole, updateRole, deleteRole,
   type HubUser, type HubRole, type HubPermission
 } from '@/api/user'
@@ -248,6 +248,33 @@ async function toggleStatus(u: HubUser) {
   }
 }
 
+/**
+ * 设为 / 取消团队长。
+ *
+ * 特意加一步确认：这个操作改的是可见范围，不是资料。取消之后那个人
+ * 立刻只能看到自己，页面上不会有任何"刚才发生了什么"的痕迹。
+ */
+async function toggleTeamLead(u: HubUser) {
+  const next = !u.teamLead
+  try {
+    await ElMessageBox.confirm(
+      next
+        ? `把「${u.username}」设为团队长？他之后能看到团队全部成员与全部项目。`
+        : `取消「${u.username}」的团队长身份？取消后他只能看到自己，以及归他负责的项目。`,
+      next ? '设为团队长' : '取消团队长',
+      { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' })
+  } catch {
+    return
+  }
+  try {
+    await setUserTeamLead(u.id, next)
+    ElMessage.success(next ? '已设为团队长' : '已取消团队长')
+    await reload()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
+}
+
 async function doReset(u: HubUser) {
   try {
     await ElMessageBox.confirm(
@@ -398,6 +425,7 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
               <el-icon><User /></el-icon>
               <span>{{ row.username }}</span>
               <el-tag v-if="row.id === auth.userId" size="small" type="success" effect="plain">我</el-tag>
+              <el-tag v-if="row.teamLead" size="small" type="warning" effect="plain">团队长</el-tag>
             </div>
           </template>
         </el-table-column>
@@ -448,25 +476,34 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
             <span class="muted">{{ row.lastLoginAt || '从未登录' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="330" fixed="right">
+        <!--
+          操作列：高频的两个（编辑、绑定微信）留在外面，其余收进「更多」。
+          六个按钮平铺要 390px，表格本身才 1500px 出头，结果把「状态」列
+          挤得只剩半个「启」字 —— 列宽在这里不是排版偏好，是能不能读的问题。
+        -->
+        <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :disabled="!canManage" @click="openEdit(row)">编辑</el-button>
             <el-button link type="primary" :disabled="!canManage" @click="openBind(row)">绑定微信</el-button>
-            <el-button
-              link
-              type="primary"
-              :disabled="!canManage || row.id === auth.userId"
-              :title="row.id === auth.userId ? '不能停用自己的账号 —— 停用后就没人能把你改回来了' : ''"
-              @click="toggleStatus(row)"
-            >
-              {{ row.status === 'ACTIVE' ? '停用' : '启用' }}
-            </el-button>
-            <el-button link type="warning" :icon="Lock" :disabled="!canManage" @click="doReset(row)">
-              重置密码
-            </el-button>
-            <el-button link type="danger" :disabled="!canManage || row.id === auth.userId" @click="doDelete(row)">
-              删除
-            </el-button>
+            <el-dropdown trigger="click" @command="(c: string) => onMoreAction(c, row)">
+              <el-button link type="primary" :disabled="!canManage" style="margin-left: 8px">
+                更多<el-icon style="margin-left: 2px"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="teamLead" :disabled="row.id === auth.userId">
+                    {{ row.teamLead ? '取消团队长' : '设为团队长' }}
+                  </el-dropdown-item>
+                  <el-dropdown-item command="status" :disabled="row.id === auth.userId">
+                    {{ row.status === 'ACTIVE' ? '停用账号' : '启用账号' }}
+                  </el-dropdown-item>
+                  <el-dropdown-item command="reset" divided>重置密码</el-dropdown-item>
+                  <el-dropdown-item command="delete" :disabled="row.id === auth.userId" divided>
+                    删除账号
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>

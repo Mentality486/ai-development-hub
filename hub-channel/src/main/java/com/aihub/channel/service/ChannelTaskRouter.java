@@ -61,6 +61,14 @@ public class ChannelTaskRouter {
     private final com.aihub.channel.mapper.ChannelSessionMapper sessionMapper;
 
     /**
+     * 用户表。
+     *
+     * <p>只用来看一个字段：{@code team_lead}。团队长能用全部项目，
+     * 普通成员只能用自己负责的与公共的。
+     */
+    private final com.aihub.system.mapper.SysUserMapper userMapper;
+
+    /**
      * 默认项目编号（{@code hub_project.project_no}）。
      *
      * <p>仅在"会话还没锚定项目、这句话里也没提项目、且确实只有一个 ACTIVE 项目"时
@@ -75,7 +83,8 @@ public class ChannelTaskRouter {
                              WorktreeService worktreeService,
                              HubProjectMapper projectMapper,
                              com.aihub.agent.mapper.AgentRegistryMapper agentMapper,
-                             com.aihub.channel.mapper.ChannelSessionMapper sessionMapper) {
+                             com.aihub.channel.mapper.ChannelSessionMapper sessionMapper,
+                             com.aihub.system.mapper.SysUserMapper userMapper) {
         this.commandService = commandService;
         this.taskService = taskService;
         this.dispatcher = dispatcher;
@@ -83,6 +92,7 @@ public class ChannelTaskRouter {
         this.projectMapper = projectMapper;
         this.agentMapper = agentMapper;
         this.sessionMapper = sessionMapper;
+        this.userMapper = userMapper;
     }
 
     /**
@@ -148,7 +158,7 @@ public class ChannelTaskRouter {
         if (session == null || text == null || text.isBlank()) {
             return null;
         }
-        List<HubProject> active = projectMapper.selectActive();
+        List<HubProject> active = visibleProjects(session);
         HubProject p = matchByName(active, text);
         if (p == null) {
             return null;
@@ -185,9 +195,17 @@ public class ChannelTaskRouter {
      * 而不是靠时间差碰运气。
      */
     private Routed createTask(ChannelSession session, String text) {
+        // 先看这句话有没有点名"在册但不归这个人管"的项目。
+        // 必须排在 resolveProject 之前 —— 后面那条"只有一个可见项目就直接用"
+        // 的兜底会把它盖过去：用户说"在能耗平台里改登录"，而他名下只有 PMS，
+        // 于是任务会开在 PMS 的仓库里。这比拒绝危险得多，而测试正是抓住它的地方。
+        HubProject invisible = matchInvisible(session, text);
+        if (invisible != null) {
+            return refuseForeignProject(session, invisible);
+        }
         HubProject project = resolveProject(session, text);
         if (project == null) {
-            return askWhichProject();
+            return askWhichProject(session);
         }
         // 这句话点名了项目，就把会话锚上去：下一句"再改一下"不用重复项目名。
         // 只有"从别处认出来的"才绑（见 resolveProject 的 matched 标记），
@@ -366,7 +384,7 @@ public class ChannelTaskRouter {
      * 反问一句的代价，比在错误仓库里改完要小得多。
      */
     private HubProject resolveProject(ChannelSession session, String text) {
-        List<HubProject> active = projectMapper.selectActive();
+        List<HubProject> active = visibleProjects(session);
         if (active.isEmpty()) {
             return null;
         }
@@ -470,11 +488,11 @@ public class ChannelTaskRouter {
      *
      * <p>不带"我猜你要的是 XX"这种半吊子建议 —— 猜错就会在错误仓库里动刀。
      */
-    private Routed askWhichProject() {
-        List<HubProject> active = projectMapper.selectActive();
+    private Routed askWhichProject(ChannelSession session) {
+        List<HubProject> active = visibleProjects(session);
         if (active.isEmpty()) {
             return new Routed(Kind.QUERY,
-                    "我理解这是要干活，但项目中心里还没有任何在用的项目。\n"
+                    "我理解这是要干活，但你能用的项目里还没有任何在用的项目。\n"
                             + "请先在「项目中心」登记一个项目（工作目录必须是 WSL Linux 原生路径），"
                             + "再告诉我做什么。", null);
         }
@@ -491,6 +509,124 @@ public class ChannelTaskRouter {
         sb.append("\n你可以直接说「在 ").append(safe(active.get(0).getName(), "第一个")).append(" 里……」，");
         sb.append("我记住之后，这段对话后面就不用再重复项目名了。");
         return new Routed(Kind.QUERY, sb.toString(), null);
+    }
+
+    /**
+     * 这个会话能用哪些项目。
+     *
+     * <p>口径与 {@code IdentityService} 的项目清单、项目中心列表完全一致：
+     * 团队长看全部，普通成员看"自己负责的 + 公共的"。
+     *
+     * <p><b>为什么必须一致</b>：这三处只要有一处放宽，就会出现
+     * "页面上看不到、微信里却能派过去"—— 用户的授权边界变成了摆设。
+     * 反过来只要有一处收紧，就会看到"小明说没有这个项目，可页面上明明有"。
+     *
+     * <p><b>为什么不在会话上存"能看哪些项目"</b>：会话的生命周期比授权长得多。
+     * 一个人今天不是团队长、明天升了，旧会话里缓存的清单就是错的，
+     * 而且错得很隐蔽 —— 只有他换到新项目上才会发现。
+     */
+    private List<HubProject> visibleProjects(ChannelSession session) {
+        Long userId = session == null ? null : session.getUserId();
+        if (userId == null) {
+            // 没绑系统账号的微信（或 WeClaw 推断出来的身份）：只给公共项目。
+            // 这类身份背后没有一个真实的人，"他能改哪个仓库"没有依据，
+            // 所以只给所有人都能用的那些。
+            return publicProjects();
+        }
+        try {
+            if (teamLeadOf(userId)) {
+                return projectMapper.selectActive();
+            }
+            return projectMapper.selectActiveForUser(userId);
+        } catch (RuntimeException e) {
+            log.warn("读取会话 {} 可用项目失败：{}", session.getId(), e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 没绑账号时能看到的项目：只有公共的（owner_user_id 为 NULL）。 */
+    private List<HubProject> publicProjects() {
+        try {
+            return projectMapper.selectActive().stream()
+                    .filter(p -> p.getOwnerUserId() == null)
+                    .toList();
+        } catch (RuntimeException e) {
+            log.warn("读取公共项目失败：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 这句话点名的项目里，有哪些是"在册但不归这个人管"的。
+     *
+     * <p>单独查一次全量而不是复用 {@link #visibleProjects}：这一趟专门用来
+     * 区分"压根没有这个项目"和"有这个项目但你无权用"——
+     * 不区分的话，用户看到的回复永远是"不确定要改哪个项目"，
+     * 他会以为是系统没认出来，于是反复换说法，而真正的原因是权限。
+     */
+    private HubProject matchInvisible(ChannelSession session, String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            List<HubProject> all = projectMapper.selectActive();
+            HubProject hit = matchByName(all, text);
+            if (hit == null) {
+                return null;
+            }
+            for (HubProject p : visibleProjects(session)) {
+                if (p.getId().equals(hit.getId())) {
+                    return null; // 其实看得到，说明是别的原因没选它
+                }
+            }
+            return hit;
+        } catch (RuntimeException e) {
+            log.warn("检查项目归属失败：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 认出了项目但不归这个人管时的回话。
+     *
+     * <p><b>为什么明说不给而不是含糊过去</b>：含糊的话用户会以为是自己没说清，
+     * 一直换说法；说明白了，他知道该找谁，也知道系统确实有这个项目。
+     */
+    private Routed refuseForeignProject(ChannelSession session, HubProject project) {
+        log.warn("会话 {}（用户 {}）点名了不归自己的项目 {}，已拒绝",
+                session == null ? null : session.getId(),
+                session == null ? null : session.getUserId(), project.getId());
+        StringBuilder sb = new StringBuilder();
+        sb.append("「").append(safe(project.getName(), project.getProjectNo()))
+                .append("」不归你负责，我不能在这个仓库里动手。\n");
+        List<HubProject> mine = visibleProjects(session);
+        if (mine.isEmpty()) {
+            sb.append("你名下现在也没有可用的项目。需要的话请团队长在「项目中心」把这个项目指给你，"
+                    + "或者注册一个你自己的项目。");
+        } else {
+            sb.append("你能用的是：\n");
+            for (HubProject p : mine) {
+                sb.append("· ").append(safe(p.getName(), p.getProjectNo()))
+                        .append(" — ").append(safe(p.getLocalPath(), "未设置路径")).append("\n");
+            }
+        }
+        return new Routed(Kind.QUERY, sb.toString(), null);
+    }
+    /**
+     * 这个人是不是团队长。
+     *
+     * <p>查 {@code sys_user.team_lead}。这里没有走 {@code UserService}：
+     * hub-channel 依赖 hub-system，本身就能用它的 mapper，而多绕一层的
+     * 唯一好处是复用三行判断，代价是多一个跨模块耦合点。
+     */
+    private boolean teamLeadOf(Long userId) {
+        try {
+            com.aihub.system.entity.SysUser u = userMapper.selectById(userId);
+            return u != null && Boolean.TRUE.equals(u.getTeamLead());
+        } catch (RuntimeException e) {
+            log.warn("判断用户 {} 是否团队长失败，按普通成员处理：{}", userId, e.getMessage());
+            return false;
+        }
     }
 
     /**

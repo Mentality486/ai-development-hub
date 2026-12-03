@@ -15,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -49,13 +50,19 @@ class ChannelTaskRouterProjectTest {
     private final HubProjectMapper projectMapper = mock(HubProjectMapper.class);
     private final AgentRegistryMapper agentMapper = mock(AgentRegistryMapper.class);
     private final ChannelSessionMapper sessionMapper = mock(ChannelSessionMapper.class);
+    private final com.aihub.system.mapper.SysUserMapper userMapper =
+            mock(com.aihub.system.mapper.SysUserMapper.class);
 
     private ChannelTaskRouter router;
 
     @BeforeEach
     void setUp() {
         router = new ChannelTaskRouter(commandService, taskService, dispatcher,
-                worktreeService, projectMapper, agentMapper, sessionMapper);
+                worktreeService, projectMapper, agentMapper, sessionMapper, userMapper);
+        // 默认所有用例都跑在"团队长"视角下 —— 下面那些项目判定用例讲的是
+        // "多个项目之间怎么选"，不是"这个人能看哪些项目"。可见性单独有
+        // 自己的用例（teamLeadSeesEveryProject / memberOnlySeesOwnAndPublic）。
+        when(userMapper.selectById(anyLong())).thenReturn(null);
         when(commandService.detect(anyString()))
                 .thenReturn(new CommandService.IntentResult(
                         CommandService.Intent.CREATE_TASK, "命中动作词：修改", "改一下登录"));
@@ -255,5 +262,105 @@ class ChannelTaskRouterProjectTest {
         assertNotNull(r.projectId());
         assertEquals(1L, r.projectId());
         verify(sessionMapper).bindProject(anyLong(), org.mockito.ArgumentMatchers.eq(1L));
+    }
+
+    // ------------------------------------------------------------ 按人裁剪项目
+
+    private static ChannelSession memberSession(long userId, Long projectId) {
+        ChannelSession s = session(projectId);
+        s.setUserId(userId);
+        return s;
+    }
+
+    private static com.aihub.system.entity.SysUser user(long id, boolean teamLead) {
+        com.aihub.system.entity.SysUser u = new com.aihub.system.entity.SysUser();
+        u.setId(id);
+        u.setTeamLead(teamLead);
+        return u;
+    }
+
+    @Test
+    @DisplayName("普通成员只能派自己负责的项目与公共项目，别人的仓库认不出来")
+    void memberOnlySeesOwnAndPublic() {
+        // 1 号是公用的（owner 为 null），2 号归别人
+        HubProject shared = project(1L, "PMS", "明景 PMS", "/p/mgiot-pms");
+        HubProject others = project(2L, "ENERGY", "能耗平台", "/p/energy");
+        others.setOwnerUserId(99L);
+        when(projectMapper.selectActive()).thenReturn(List.of(shared, others));
+        when(projectMapper.selectActiveForUser(7L)).thenReturn(List.of(shared));
+        when(userMapper.selectById(7L)).thenReturn(user(7L, false));
+
+        // 明确点别人的项目名：认不出来 → 反问，不能把它当可用项目
+        var r = router.route(memberSession(7L, null), "在能耗平台里改一下登录");
+
+        assertEquals(ChannelTaskRouter.Kind.QUERY, r.kind(), "别人的项目不该被认出来");
+        verify(worktreeService, never()).create(anyString(), anyString(), any(), anyBoolean());
+        verify(taskService, never()).create(any());
+        // 用户自己说的项目名可以复述（否认"我认不出"这个误解），
+        // 但不能把别人的其它项目当成候选列出来 —— 那才是泄露清单
+        assertTrue(r.reply().contains("不归你负责"),
+                "要说清是权限问题，而不是含糊地说认不出：" + r.reply());
+        assertFalse(r.reply().contains("/p/energy"),
+                "不能把别人项目的路径念出来：" + r.reply());
+        assertTrue(r.reply().contains("明景 PMS"),
+                "要列出现在确实能用的项目，否则用户不知道下一步怎么说：" + r.reply());
+    }
+
+    @Test
+    @DisplayName("普通成员派自己的项目正常")
+    void memberCanDispatchOwnProject() {
+        HubProject mine = project(2L, "ENERGY", "能耗平台", "/p/energy");
+        mine.setOwnerUserId(7L);
+        when(projectMapper.selectActive()).thenReturn(List.of(mine));
+        when(projectMapper.selectActiveForUser(7L)).thenReturn(List.of(mine));
+        when(userMapper.selectById(7L)).thenReturn(user(7L, false));
+        when(worktreeService.create(anyString(), anyString(), any(), anyBoolean()))
+                .thenReturn(new WorktreeService.WorktreeResult("/w/t7", "task/t7", "/p/energy"));
+        var task = new com.aihub.task.entity.HubTask();
+        task.setTaskNo("TASK-7");
+        task.setStatus(com.aihub.task.entity.TaskStatus.QUEUED);
+        when(taskService.create(any())).thenReturn(task);
+
+        var r = router.route(memberSession(7L, null), "能耗平台里的登录改一下");
+
+        assertEquals(ChannelTaskRouter.Kind.TASK, r.kind());
+        verify(worktreeService).create(org.mockito.ArgumentMatchers.eq("/p/energy"),
+                anyString(), any(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("团队长能用全部项目，包括别人负责的")
+    void teamLeadSeesEveryProject() {
+        HubProject others = project(2L, "ENERGY", "能耗平台", "/p/energy");
+        others.setOwnerUserId(99L);
+        when(projectMapper.selectActive()).thenReturn(List.of(others));
+        when(userMapper.selectById(1L)).thenReturn(user(1L, true));
+        when(worktreeService.create(anyString(), anyString(), any(), anyBoolean()))
+                .thenReturn(new WorktreeService.WorktreeResult("/w/t8", "task/t8", "/p/energy"));
+        var task = new com.aihub.task.entity.HubTask();
+        task.setTaskNo("TASK-8");
+        task.setStatus(com.aihub.task.entity.TaskStatus.QUEUED);
+        when(taskService.create(any())).thenReturn(task);
+
+        var r = router.route(memberSession(1L, null), "能耗平台里的登录改一下");
+
+        assertEquals(ChannelTaskRouter.Kind.TASK, r.kind(), "团队长要能派别人负责的项目");
+        // 不能去查"按人裁剪"的那个查询 —— 团队长走的是全量
+        verify(projectMapper, never()).selectActiveForUser(1L);
+    }
+
+    @Test
+    @DisplayName("没绑系统账号的微信只能用公共项目")
+    void anonymousSessionOnlyGetsPublicProjects() {
+        HubProject shared = project(1L, "PMS", "明景 PMS", "/p/mgiot-pms");
+        HubProject others = project(2L, "ENERGY", "能耗平台", "/p/energy");
+        others.setOwnerUserId(99L);
+        when(projectMapper.selectActive()).thenReturn(List.of(shared, others));
+
+        // session.getUserId() 为 null，走 publicProjects()
+        var r = router.route(session(null), "在能耗平台里改一下登录");
+
+        assertEquals(ChannelTaskRouter.Kind.QUERY, r.kind());
+        verify(taskService, never()).create(any());
     }
 }

@@ -33,12 +33,27 @@ public interface ProjectDigest {
     String digest();
 
     /**
+     * 某个用户看得到的项目清单（自己负责的 + 公共的）。
+     *
+     * <p>需求原话是「每个成员负责的项目不同」。如果所有人都拿到全量清单，
+     * 成员的小明会以为 B 项目也是自己能派的，进而把一个改动开在别人的仓库里 ——
+     * 而这正是项目归属要防的事。
+     *
+     * @param userId 系统用户 id；null 表示没有登录态（如 /v1 共享口令），
+     *               此时按"公共项目"处理，不泄露任何人的私有项目
+     */
+    String digest(Long userId);
+
+    /**
      * 当前 ACTIVE 的项目，供路由判"这句话说的是哪个项目"。
      *
      * <p>返回结构化数据而不是文本，因为路由需要拿名字和路径做匹配，
      * 而不是念给人听。
      */
     List<ProjectBrief> activeProjects();
+
+    /** 某个用户能用的 ACTIVE 项目。口径与 {@link #digest(Long)} 一致。 */
+    List<ProjectBrief> activeProjects(Long userId);
 
     /** 路由用的项目摘要。只带匹配与展示需要的字段，不把整张表搬过来。 */
     record ProjectBrief(Long id, String projectNo, String name,
@@ -53,7 +68,17 @@ public interface ProjectDigest {
         }
 
         @Override
+        public String digest(Long userId) {
+            return "";
+        }
+
+        @Override
         public List<ProjectBrief> activeProjects() {
+            return List.of();
+        }
+
+        @Override
+        public List<ProjectBrief> activeProjects(Long userId) {
             return List.of();
         }
     };

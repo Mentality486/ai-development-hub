@@ -62,6 +62,20 @@ public class HubProject {
     /** ACTIVE / ARCHIVED */
     private String status;
 
+    /**
+     * 负责这个项目的系统用户（sys_user.id）。NULL = 公共项目，所有人都能用。
+     *
+     * <p><b>为什么允许为空</b>：存量项目全是 NULL，升级后行为不变 ——
+     * 所有人在项目中心里看到的还是原来那一行。比"升级时猜一个负责人"安全得多：
+     * 猜错会让真正在用的人凭空丢掉项目，而这种错误不会报错，只会表现为
+     * "我的项目怎么没了"。
+     *
+     * <p><b>谁能看见什么</b>：团队长看全部；普通成员看"自己负责的 + 公共的"。
+     * 这个口径同时作用于项目中心页面和小明的项目清单提示词 —— 两处必须是
+     * 同一套判断，否则会出现"页面上看不到、小明的提示词里却有"这种自相矛盾。
+     */
+    private Long ownerUserId;
+
     private Integer taskTotal;
 
     private Integer taskSuccess;

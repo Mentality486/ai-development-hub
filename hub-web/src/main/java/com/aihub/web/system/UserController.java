@@ -79,6 +79,9 @@ public class UserController {
         body.put("roleCodes", roleCodes);
         body.put("permissions", perms);
         body.put("admin", roleCodes.contains(SysRole.ADMIN));
+        // 团队长身份同时给出来：前端要据此决定「用户与角色」页显示全团队还是只有自己，
+        // 以及操作列里那些按钮要不要出现。真正的拦截仍在后端。
+        body.put("teamLead", userService.isTeamLead(me.id()));
         // 前端据此弹「必须先改密码」的框。用 HashMap 而不是 Map.of：
         // Map.of 不接受 null 值，而 mustChangePassword 在老数据里可能为 null。
         body.put("mustChangePassword", userService.mustChangePassword(me.id()));
@@ -89,11 +92,21 @@ public class UserController {
 
     @GetMapping
     public R<List<Map<String, Object>>> list() {
-        return R.ok(userService.list());
+        LoginUser me = requireLogin();
+        // 团队长看全部，普通成员只看自己 —— 口径在 UserService.list(viewerId)
+        return R.ok(userService.list(me.id()));
     }
 
     @GetMapping("/{id}")
     public R<Map<String, Object>> detail(@PathVariable Long id) {
+        LoginUser me = requireLogin();
+        // 列表按可见范围裁剪了，单条详情也得跟着裁 —— 否则把 id 从 5 改成 1
+        // 就能拿到别人的手机号和角色，列表上依然是"只有自己"。
+        if (!me.id().equals(id) && !userService.isTeamLead(me.id())) {
+            throw new com.aihub.common.BusinessException(
+                    com.aihub.common.ErrorCode.FORBIDDEN,
+                    "只能查看自己的资料。要看别人的，需要团队长身份。");
+        }
         return R.ok(userService.detail(id));
     }
 
@@ -127,6 +140,24 @@ public class UserController {
                 (req.getActive() ? "启用用户 " : "停用用户 ") + u.getUsername(),
                 "操作人 " + me.username());
         return R.ok(Map.of("id", u.getId(), "status", u.getStatus()));
+    }
+
+    /**
+     * 设为 / 取消团队长。
+     *
+     * <p>单开一个端点而不是塞进 {@code PUT /{id}}：改团队长是<b>授权变更</b>，
+     * 和改备注、改手机号不是一回事。混在资料表单里，一次手滑保存就会
+     * 把一个人的可见范围放大到全团队，而这种变化在页面上只体现为一个勾选框。
+     */
+    @PostMapping("/{id}/team-lead")
+    public R<Map<String, Object>> setTeamLead(@PathVariable Long id, @RequestBody TeamLeadReq req) {
+        LoginUser me = requireLogin();
+        boolean lead = Boolean.TRUE.equals(req.getTeamLead());
+        SysUser u = userService.setTeamLead(id, lead, me.id());
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_USER, u.getUsername(),
+                (lead ? "设为团队长：" : "取消团队长：") + u.getUsername(),
+                "操作人 " + me.username());
+        return R.ok(Map.of("id", u.getId(), "teamLead", Boolean.TRUE.equals(u.getTeamLead())));
     }
 
     @PostMapping("/{id}/reset-password")
@@ -244,6 +275,11 @@ public class UserController {
     @Data
     public static class StatusReq {
         private Boolean active;
+    }
+
+    @Data
+    public static class TeamLeadReq {
+        private Boolean teamLead;
     }
 
     @Data

@@ -48,6 +48,29 @@
         <div class="kv"><span>构建</span><code class="cmd">{{ p.buildCommand || '—' }}</code></div>
         <div class="kv"><span>测试</span><code class="cmd">{{ p.testCommand || '—' }}</code></div>
         <div class="kv">
+          <span>负责人</span>
+          <el-select
+            :model-value="p.ownerUserId ?? null"
+            size="small"
+            clearable
+            filterable
+            placeholder="公共项目（所有人可见）"
+            style="width: 190px"
+            :disabled="!canManage"
+            @change="(v: number | null) => onOwnerChange(p, v)"
+          >
+            <el-option
+              v-for="u in members"
+              :key="u.id"
+              :value="u.id"
+              :label="u.displayName || u.username"
+            />
+          </el-select>
+          <span class="muted tiny" style="margin-left: 6px">
+            {{ p.ownerUserId ? '只有他能派这个项目的活' : '公共项目，所有人可见' }}
+          </span>
+        </div>
+        <div class="kv">
           <span>任务</span>
           <span>
             共 {{ p.taskTotal }} · 成功 {{ p.taskSuccess }}
@@ -211,16 +234,23 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   listProjects, createProject, updateProject, deleteProject, probeProject, listProjectTypes,
-  getProject, saveProjectConfig,
+  getProject, saveProjectConfig, setProjectOwner,
   type ProjectView, type ProjectProbe
 } from '@/api/project'
 import {
   listWorktrees, createWorktree, removeWorktree,
   type WorktreeInfo
 } from '@/api/runtime'
+import { listUsers, type HubUser } from '@/api/user'
+import { useAuthStore } from '@/stores/auth'
+
+const auth = useAuthStore()
 
 const projects = ref<ProjectView[]>([])
 const types = ref<string[]>([])
+/** 负责人下拉的候选。只有团队长能改负责人，成员看到的列表里也就只有他自己。 */
+const members = ref<HubUser[]>([])
+const canManage = computed(() => auth.isAdmin || auth.permissions.includes('project:manage'))
 const loading = ref(false)
 const saving = ref(false)
 const dlg = ref(false)
@@ -457,6 +487,43 @@ function riskHint(key: string) {
   return ''
 }
 
+/**
+ * 改负责人。传 null 表示收回成公共项目。
+ *
+ * 加一步确认：这是一次可见范围变更，取消的人下一刷新就看不到这个项目了，
+ * 而列表上看起来只是下拉框换了个人。
+ */
+async function onOwnerChange(p: ProjectView, userId: number | null) {
+  if ((p.ownerUserId ?? null) === (userId ?? null)) return
+  const who = members.value.find((u) => u.id === userId)
+  try {
+    await ElMessageBox.confirm(
+      userId == null
+        ? `把「${p.name}」收回成公共项目？之后所有人（含还没绑定账号的人）都能看到它。`
+        : `把「${p.name}」交给「${who?.displayName || who?.username || userId}」负责？之后只有他（和团队长）能在这个项目里派活。`,
+      '改项目负责人',
+      { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' })
+  } catch {
+    return
+  }
+  try {
+    await setProjectOwner(p.id, userId)
+    ElMessage.success('已改负责人')
+    await load()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
+}
+
+async function loadMembers() {
+  try {
+    members.value = await listUsers()
+  } catch {
+    // 拉不到成员不该让整个项目页空白：负责人列显示为空，其它照常用
+    members.value = []
+  }
+}
+
 onMounted(async () => {
   try {
     types.value = await listProjectTypes()
@@ -464,6 +531,7 @@ onMounted(async () => {
     types.value = ['JAVA_MAVEN', 'NODE', 'HYBRID', 'OTHER']
   }
   await load()
+  await loadMembers()
 })
 </script>
 

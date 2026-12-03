@@ -18,6 +18,14 @@ export interface ProjectView {
   testCommand: string | null
   rulesFile: string | null
   status: string
+  /**
+   * 负责这个项目的系统用户；null = 公共项目，所有人可见。
+   *
+   * 可见范围由它决定：团队长看全部，普通成员看自己负责的 + 公共的。
+   * 与小明提示词里的项目清单是同一套口径 —— 两处不一致的话，
+   * 小明会推荐一个成员根本派不了活的项目。
+   */
+  ownerUserId?: number | null
   taskTotal: number
   taskSuccess: number
   createdAt: string
@@ -71,6 +79,16 @@ export function updateProject(id: number, body: Partial<ProjectView>) {
 
 export function deleteProject(id: number) {
   return http.delete<void>(`/projects/${id}`)
+}
+
+/**
+ * 改项目负责人。传 null = 收回成公共项目（所有人可见）。
+ *
+ * 不走 updateProject：那边是 `Partial<ProjectView>`，传 null 和"没传"
+ * 在 JSON 里可能都是 `undefined`，后端分不清"收回"和"别动"。
+ */
+export function setProjectOwner(id: number, ownerUserId: number | null) {
+  return http.post<void>(`/projects/${id}/owner`, { ownerUserId })
 }
 
 export function probeProject(id: number) {

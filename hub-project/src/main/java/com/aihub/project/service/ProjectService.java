@@ -45,6 +45,39 @@ public class ProjectService {
         return projectMapper.selectAll();
     }
 
+    /**
+     * 某个用户能看到的项目：自己负责的 + 公共的。
+     *
+     * <p>和 {@link HubProjectMapper#selectActiveForUser} 的区别是这里不过滤
+     * ACTIVE —— 项目中心要能看到自己名下已归档的项目，否则"归档"就等于"消失"。
+     */
+    public List<HubProject> listForUser(Long userId) {
+        if (userId == null) {
+            return List.of();
+        }
+        List<HubProject> out = new java.util.ArrayList<>();
+        for (HubProject p : projectMapper.selectByOwner(userId)) {
+            out.add(p);
+        }
+        for (HubProject p : projectMapper.selectAll()) {
+            if (p.getOwnerUserId() == null && out.stream().noneMatch(x -> x.getId().equals(p.getId()))) {
+                out.add(p);
+            }
+        }
+        out.sort(java.util.Comparator.comparing(HubProject::getId));
+        return out;
+    }
+
+    /** 改项目负责人。null 表示收回成公共项目（所有人都能用）。 */
+    @Transactional
+    public HubProject setOwner(Long projectId, Long ownerUserId) {
+        HubProject p = getById(projectId);
+        projectMapper.updateOwner(projectId, ownerUserId);
+        p.setOwnerUserId(ownerUserId);
+        log.info("项目 {}（id={}）负责人改为 {}", p.getProjectNo(), projectId, ownerUserId);
+        return p;
+    }
+
     public HubProject getById(Long id) {
         HubProject p = projectMapper.selectById(id);
         if (p == null) {
