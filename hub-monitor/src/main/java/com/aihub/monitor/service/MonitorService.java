@@ -406,11 +406,19 @@ public class MonitorService {
                     "去执行记录看是否同一个错误反复出现；连续失败多半是配置问题"));
         }
 
+        // 同 channelStats() 里的写法：hub_message 上没有 channel_id，渠道挂在
+        // hub_channel_session 上，必须 JOIN 两次才能比较"同渠道有没有更晚的 OUT"。
+        // 这里曾经漏改，一直是 `Unknown column 'o.channel_id'`，被 count() 吞成 0 ——
+        // 于是「有消息没人回」这条告警从来没触发过，页面看着一切正常。
         int unanswered = count(
-                "SELECT COUNT(*) FROM hub_message i WHERE i.direction = 'IN' "
-                        + "AND DATE(i.created_at) = CURDATE() "
-                        + "AND NOT EXISTS (SELECT 1 FROM hub_message o WHERE o.direction = 'OUT' "
-                        + "  AND o.channel_id = i.channel_id AND o.created_at > i.created_at "
+                "SELECT COUNT(*) FROM hub_message i "
+                        + "JOIN hub_channel_session si ON si.id = i.session_id "
+                        + "WHERE i.direction = 'IN' AND DATE(i.created_at) = CURDATE() "
+                        + "AND NOT EXISTS ("
+                        + "  SELECT 1 FROM hub_message o "
+                        + "  JOIN hub_channel_session so ON so.id = o.session_id "
+                        + "  WHERE o.direction = 'OUT' AND so.channel_id = si.channel_id "
+                        + "  AND o.created_at > i.created_at "
                         + "  AND o.created_at < DATE_ADD(i.created_at, INTERVAL 5 MINUTE))");
         if (unanswered > 0) {
             out.add(Alert.warn("UNANSWERED", "今天有 " + unanswered + " 条微信消息没收到回复",
