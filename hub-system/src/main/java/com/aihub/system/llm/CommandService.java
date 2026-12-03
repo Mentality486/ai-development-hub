@@ -541,9 +541,16 @@ public class CommandService {
      *
      * <p><b>不删历史</b>：把旧对话置 CLOSED 并保留消息，下次说话自动开新的。
      * "上周说过什么"是有价值的记录，删掉就查不到了。
+     *
+     * <p>还有第三处：{@link LlmUsageRecorder} 里按会话缓存的"最近一次调用结果"。
+     * 不清它的话，界面显示"已重新开始"，右栏的上下文占用却还停在上一段的数字上 ——
+     * 用户会以为没清干净。库里的用量是账单，那里不动。
      */
     public int reset(String sessionKey) {
         sessions.remove(sessionKey);
+        if (usageRecorder != null) {
+            usageRecorder.forget(sessionKey);
+        }
         return conversation.reset(sessionKey);
     }
 

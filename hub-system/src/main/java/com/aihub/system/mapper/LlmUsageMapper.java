@@ -21,9 +21,10 @@ import java.util.Map;
 public interface LlmUsageMapper {
 
     @Insert("INSERT INTO hub_llm_usage (provider, model, scene, user_id, project_id, session_key, "
-            + "prompt_tokens, completion_tokens, total_tokens, cached_tokens, context_window, "
-            + "duration_ms, ok, error) VALUES (#{provider}, #{model}, #{scene}, #{userId}, #{projectId}, "
-            + "#{sessionKey}, #{promptTokens}, #{completionTokens}, #{totalTokens}, #{cachedTokens}, "
+            + "conversation_id, prompt_tokens, completion_tokens, total_tokens, cached_tokens, "
+            + "context_window, duration_ms, ok, error) "
+            + "VALUES (#{provider}, #{model}, #{scene}, #{userId}, #{projectId}, #{sessionKey}, "
+            + "#{conversationId}, #{promptTokens}, #{completionTokens}, #{totalTokens}, #{cachedTokens}, "
             + "#{contextWindow}, #{durationMs}, #{ok}, #{error})")
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(LlmUsage u);
@@ -33,6 +34,31 @@ public interface LlmUsageMapper {
             + "created_at AS createdAt FROM hub_llm_usage "
             + "WHERE session_key = #{sessionKey} ORDER BY id DESC LIMIT 1")
     Map<String, Object> lastOfSession(@Param("sessionKey") String sessionKey);
+
+    /**
+     * 某段对话最近一次调用。
+     *
+     * <p>这比 {@link #lastOfSession} 更准："这段对话当前占多少上下文"问的是当前这段，
+     * 不是这个会话键历史上最近的那次。点过「重新开始」之后两者指向不同的行。
+     */
+    @Select("SELECT prompt_tokens AS promptTokens, context_window AS contextWindow, model, "
+            + "created_at AS createdAt FROM hub_llm_usage "
+            + "WHERE conversation_id = #{conversationId} ORDER BY id DESC LIMIT 1")
+    Map<String, Object> lastOfConversation(@Param("conversationId") Long conversationId);
+
+    /**
+     * V22 之前的存量行：那时还没有 conversation_id 这一列，只能按会话键找。
+     *
+     * <p>刻意加 {@code conversation_id IS NULL} 这个条件。不加的话，
+     * 这个查询会把"上一段已关闭对话的最后一次调用"也捞出来 ——
+     * 点完「重新开始」新对话还没说话，界面却显示上一段的 1515 tokens，
+     * 用户以为没清干净。存量行没有对话可归，才允许按会话键兜底。
+     */
+    @Select("SELECT prompt_tokens AS promptTokens, context_window AS contextWindow, model, "
+            + "created_at AS createdAt FROM hub_llm_usage "
+            + "WHERE session_key = #{sessionKey} AND conversation_id IS NULL "
+            + "ORDER BY id DESC LIMIT 1")
+    Map<String, Object> lastUnboundOfSession(@Param("sessionKey") String sessionKey);
 
     /**
      * 按模型汇总。

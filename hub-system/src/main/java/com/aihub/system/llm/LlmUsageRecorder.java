@@ -1,5 +1,7 @@
 package com.aihub.system.llm;
 
+import com.aihub.system.conversation.HubConversation;
+import com.aihub.system.mapper.ConversationMapper;
 import com.aihub.system.mapper.LlmModelOptionMapper;
 import com.aihub.system.mapper.LlmUsageMapper;
 import org.slf4j.Logger;
@@ -43,26 +45,70 @@ public class LlmUsageRecorder {
      *
      * <p>LRU 上限 500：这只是给即时响应用的缓存，历史数据在库里，丢掉不影响统计。
      */
-    private final Map<String, LlmClient.Result> lastResults =
+    private final Map<Long, LlmClient.Result> lastResults =
             new LinkedHashMap<>(64, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, LlmClient.Result> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<Long, LlmClient.Result> eldest) {
                     return size() > 500;
                 }
             };
 
-    public LlmUsageRecorder(LlmUsageMapper usageMapper, LlmModelOptionMapper modelOptionMapper) {
+    private final ConversationMapper conversationMapper;
+
+    public LlmUsageRecorder(LlmUsageMapper usageMapper,
+                            LlmModelOptionMapper modelOptionMapper,
+                            ConversationMapper conversationMapper) {
         this.usageMapper = usageMapper;
         this.modelOptionMapper = modelOptionMapper;
+        this.conversationMapper = conversationMapper;
     }
 
     /** 该会话最近一次调用的结果；没有则 null。 */
     public LlmClient.Result lastResult(String sessionKey) {
-        if (sessionKey == null) {
+        Long cid = activeConversationId(sessionKey);
+        if (cid == null) {
             return null;
         }
         synchronized (lastResults) {
-            return lastResults.get(sessionKey);
+            return lastResults.get(cid);
+        }
+    }
+
+    /**
+     * 这段会话键当前活跃的对话 id。
+     *
+     * <p>缓存按<b>对话</b>而不是按会话键存，是因为"最近一次调用"这件事
+     * 问的永远是"当前这段对话"。按会话键存的话，点完「重新开始」新对话还没有
+     * 任何调用，却会命中上一段的缓存 —— 数字没变，用户以为没清干净。
+     */
+    private Long activeConversationId(String sessionKey) {
+        if (sessionKey == null || sessionKey.isBlank() || conversationMapper == null) {
+            return null;
+        }
+        try {
+            HubConversation c = conversationMapper.selectActive(sessionKey);
+            return c == null ? null : c.getId();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 忘掉某会话的最近一次调用结果。
+     *
+     * <p>「重新开始」时调它。缓存按对话 id 存之后，新对话天然不会命中旧值，
+     * 这个方法主要是防御性的：万一某天有人把 key 改回 sessionKey，
+     * 这一句还能兜住"清了却还显示旧数字"。
+     *
+     * <p>只清内存那一份：库里的用量记录是账单，不该因为"重新开始"就消失。
+     */
+    public void forget(String sessionKey) {
+        Long cid = activeConversationId(sessionKey);
+        if (cid == null) {
+            return;
+        }
+        synchronized (lastResults) {
+            lastResults.remove(cid);
         }
     }
 
@@ -97,9 +143,12 @@ public class LlmUsageRecorder {
                        int promptTokens, int completionTokens, int cachedTokens,
                        long durationMs, boolean ok, String error) {
         try {
-            if (ok && sessionKey != null) {
+            // 归属到"当前这段对话"而不是会话键。查一次很便宜（active_key 上有唯一索引），
+            // 换来的是"每段对话各自的用量"这个本来就应该有的维度。
+            Long cid = activeConversationId(sessionKey);
+            if (ok && cid != null) {
                 synchronized (lastResults) {
-                    lastResults.put(sessionKey, new LlmClient.Result(null, provider, model,
+                    lastResults.put(cid, new LlmClient.Result(null, provider, model,
                             promptTokens, completionTokens, cachedTokens, durationMs));
                 }
             }
@@ -116,6 +165,7 @@ public class LlmUsageRecorder {
             u.setUserId(userId);
             u.setProjectId(projectId);
             u.setSessionKey(sessionKey);
+            u.setConversationId(cid);
             u.setPromptTokens(promptTokens);
             u.setCompletionTokens(completionTokens);
             u.setTotalTokens(promptTokens + completionTokens);
@@ -144,6 +194,7 @@ public class LlmUsageRecorder {
     public Map<String, Object> sessionContext(String sessionKey) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("sessionKey", sessionKey);
+        Long cid = activeConversationId(sessionKey);
         LlmClient.Result fresh = lastResult(sessionKey);
         if (fresh != null) {
             m.put("known", true);
@@ -156,7 +207,16 @@ public class LlmUsageRecorder {
             return m;
         }
         try {
-            Map<String, Object> last = usageMapper.lastOfSession(sessionKey);
+            // 按对话查，不按会话键查。按会话键查会把上一段已关闭对话的最后一次调用
+            // 当成"当前上下文"，于是点完「重新开始」数字纹丝不动。
+            //
+            // cid 为 null 有两种情况：这段会话还没开过对话（那就是"不知道"，
+            // 不是"沿用上一段"），或者 V22 之前的存量行。后者由
+            // lastUnboundOfSession 处理，它只认 conversation_id IS NULL 的行，
+            // 所以不会把已归属到旧对话的记录捞回来。
+            Map<String, Object> last = cid == null
+                    ? usageMapper.lastUnboundOfSession(sessionKey)
+                    : usageMapper.lastOfConversation(cid);
             if (last == null) {
                 m.put("known", false);
                 return m;

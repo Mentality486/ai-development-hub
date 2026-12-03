@@ -25,6 +25,16 @@ public class LlmUsage {
     private Long userId;
     private Long projectId;
     private String sessionKey;
+    /**
+     * 归属的对话（{@code hub_conversation.id}）。
+     *
+     * <p>光有 sessionKey 分不清"哪一段"：同一个会话键下，每点一次「重新开始」
+     * 就换一段对话。只按 sessionKey 取"最近一次调用"，会取到上一段已经关掉的对话，
+     * 表现为"点了重新开始，上下文占用还停在旧数字上"。
+     *
+     * <p>自检不属于任何对话，允许为空。
+     */
+    private Long conversationId;
     private Integer promptTokens;
     private Integer completionTokens;
     private Integer totalTokens;
@@ -88,6 +98,14 @@ public class LlmUsage {
 
     public void setSessionKey(String sessionKey) {
         this.sessionKey = sessionKey;
+    }
+
+    public Long getConversationId() {
+        return conversationId;
+    }
+
+    public void setConversationId(Long conversationId) {
+        this.conversationId = conversationId;
     }
 
     public Integer getPromptTokens() {
