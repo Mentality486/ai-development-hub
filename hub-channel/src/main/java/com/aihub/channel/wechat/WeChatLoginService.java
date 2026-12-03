@@ -4,6 +4,7 @@ import com.aihub.channel.entity.ChannelCredential;
 import com.aihub.channel.entity.HubChannel;
 import com.aihub.channel.mapper.ChannelCredentialMapper;
 import com.aihub.channel.mapper.HubChannelMapper;
+import com.aihub.common.AuditSink;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
 import java.io.IOException;
@@ -12,6 +13,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -46,13 +48,37 @@ public class WeChatLoginService {
     private final HubChannelMapper channelMapper;
     private final ChannelCredentialMapper credentialMapper;
 
+    /**
+     * 审计埋点。可选依赖 —— 单测里没有这个 bean。
+     *
+     * <p><b>为什么扫码登录一定要留痕</b>：这一次点击把某个真实微信号和整个中枢
+     * 绑在了一起，之后它收到的每条消息都会进系统、都能触发 Agent 执行。
+     * 事后如果有人问"这条消息是谁授权进来的"，库里的凭据只记录"哪个 bot"，
+     * 不记录"谁点的扫码"。这里补上后者。
+     */
+    private final ObjectProvider<AuditSink> auditProvider;
+
     /** loginId -> 登录状态。 */
     private final Map<String, LoginSession> sessions = new ConcurrentHashMap<>();
 
+    /** 单测用的两参构造器。 */
     public WeChatLoginService(HubChannelMapper channelMapper,
                               ChannelCredentialMapper credentialMapper) {
+        this(channelMapper, credentialMapper, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WeChatLoginService(HubChannelMapper channelMapper,
+                              ChannelCredentialMapper credentialMapper,
+                              ObjectProvider<AuditSink> auditProvider) {
         this.channelMapper = channelMapper;
         this.credentialMapper = credentialMapper;
+        this.auditProvider = auditProvider;
+    }
+
+    private AuditSink audit() {
+        AuditSink sink = auditProvider == null ? null : auditProvider.getIfAvailable();
+        return sink == null ? AuditSink.NONE : sink;
     }
 
     /** 一次登录的状态。 */
@@ -226,6 +252,9 @@ public class WeChatLoginService {
             credentialMapper.insert(c);
             keepId = c.getId();
             log.info("微信登录成功，凭据已保存：{}", c.safeSummary());
+            audit().ok(AuditSink.ACTION_LOGIN, AuditSink.TARGET_CHANNEL, channel.getChannelKey(),
+                    "微信扫码登录成功：" + c.getBotId() + "（渠道 " + channel.getChannelKey() + "）",
+                    "扫码确认后绑定了机器人 " + c.getBotId() + "，该号收到的消息会进入中枢并可能触发 Agent 执行");
         } else {
             // 重登要重置游标：换了 token 之后旧游标可能失效
             exist.setBotToken(r.botToken());
@@ -311,6 +340,17 @@ public class WeChatLoginService {
         if (c != null) {
             credentialMapper.markExpired(c.getId(), "用户主动退出登录");
             log.warn("已退出微信登录：渠道={} botId={}", channel.getChannelKey(), c.getBotId());
+            // 退出登录同样要留痕：登出之后这个号就不再往中枢送消息了，
+            // "某天起微信突然不回话了"的排查第一步就是看有没有人退过登录。
+            audit().ok(AuditSink.ACTION_LOGOUT, AuditSink.TARGET_CHANNEL, channel.getChannelKey(),
+                    "退出了微信登录：" + c.getBotId() + "（渠道 " + channel.getChannelKey() + "）",
+                    "凭据已标记失效，该号不再轮询、不再接收消息");
+        } else {
+            // 没有凭据也记一笔：用户点了退出但本来就没登录，
+            // 页面上没有任何变化，事后看日志能解释"我点了为什么没反应"。
+            audit().ok(AuditSink.ACTION_LOGOUT, AuditSink.TARGET_CHANNEL, channel.getChannelKey(),
+                    "退出了微信登录：渠道 " + channel.getChannelKey() + " 本来就没有凭据",
+                    "无凭据可清理，仅更新渠道状态为已断开");
         }
         channelMapper.updateStatus(channel.getId(), HubChannel.STATUS_DISCONNECTED, "已退出登录");
     }

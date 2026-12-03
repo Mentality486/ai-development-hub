@@ -4,6 +4,8 @@ import com.aihub.channel.mapper.ChannelCredentialMapper;
 import com.aihub.channel.wechat.WeChatLoginService;
 import com.aihub.channel.wechat.WeChatPoller;
 import com.aihub.common.R;
+import com.aihub.system.audit.AuditService;
+import com.aihub.system.audit.entity.AuditLog;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,13 +43,16 @@ public class ChannelLoginController {
     private final WeChatLoginService loginService;
     private final WeChatPoller poller;
     private final ChannelCredentialMapper credentialMapper;
+    private final AuditService audit;
 
     public ChannelLoginController(WeChatLoginService loginService,
                                   WeChatPoller poller,
-                                  ChannelCredentialMapper credentialMapper) {
+                                  ChannelCredentialMapper credentialMapper,
+                                  AuditService audit) {
         this.loginService = loginService;
         this.poller = poller;
         this.credentialMapper = credentialMapper;
+        this.audit = audit;
     }
 
     /** 当前是否已登录（只看库里有没有可用凭据，不调微信）。 */
@@ -105,7 +110,14 @@ public class ChannelLoginController {
         } else {
             poller.stop();
         }
-        return R.ok(Map.of("running", poller.isRunning()));
+        boolean running = poller.isRunning();
+        // 停掉轮询 = 微信不再收消息，而且页面上没有任何报错、只是"发什么都没反应"。
+        // 这类静默影响用户感知的动作必须留痕，否则排查时只能靠猜。
+        audit.ok(AuditLog.ACTION_EXECUTE, AuditLog.TARGET_CHANNEL, "wechat-poller",
+                (start ? "启动了" : "停掉了") + "微信消息轮询",
+                start ? "轮询已启动，后台会重新开始拉取消息"
+                      : "轮询已停止，微信不再接收消息。排查完记得重新启动");
+        return R.ok(Map.of("running", running));
     }
 
     /**
@@ -139,4 +151,9 @@ public class ChannelLoginController {
         loginService.logout(channelKey);
         return R.ok(null, "已清除登录状态，请重新扫码");
     }
+
+    // 注：扫码登录成功与退出登录的审计记在 WeChatLoginService 里，
+    // 因为真正"绑定/解绑"发生在那两层：pollLogin 里 persist() 落库那一刻，
+    // 以及 logout() 标记凭据失效那一刻。放在 Controller 会漏掉
+    // 「前端轮询导致状态推进」这条路径（那时并没有新的 HTTP 写请求）。
 }

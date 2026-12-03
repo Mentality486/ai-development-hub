@@ -11,6 +11,13 @@
 #   deploy/backup.sh --list          看已有备份
 #   deploy/backup.sh --verify <文件>  只演练恢复，不碰任何现有库
 #   deploy/backup.sh --prune         按保留策略清理旧备份
+#   deploy/backup.sh --install       装成每天定时备份（systemd user timer）
+#   deploy/backup.sh --uninstall     卸掉定时备份
+#
+# 为什么要有 --install：备份这东西的价值不在第一次跑，而在「出事时有一份
+# 三天前的」。靠人记着手工跑，结果一定是从没跑过 —— 真出事那天才发现
+# ~/ai-hub/backups 是空的。同一部门里的 log-maintenance.sh 早就带 --install，
+# 备份却要手敲，这个不对称本身就是个坑。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -184,9 +191,81 @@ do_prune() {
   [ "$n" -eq 0 ] && info "无需清理" || ok "共清理 $n 份"
 }
 
+# ------------------------------------------------------------------ 定时备份
+
+SERVICE="aihub-backup"
+UNIT_DIR="$HOME/.config/systemd/user"
+
+install_timer() {
+  mkdir -p "$UNIT_DIR"
+
+  cat > "$UNIT_DIR/$SERVICE.service" <<EOF
+[Unit]
+Description=AI Hub 数据库备份
+After=aihub-hub.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=$ROOT
+# 3 小时够跑完一次 dump 加一次演练恢复。演练会建临时库，
+# 库大时慢，超时杀掉会留下 ai_hub_verify_* 垃圾库。
+TimeoutStartSec=3h
+ExecStart=/bin/bash $ROOT/deploy/backup.sh
+EOF
+
+  cat > "$UNIT_DIR/$SERVICE.timer" <<EOF
+[Unit]
+Description=AI Hub 数据库备份（每天）
+
+[Timer]
+# 凌晨 3:50。运维三件事错开：3:20 审计清理、3:50 备份、4:10 日志轮转。
+# 备份要赶在日志轮转前面 —— 轮转跑的瞬间日志文件被截断，
+# 万一备份失败要查原因，那时日志还在更有用。
+OnCalendar=*-*-* 03:50:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  systemctl --user daemon-reload
+  systemctl --user enable --now "$SERVICE.timer"
+  ok "已安装 $SERVICE.timer"
+  info "查看下次触发：systemctl --user list-timers $SERVICE.timer"
+  info "立即跑一次：systemctl --user start $SERVICE.service"
+  info "看运行结果：journalctl --user -u $SERVICE.service -n 50"
+
+  # 装上之后立刻验证一次「现在就能备份成功」。
+  # 不验证的话，定时任务的意义是「每天凌晨安静地失败一次」，
+  # 而没人会去看 journal —— 直到需要恢复的那天。
+  say "装完先真跑一次，确认现在就能备份"
+  if do_backup >/dev/null 2>&1; then
+    local latest
+    latest="$(ls -1t "$BACKUP_DIR"/aihub-*.sql.gz 2>/dev/null | head -1)"
+    ok "首次备份成功：$(basename "${latest:-无}")"
+  else
+    bad "首次备份失败 —— 定时任务装上了但跑不通，先解决这个问题"
+    return 1
+  fi
+}
+
+uninstall_timer() {
+  if systemctl --user list-unit-files "$SERVICE.timer" >/dev/null 2>&1; then
+    systemctl --user disable --now "$SERVICE.timer" 2>/dev/null || true
+    rm -f "$UNIT_DIR/$SERVICE.timer" "$UNIT_DIR/$SERVICE.service"
+    systemctl --user daemon-reload
+    ok "已卸载 $SERVICE.timer"
+    info "已有备份文件保留在 $BACKUP_DIR，需要的话手工删"
+  else
+    info "$SERVICE.timer 本来就没装"
+  fi
+}
+
 case "${1:-backup}" in
   --list)   do_list ;;
   --prune)  do_prune ;;
+  --install)   install_timer ;;
+  --uninstall) uninstall_timer ;;
   --verify)
     [ -n "${2:-}" ] || { bad "用法：deploy/backup.sh --verify <备份文件>"; exit 1; }
     do_verify "$2" ;;
@@ -201,6 +280,8 @@ case "${1:-backup}" in
   deploy/backup.sh --list            列出已有备份
   deploy/backup.sh --verify <文件>    演练恢复到临时库（不动现有数据）
   deploy/backup.sh --prune           只清理旧备份
+  deploy/backup.sh --install         装成每天定时备份
+  deploy/backup.sh --uninstall       卸掉定时备份
 USAGE
     exit 1 ;;
 esac

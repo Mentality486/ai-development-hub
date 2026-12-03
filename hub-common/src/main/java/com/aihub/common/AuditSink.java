@@ -59,6 +59,9 @@ public interface AuditSink {
     // 与 AuditLog 常量保持一致，避免 hub-agent 反向依赖 hub-system
     String ACTION_EXECUTE = "EXECUTE";
     String ACTION_UPDATE = "UPDATE";
+    String ACTION_LOGIN = "LOGIN";
+    String ACTION_LOGOUT = "LOGOUT";
     String TARGET_RUNTIME = "RUNTIME";
     String TARGET_AGENT = "AGENT";
+    String TARGET_CHANNEL = "CHANNEL";
 }
