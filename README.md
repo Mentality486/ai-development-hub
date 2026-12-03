@@ -193,6 +193,8 @@ ai-development-hub/
 | [WeClaw 部署说明](docs/WeClaw部署说明.md) | 微信接入的完整操作手册与已知限制 |
 | [自研微信接入说明](docs/自研微信接入说明.md) | 为什么可以不用 WeClaw、iLink 协议要点、实现范围 |
 | [Cloudflare 部署说明](docs/Cloudflare部署说明.md) | 前端托管到 CF、后端留在 WSL 的实测边界 |
+| [自研微信接入说明](docs/自研微信接入说明.md) | 为什么可以不用 WeClaw、iLink 协议要点、实现范围 |
+| [用量统计说明](docs/用量统计说明.md) | 大模型 token 用量与上下文占用怎么统计、为什么不用本地估算 |
 | [原型产品图](docs/prototype/index.html) | 15 个后台页面 + 微信端可视化原型 |
 
 ---
