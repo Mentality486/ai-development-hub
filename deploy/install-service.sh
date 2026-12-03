@@ -99,7 +99,10 @@ install_backend() {
   cat > "$UNIT_DIR/aihub-hub.service" <<EOF
 [Unit]
 Description=AI Development Hub (backend)
-Documentation=$ROOT/docs/部署架构设计.md
+# 本地文档路径写进 Documentation= 会被 systemd 判为 Invalid URL 而在每次
+# daemon-reload 时刷一行告警（"Invalid URL, ignoring: ...md"）。
+# 这个字段只接受 URL，所以指引放在 Description 里，别再填本地路径。
+# Documentation=file://$ROOT/docs/部署架构设计.md
 # 数据库是 Docker 容器，由 Windows 的 Docker Desktop 拉起。
 # 先等网络就绪再起，避免启动早期连不上 MySQL 直接退出。
 After=network-online.target
@@ -159,7 +162,10 @@ install_frontend() {
   cat > "$UNIT_DIR/aihub-frontend.service" <<EOF
 [Unit]
 Description=AI Development Hub (frontend dev server)
-Documentation=$ROOT/docs/部署架构设计.md
+# 本地文档路径写进 Documentation= 会被 systemd 判为 Invalid URL 而在每次
+# daemon-reload 时刷一行告警（"Invalid URL, ignoring: ...md"）。
+# 这个字段只接受 URL，所以指引放在 Description 里，别再填本地路径。
+# Documentation=file://$ROOT/docs/部署架构设计.md
 After=network-online.target
 Wants=network-online.target
 # 前端依赖后端才能用，但反过来不成立：
@@ -199,7 +205,10 @@ install_autopull() {
   cat > "$UNIT_DIR/aihub-autopull.service" <<EOF
 [Unit]
 Description=AI Development Hub (auto pull & redeploy)
-Documentation=$ROOT/docs/部署架构设计.md
+# 本地文档路径写进 Documentation= 会被 systemd 判为 Invalid URL 而在每次
+# daemon-reload 时刷一行告警（"Invalid URL, ignoring: ...md"）。
+# 这个字段只接受 URL，所以指引放在 Description 里，别再填本地路径。
+# Documentation=file://$ROOT/docs/部署架构设计.md
 # 它要在后端装好之后再起：第一轮就可能触发重建重启，
 # 后端服务还不存在时那一步会走"手动启动"的旧路径，反而制造混乱。
 After=aihub-hub.service
@@ -224,7 +233,10 @@ EOF
 
 # ---------- 主流程 ----------
 targets=("${@}")
-[ ${#targets[@]} -eq 0 ] && targets=("${ALL_UNITS[@]}")
+# 敲 all 是很自然的想法（remove 那条已经支持不传参），这里等价处理。
+if [ ${#targets[@]} -eq 0 ] || [ "${targets[0]}" = "all" ]; then
+  targets=("${ALL_UNITS[@]}")
+fi
 
 for t in "${targets[@]}"; do
   case "$t" in

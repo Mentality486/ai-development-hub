@@ -105,17 +105,51 @@ start_backend_fg() {
     echo "✗ 后端 jar 不存在，请先执行: mvn -DskipTests package" >&2
     return 1
   fi
+  # 先等数据库就绪。
+  #
+  # 这是 WSL 重启后实测暴露的问题：systemd 用户服务几乎立刻启动，
+  # 而 MySQL 容器由 Windows 侧的 Docker Desktop 拉起，要晚十几秒。
+  # 后端连库失败直接退出 → systemd 每 5 秒重试一次 → StartLimitBurst=5
+  # 很快用尽 → 服务进入 failed 且**不再自动恢复**，只能人工 reset-failed。
+  # 实测日志：HikariPool-1 - Starting... 连了 10 次，然后
+  # "Communications link failure"，5 次重启后 "Start request repeated too quickly"。
+  #
+  # 与其让 systemd 去撞这个限速，不如在启动前就等着 —— 等不到就明确报错，
+  # 好过在 systemd 日志里看一串 JVM 堆栈。
+  if ! bash "$ROOT/deploy/wait-for-db.sh"; then
+    echo "✗ 数据库未就绪，放弃本次启动（等 Docker 起来后 systemctl --user restart aihub-hub）" >&2
+    return 1
+  fi
   # pid 只查一次。
   #
   # 原来是在 if 里 pgrep 判断、在 echo 里再 pgrep 取 pid，两次之间进程消失了
   # 就会出现日志 "✗ 已有后端在运行（pid=）" —— 报了个空 pid，看日志的人无从下手。
   # 查一次存变量，判断和输出用同一个值。
+  #
+  # 第二版加了"等一下再说"：systemd 重启本服务时，上一次的 java 子进程
+  # 常常还没退干净（KillMode=control-group 先杀主进程，bash 那层要再过一会儿，
+  # 而 JVM 自己也在关 Hikari 连接池）。实测 13:26 那轮重启里，后三次失败全是
+  # "✗ 已有后端在运行（pid=979）" —— 那个 979 是上一次正在退出的自己。
+  # 直接报错退出 → systemd 认为启动失败 → 又重启 → 又一次撞上 → 白白烧掉
+  # StartLimitBurst 的额度，最后服务停在 failed。
+  # 所以这里给它 20 秒退出时间，还赖着不走才是真有别的实例。
   local exist_pid
   exist_pid="$(pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' 2>/dev/null | head -1 || true)"
   if [ -n "$exist_pid" ]; then
-    echo "✗ 已有后端在运行（pid=$exist_pid）。" >&2
-    echo "  systemd 启动前请先 systemctl --user stop aihub-hub，否则会起两个抢 18080。" >&2
-    return 1
+    echo "· 检测到已有后端进程（pid=$exist_pid），等它退出（最多 20 秒）..." >&2
+    local waited=0
+    while [ "$waited" -lt 20 ] && kill -0 "$exist_pid" 2>/dev/null; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    exist_pid="$(pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' 2>/dev/null | head -1 || true)"
+    if [ -n "$exist_pid" ]; then
+      echo "✗ 仍有后端在运行（pid=$exist_pid，已等 ${waited}s）。" >&2
+      echo "  如果这是上一个没退干净的进程，先 kill $exist_pid 再启动。" >&2
+      echo "  如果是你手工起的实例，先 systemctl --user stop aihub-hub，否则会起两个抢 18080。" >&2
+      return 1
+    fi
+    echo "· 旧进程已退出，继续启动" >&2
   fi
   echo "▶ 启动后端 (前台模式, 18080)..."
   # exec：让 java 接管当前 shell 的 pid，systemd 的 KillMode=control-group 才能
