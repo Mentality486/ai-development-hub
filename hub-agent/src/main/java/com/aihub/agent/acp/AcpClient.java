@@ -35,6 +35,14 @@ public class AcpClient implements AutoCloseable {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final String command;
+    /**
+     * 真正交给 bash 执行的那条命令。
+     *
+     * <p>与 {@link #command} 分开是因为两者经常不同：{@code command} 是
+     * {@code opencode acp} 这种给人看的原命令，而这一条可能是被沙箱包过的一大串
+     * bwrap 参数。日志里必须打前者，否则排查时满屏都是 bind 挂载看不出在跑什么。
+     */
+    private final String effectiveCommand;
     private final Map<String, String> extraEnv;
     private final long requestTimeoutMs;
 
@@ -57,7 +65,18 @@ public class AcpClient implements AutoCloseable {
     private volatile BiConsumer<JsonNode, JsonNode> requestListener;
 
     public AcpClient(String command, Map<String, String> extraEnv, long requestTimeoutMs) {
+        this(command, command, extraEnv, requestTimeoutMs);
+    }
+
+    /**
+     * @param command          原命令，仅用于日志与报错信息
+     * @param effectiveCommand 实际交给 {@code bash -lc} 的命令，可能已被沙箱包装
+     */
+    public AcpClient(String command, String effectiveCommand,
+                     Map<String, String> extraEnv, long requestTimeoutMs) {
         this.command = command;
+        this.effectiveCommand = effectiveCommand == null || effectiveCommand.isBlank()
+                ? command : effectiveCommand;
         this.extraEnv = extraEnv == null ? Map.of() : extraEnv;
         this.requestTimeoutMs = requestTimeoutMs;
     }
@@ -70,12 +89,17 @@ public class AcpClient implements AutoCloseable {
         this.requestListener = listener;
     }
 
-    /** 拉起子进程并开始读 stdin/stdout。必须在 sandbox 之外执行，只依赖 WSL 绝对路径。 */
+    /**
+     * 拉子进程并开始读 stdin/stdout。
+     *
+     * <p>命令里允许出现沙箱包装（bwrap …），但 {@code /bin/bash} 本身仍是 Hub 直接起的，
+     * 所以 PATH 与 extraEnv 照常生效 —— 沙箱只限制子进程能看到什么。
+     */
     public synchronized void start() throws IOException {
         if (process != null && process.isAlive()) {
             return;
         }
-        ProcessBuilder pb = new ProcessBuilder("/bin/bash", "-lc", command);
+        ProcessBuilder pb = new ProcessBuilder("/bin/bash", "-lc", effectiveCommand);
         pb.environment().put("PATH", HubPaths.withNpmGlobalBin(System.getenv().getOrDefault("PATH", "")));
         pb.environment().putAll(extraEnv);
         pb.redirectErrorStream(false);

@@ -93,6 +93,12 @@ hub:
     # 单次 Agent 执行的总超时（毫秒）。OpenCode 跑一个真实改动约 4-220 秒，
     # 给到 30 分钟是为了容纳大项目上的多轮工具调用。
     run-timeout-ms: ${HUB_AGENT_RUN_TIMEOUT_MS:1800000}
+    # 沙箱：把 Agent 子进程关进 bubblewrap 的 mount namespace。
+    # 默认关闭 —— 开错的表现是"Agent 起不来"或"能起但写不了文件"，会打断所有任务，
+    # 所以默认取不影响现有链路的那一侧，由人确认后打开。
+    sandbox:
+      enabled: ${HUB_AGENT_SANDBOX_ENABLED:false}
+      bwrap: ${HUB_AGENT_SANDBOX_BWRAP:/usr/bin/bwrap}
   task:
     # 任务调度总开关。关掉后任务只会停在排队中，便于排查执行侧问题。
     enabled: ${HUB_TASK_ENABLED:true}

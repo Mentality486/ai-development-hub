@@ -46,8 +46,16 @@ public class AgentProbe {
      */
     private final com.aihub.agent.runtime.AgentModelRelay modelRelay;
 
-    public AgentProbe(com.aihub.agent.runtime.AgentModelRelay modelRelay) {
+    /**
+     * 沙箱。探测也走同一套包装 —— 否则会出现"探测说能用、实际执行起不来"
+     * 的不一致（沙箱开着时，没被包装的探测根本进不了同一个 namespace）。
+     */
+    private final com.aihub.agent.runtime.SandboxLauncher sandbox;
+
+    public AgentProbe(com.aihub.agent.runtime.AgentModelRelay modelRelay,
+                      com.aihub.agent.runtime.SandboxLauncher sandbox) {
         this.modelRelay = modelRelay;
+        this.sandbox = sandbox;
     }
 
     /** 探测结果。status 已按九状态归一。 */
@@ -139,7 +147,14 @@ public class AgentProbe {
             return new ProbeResult(AgentStatus.INSTALLED, version, auth.status, auth.method, null, null,
                     "缺少 ACP 适配器，无法建立协议会话", checks);
         }
-        try (AcpClient client = new AcpClient(cmd, relay.env(), 30000)) {
+        String effective = cmd;
+        if (sandbox != null) {
+            Path home = sandbox.sandboxHome("probe");
+            if (home != null) {
+                effective = sandbox.wrap(cmd, home);
+            }
+        }
+        try (AcpClient client = new AcpClient(cmd, effective, relay.env(), 30000)) {
             client.start();
             // 探测阶段的权限请求一律拒绝：健康检查不该触发任何真实写入或命令执行。
             client.onRequest((req, id) -> {

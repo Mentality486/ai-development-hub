@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
@@ -34,15 +35,20 @@ public class AgentProcessPool {
     /** 模型中转：给子进程注入 DeepSeek 环境变量，让 Agent 不必登录官方账号。 */
     private final AgentModelRelay modelRelay;
 
+    /** 沙箱：把 Agent 子进程关进 mount namespace，默认可由配置关掉。 */
+    private final SandboxLauncher sandbox;
+
     /** agentKey -> 常驻进程 */
     private final Map<String, Pooled> pool = new ConcurrentHashMap<>();
 
     /** acpSessionId -> 该会话的事件消费者 */
     private final Map<String, BiConsumer<String, JsonNode>> sessionListeners = new ConcurrentHashMap<>();
 
-    public AgentProcessPool(AgentRegistryMapper registryMapper, AgentModelRelay modelRelay) {
+    public AgentProcessPool(AgentRegistryMapper registryMapper, AgentModelRelay modelRelay,
+                            SandboxLauncher sandbox) {
         this.registryMapper = registryMapper;
         this.modelRelay = modelRelay;
+        this.sandbox = sandbox;
     }
 
     /** 拿到（必要时拉起）某个 Agent 的常驻 ACP 进程。 */
@@ -62,7 +68,17 @@ public class AgentProcessPool {
             // 模型按 Agent 传入自己的 override：这是"每个 Agent 能单独换模型"的落点。
             // 曾经这里只传 agentKey、模型取自全局常量，导致改模型对已缓存的进程完全不生效。
             AgentModelRelay.Applied relay = modelRelay.prepare(key, agent.getModelOverride());
-            AcpClient client = new AcpClient(command, relay.env(), 120_000);
+            // 沙箱包装：开关关着时 wrap 原样返回命令，与改造前完全一致。
+            // 注意池里每个 Agent 只有一个长驻进程、要服务多个工作区，所以沙箱不能按任务目录挂，
+            // 只能挂 Hub 的数据根目录 —— 所有工作区都在它下面。
+            String effective = command;
+            if (sandbox != null) {
+                Path home = sandbox.sandboxHome(key);
+                if (home != null) {
+                    effective = sandbox.wrap(command, home);
+                }
+            }
+            AcpClient client = new AcpClient(command, effective, relay.env(), 120_000);
             try {
                 client.start();
                 JsonNode init = client.initialize();
