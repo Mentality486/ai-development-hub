@@ -63,6 +63,8 @@ public class ChannelController {
     private final com.aihub.system.audit.AuditService audit;
     /** 绑定时校验目标账号真实存在，免得挂上一个幽灵 id。 */
     private final com.aihub.system.mapper.SysUserMapper userMapper;
+    /** 被拒消息：管理页面要从这里取"发消息那人的标识"。 */
+    private final com.aihub.channel.service.ChannelRejectRecorder rejectRecorder;
 
     public ChannelController(HubChannelMapper channelMapper,
                              ChannelUserMapper channelUserMapper,
@@ -73,7 +75,8 @@ public class ChannelController {
                              com.aihub.channel.mapper.ChannelCredentialMapper credentialMapper,
                              com.aihub.channel.wechat.WeChatPoller poller,
                              com.aihub.system.audit.AuditService audit,
-                             com.aihub.system.mapper.SysUserMapper userMapper) {
+                             com.aihub.system.mapper.SysUserMapper userMapper,
+                             com.aihub.channel.service.ChannelRejectRecorder rejectRecorder) {
         this.channelMapper = channelMapper;
         this.channelUserMapper = channelUserMapper;
         this.sessionMapper = sessionMapper;
@@ -84,6 +87,7 @@ public class ChannelController {
         this.poller = poller;
         this.audit = audit;
         this.userMapper = userMapper;
+        this.rejectRecorder = rejectRecorder;
     }
 
     /** 渠道总览：连接状态 + 白名单 + 会话，一个接口给全页面用。 */
@@ -309,6 +313,33 @@ public class ChannelController {
     }
 
     /**
+     * 最近被白名单拒掉的来信 —— 管理员从这里取"发消息那人的标识"。
+     *
+     * <p>这是唯一能看到那个标识的地方：拒绝发生在建会话之前，被拒的消息
+     * 不进 {@code hub_message}，所以「会话」页里查不到。之前的页面提示让人
+     * 去「会话」里找，那条路根本走不通。
+     */
+    @GetMapping("/rejects")
+    public R<List<?>> rejects(@RequestParam(required = false) String channelKey,
+                              @RequestParam(defaultValue = "20") int limit) {
+        HubChannel c = resolve(channelKey);
+        return R.ok(rejectRecorder.recent(c.getId(), limit));
+    }
+
+    /** 清掉被拒记录（处理完了手动清，或整批清）。 */
+    @DeleteMapping("/rejects")
+    public R<Integer> clearRejects(@RequestParam(required = false) String channelKey,
+                                   @RequestParam(required = false) String externalUserId) {
+        HubChannel c = resolve(channelKey);
+        int n = externalUserId == null || externalUserId.isBlank()
+                ? rejectRecorder.clear(c.getId())
+                : rejectRecorder.forget(c.getId(), externalUserId);
+        log.info("清理被拒记录：渠道={} 目标={} 条数={}", c.getChannelKey(),
+                externalUserId == null ? "全部" : externalUserId, n);
+        return R.ok(n);
+    }
+
+    /**
      * 加白名单。
      *
      * <p>注意：WeClaw 的 HTTP 模式不传发送者标识，所以"外部用户 ID"目前主要用于
@@ -328,6 +359,18 @@ public class ChannelController {
         if (exist != null) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "该用户已在白名单里：" + extId);
         }
+        // 拦掉"把机器人自己加进白名单"。
+        //
+        // 这是实测踩到的：用户看到渠道页上显示机器人 ID（形如 xxx@im.bot），
+        // 就把它当成"自己的标识"填了进来，于是白名单里有一条永远不会有消息
+        // 来自它的记录，而他本人发消息一律被拒 —— 页面上看"白名单有 1 个人"，
+        // 实际谁也用不了。人发消息时标识是 @im.wechat，@im.bot 是机器人。
+        if (extId.endsWith("@im.bot")) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    extId + " 是机器人自己的标识，不能加进白名单。"
+                            + "你要填的是发消息那人的标识，形如 o9cq80xxxxxx@im.wechat。"
+                            + "让对方先发一条消息，被拒时机器人会把他的标识回给他。");
+        }
         // 绑定的系统账号：有了它，这个人跟机器人说话时才走自己的 AI 总管。
         // 允许为空 —— 先放进来、之后再决定绑谁，是很常见的操作顺序。
         Long bindUserId = toLong(req.get("userId"));
@@ -344,6 +387,9 @@ public class ChannelController {
             channelUserMapper.unbindUser(bindUserId);
         }
         channelUserMapper.insert(u);
+        // 人已经放进来了，对应的被拒记录就该消掉 —— 留着会让管理员以为
+        // 这个人还没处理，反复去点同一条。
+        rejectRecorder.forget(c.getId(), extId);
         log.info("白名单新增：渠道={} 用户={} 绑定账号={}", c.getChannelKey(), extId, bindUserId);
         // 加白名单 = 授权某个人可以通过微信驱动 AI 干活，这是权限变更，必须留痕
         audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_CHANNEL, c.getChannelKey(),

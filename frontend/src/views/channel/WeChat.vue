@@ -249,6 +249,66 @@
       </el-table>
     </section>
 
+    <!-- 被拒记录 -->
+    <section v-if="rejects.length" class="panel">
+      <header class="panel__head">
+        <div>
+          <h2 class="panel__title">
+            被拒记录 <span class="panel__count">{{ rejects.length }}</span>
+          </h2>
+          <p class="panel__sub">
+            不在白名单里发来的消息。想放谁进来，直接把下面那行标识加到白名单。
+          </p>
+        </div>
+        <el-button size="small" @click="onClearRejects">全部清空</el-button>
+      </header>
+
+      <!--
+        这块存在的理由很具体：用户被拒之后回你一句"我不知道自己标识是什么"，
+        而拒绝发生在建会话之前，被拒消息不进 hub_message —— 会话页里根本没有。
+        标识只能在这里看到。
+      -->
+      <el-table :data="rejects" size="small" empty-text="没有被拒记录">
+        <el-table-column label="对方标识" min-width="240">
+          <template #default="{ row }">
+            <code class="mono copyable" @click.stop="copyId(row.externalUserId)">
+              {{ row.externalUserId }}
+            </code>
+          </template>
+        </el-table-column>
+        <el-table-column label="内容" min-width="180">
+          <template #default="{ row }">
+            <span class="dim">{{ row.content || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="拒因" min-width="150">
+          <template #default="{ row }">
+            <span class="dim">{{ row.reason || '—' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="次数" width="70" align="right">
+          <template #default="{ row }">
+            <el-tooltip :content="'首次：' + fmtTimeSec(row.firstAt)" placement="top">
+              <span class="mono">{{ row.hitCount }}</span>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近" width="96">
+          <template #default="{ row }">
+            <span class="mono dim">{{ fmtAgo(row.lastAt) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="150" align="right">
+          <template #default="{ row }">
+            <el-button link size="small" type="primary" @click="onAdmitReject(row)">
+              加白名单
+            </el-button>
+            <el-button link size="small" @click="onClearOneReject(row)">清除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </section>
+
     <!-- 会话 -->
     <section class="panel">
       <header class="panel__head">
@@ -347,7 +407,11 @@
         <template v-if="isNative">
           自研通道会带上真实的发送者标识（from_user_id），所以这里填的必须是对方的微信标识，
           否则它发来的消息会被当成"未授权"拒掉。<br />
-          不知道自己的标识时，先扫码登录、给自己发一条消息，然后到「会话」里点进去看「对方标识」那一栏。
+          标识形如 <code>o9cq80xxxxxx@im.wechat</code>。
+          <b>最省事的拿法：让对方直接发一条消息，被拒时机器人会把他的标识回给他</b>，
+          把提示里括号内那串抄过来即可。<br />
+          没被拒过、也没有提示可抄时，才去「会话」里看 —— 但被拒的消息不会建立会话，
+          所以那条路只在"标识对、只是权限停用了"时有用。
         </template>
         <template v-else>
           HTTP 模式下系统拿不到发送者标识，所以这个标识目前主要用于「默认身份」与将来网关升级后使用。
@@ -454,8 +518,9 @@ import {
   getChannelOverview, checkChannel, updateChannel, addWhitelist,
   setWhitelistAllowed, deleteWhitelist, listChannelMessages, bindWhitelistUser,
   listChannels, createChannel, setChannelOwner, setChannelEnabled,
+  listChannelRejects, clearChannelRejects,
   type ChannelOverview, type ChannelSession, type ChannelUser, type ChannelMessage,
-  type ChannelItem
+  type ChannelItem, type ChannelReject
 } from '@/api/channel'
 import {
   getLoginStatus, startLogin, pollLogin, logoutWeChat, getPollerStatus, togglePoller,
@@ -780,12 +845,30 @@ const statusTone = computed(() => {
  */
 const isNative = computed(() => (ov.value.transport ?? 'NATIVE') === 'NATIVE')
 
+// ---- 被拒记录 ----
+/** 最近被白名单拒掉的来信。这里是拿到「对方标识」的唯一入口。 */
+const rejects = ref<ChannelReject[]>([])
+
+async function loadRejects() {
+  if (!currentKey.value) {
+    rejects.value = []
+    return
+  }
+  try {
+    rejects.value = await listChannelRejects(currentKey.value)
+  } catch {
+    // 取不到就空着 —— 这是辅助信息，不该让整页报错
+    rejects.value = []
+  }
+}
+
 async function load() {
   try {
     ov.value = await getChannelOverview(currentKey.value || undefined)
   } catch (e) {
     ElMessage.error((e as Error).message)
   }
+  await loadRejects()
 }
 
 async function onCheck() {
@@ -921,6 +1004,53 @@ async function copyId(id: string) {
   } catch {
     // 非 https / 无剪贴板权限时会失败，退化成提示用户手动选
     ElMessage.warning('复制失败，请手动选中复制：' + id)
+  }
+}
+
+/**
+ * 把一条被拒记录直接加进白名单，然后清掉这条记录。
+ *
+ * 顺序不能反：先加白名单再清记录。反过来的话，加白名单失败时记录已经没了，
+ * 那串标识就彻底找不回来 —— 用户又得再发一条消息被拒一次。
+ */
+async function onAdmitReject(row: ChannelReject) {
+  try {
+    await addWhitelist({ externalUserId: row.externalUserId, displayName: '', note: '从被拒记录加入' },
+      currentKey.value || undefined)
+    ElMessage.success('已加入白名单，对方可以直接发消息了')
+    await clearChannelRejects(currentKey.value, row.externalUserId)
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
+  // 无论加白名单成没成，都按库里的真实情况刷新
+  await load()
+}
+
+async function onClearOneReject(row: ChannelReject) {
+  try {
+    await clearChannelRejects(currentKey.value, row.externalUserId)
+    await loadRejects()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  }
+}
+
+async function onClearRejects() {
+  try {
+    await ElMessageBox.confirm(
+      '清空后这些标识就找不回来了 —— 只能等对方再发一条消息。只会清本地记录，不影响白名单。',
+      '确认清空被拒记录',
+      { type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const n = await clearChannelRejects(currentKey.value)
+    ElMessage.success('已清空 ' + n + ' 条')
+    await loadRejects()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
   }
 }
 

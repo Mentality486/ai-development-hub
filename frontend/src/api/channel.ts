@@ -11,6 +11,23 @@ export interface ChannelUser {
   note: string | null
 }
 
+/**
+ * 被白名单拒掉的一条来信。
+ *
+ * 同渠道同标识只会有一行（hit_count 累加），不然后台会被一个人的连环
+ * 试探刷满，真正需要处理的新陌生人反而被埋掉。
+ */
+export interface ChannelReject {
+  id: number
+  channelId: number
+  externalUserId: string
+  content: string | null
+  reason: string | null
+  hitCount: number
+  firstAt: string
+  lastAt: string
+}
+
 /** 渠道会话。identitySource 是本系统诚实性的关键字段。 */
 export interface ChannelSession {
   id: number
@@ -138,6 +155,21 @@ export function deleteWhitelist(id: number) {
  */
 export function bindWhitelistUser(id: number, userId: number | null) {
   return http.post<ChannelUser[]>(`/channel/users/${id}/bind`, { userId })
+}
+
+/**
+ * 最近被白名单拒掉的来信。
+ *
+ * 这是**唯一**能看到"发消息那人标识"的地方：拒绝发生在建会话之前，
+ * 被拒的消息进不了 hub_message，所以「会话」页里查不到。
+ */
+export function listChannelRejects(channelKey?: string, limit = 20) {
+  return http.get<ChannelReject[]>('/channel/rejects', { params: { channelKey, limit } })
+}
+
+/** 清被拒记录。传 externalUserId 只清那一条，不传清整个渠道。 */
+export function clearChannelRejects(channelKey?: string, externalUserId?: string) {
+  return http.delete<number>('/channel/rejects', { params: { channelKey, externalUserId } })
 }
 
 export function listChannelSessions(channelKey?: string) {
