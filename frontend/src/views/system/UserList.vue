@@ -92,7 +92,8 @@ onMounted(() => {
 // 这件事的提问方式是"给张三绑哪个微信"，主语是人不是号。
 // 微信页那边是"这个号归谁"，主语是号，两处都要有入口，各自顺着自己的主语走。
 
-const whitelist = ref<ChannelUser[]>([])
+const whitelist = ref<(ChannelUser & { channelName?: string })[]>([])
+const channelNames = ref(new Map<string, string>())
 const bindDlg = ref(false)
 const bindTarget = ref<HubUser | null>(null)
 const bindChoice = ref<number | null>(null)
@@ -107,12 +108,32 @@ const boundByUser = computed(() => {
   return m
 })
 
+/**
+ * 选项上要带渠道名。
+ *
+ * 原因是实测撞见的：两个微信号都能叫「王冲（本人）」（一个是 WeClaw 时代的旧标识，
+ * 一个是自研通道扫码拿到的真实标识），下拉里并排两条一模一样的文字，
+ * 选错了就是把汇报发到另一个微信号去。
+ */
+function whitelistLabel(w: ChannelUser & { channelName?: string }) {
+  return w.displayName || w.externalUserId
+}
+function whitelistHint(w: ChannelUser & { channelKey?: string }) {
+  const ch = channelNames.value.get(w.channelKey ?? '') || w.channelKey || ''
+  return ch ? `${ch} · ${w.externalUserId}` : w.externalUserId
+}
+
 async function loadWhitelist() {
   try {
     // 把每个渠道的白名单都拉一遍：一个人可能在不同微信号里各有一条记录。
     const channels = await listChannels()
+    channelNames.value = new Map(channels.map((c) => [c.channelKey, c.displayName || c.channelKey]))
     const lists = await Promise.all(
-      channels.map((c) => listWhitelist(c.channelKey).catch(() => [] as ChannelUser[]))
+      channels.map((c) =>
+        listWhitelist(c.channelKey)
+          .then((rows) => rows.map((r) => ({ ...r, channelKey: c.channelKey })))
+          .catch(() => [] as ChannelUser[])
+      )
     )
     whitelist.value = lists.flat()
   } catch {
@@ -555,11 +576,11 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
               v-for="w in whitelist"
               :key="w.id"
               :value="w.id"
-              :label="w.displayName || w.externalUserId"
+              :label="whitelistLabel(w)"
             >
               <div class="opt">
-                <span>{{ w.displayName || '（未命名）' }}</span>
-                <span class="opt-note">{{ w.externalUserId }}</span>
+                <span>{{ whitelistLabel(w) }}</span>
+                <span class="opt-note">{{ whitelistHint(w) }}</span>
               </div>
             </el-option>
           </el-select>
