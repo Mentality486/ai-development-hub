@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { User, UserFilled, Lock, Plus, RefreshLeft, ArrowDown } from '@element-plus/icons-vue'
+import { User, UserFilled, Plus, RefreshLeft, ArrowDown } from '@element-plus/icons-vue'
 import {
   listUsers, listRoles, listPermissions, createUser, updateUser,
   setUserStatus, resetUserPassword, deleteUser, setUserTeamLead,
@@ -237,6 +237,20 @@ async function submitUser() {
   }
 }
 
+/**
+ * 「更多」下拉的分发。
+ *
+ * <p>把四个低频动作（团队长、停用、重置密码、删除）收进下拉，是因为六个
+ * 按钮平铺会把表格挤到读不了 —— 但收进去之后它们各自仍是独立动作，
+ * 仍然各自弹确认框，没有合并成一次「批量操作」。
+ */
+async function onMoreAction(cmd: string, u: HubUser) {
+  if (cmd === 'teamLead') return toggleTeamLead(u)
+  if (cmd === 'status') return toggleStatus(u)
+  if (cmd === 'reset') return doReset(u)
+  if (cmd === 'delete') return doDelete(u)
+}
+
 async function toggleStatus(u: HubUser) {
   const next = u.status !== 'ACTIVE'
   try {
@@ -419,7 +433,7 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
 
       <!-- 用户表 -->
       <el-table v-if="tab === 'users'" v-loading="loading" :data="filteredUsers" stripe>
-        <el-table-column prop="username" label="登录名" min-width="140">
+        <el-table-column prop="username" label="登录名" min-width="175">
           <template #default="{ row }">
             <div class="user-cell">
               <el-icon><User /></el-icon>
@@ -429,8 +443,8 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="displayName" label="姓名" min-width="110" />
-        <el-table-column label="角色" min-width="160">
+        <el-table-column prop="displayName" label="姓名" min-width="100" />
+        <el-table-column label="角色" min-width="150">
           <template #default="{ row }">
             <el-tag
               v-for="c in row.roleCodes"
@@ -445,10 +459,10 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
             <span v-if="!row.roleCodes.length" class="muted">无角色</span>
           </template>
         </el-table-column>
-        <el-table-column prop="phone" label="手机" min-width="120">
+        <el-table-column prop="phone" label="手机" min-width="110">
           <template #default="{ row }">{{ row.phone || '—' }}</template>
         </el-table-column>
-        <el-table-column label="绑定微信" min-width="200">
+        <el-table-column label="绑定微信" min-width="160">
           <template #default="{ row }">
             <template v-if="boundByUser.get(row.id)">
               <el-tag size="small" type="success" effect="plain">
@@ -458,10 +472,10 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
             <span v-else class="muted">未绑定</span>
           </template>
         </el-table-column>
-        <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip>
+        <el-table-column prop="remark" label="备注" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">{{ row.remark || '—' }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="140">
+        <el-table-column label="状态" width="130">
           <template #default="{ row }">
             <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'info'" size="small">
               {{ row.status === 'ACTIVE' ? '启用中' : '已停用' }}
@@ -471,7 +485,7 @@ const canManage = computed(() => auth.isAdmin || auth.permissions.includes('user
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="最近登录" min-width="150">
+        <el-table-column label="最近登录" min-width="140">
           <template #default="{ row }">
             <span class="muted">{{ row.lastLoginAt || '从未登录' }}</span>
           </template>
