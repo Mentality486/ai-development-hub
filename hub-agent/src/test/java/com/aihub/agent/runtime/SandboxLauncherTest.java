@@ -31,9 +31,36 @@ class SandboxLauncherTest {
     private SandboxProperties props;
     private SandboxLauncher launcher;
     private Path sandboxHome;
+    private String originalHome;
+    private String originalUserHome;
 
+    /**
+     * 把 AI Hub 根目录和"用户家目录"都指到临时目录，并造出被挂载的那几个子目录。
+     *
+     * <p><b>为什么必须这样</b>：这些断言验的是挂载清单，而挂载清单取决于
+     * {@code ~/projects}、{@code ~/.npm-global} 是否存在（不存在就跳过挂载）。
+     * 直接读真实家目录的话，测试结果就变成了"开发机上碰巧有这个目录"
+     * —— 在 CI runner 上 {@code /home/runner/projects} 不存在，
+     * {@code projectsAreReadOnlySoWorktreeCanSeeHistory} 立刻红，
+     * 而代码本身没问题。测试应当构造它需要的环境，而不是假设环境正好合适。
+     */
     @BeforeEach
     void setUp() throws IOException {
+        originalHome = System.getProperty(com.aihub.common.HubPaths.PROPERTY);
+        originalUserHome = System.getProperty("user.home");
+
+        // 假家目录：SandboxLauncher 用它去拼 ~/.npm-global、~/.m2/repository、~/projects
+        Path fakeHome = Files.createDirectories(tmp.resolve("fakehome"));
+        Files.createDirectories(fakeHome.resolve(".npm-global/bin"));
+        Files.createDirectories(fakeHome.resolve(".m2/repository"));
+        Files.createDirectories(fakeHome.resolve("projects"));
+        System.setProperty("user.home", fakeHome.toString());
+
+        // AI Hub 根目录
+        Path hubHome = Files.createDirectories(tmp.resolve("aihub"));
+        Files.createDirectories(hubHome.resolve("identity"));
+        System.setProperty(com.aihub.common.HubPaths.PROPERTY, hubHome.toString());
+
         props = new SandboxProperties();
         launcher = new SandboxLauncher(props);
         sandboxHome = Files.createDirectories(tmp.resolve("sandbox-home"));
@@ -42,6 +69,16 @@ class SandboxLauncherTest {
     @AfterEach
     void tearDown() {
         props.setEnabled(false);
+        if (originalHome == null) {
+            System.clearProperty(com.aihub.common.HubPaths.PROPERTY);
+        } else {
+            System.setProperty(com.aihub.common.HubPaths.PROPERTY, originalHome);
+        }
+        if (originalUserHome == null) {
+            System.clearProperty("user.home");
+        } else {
+            System.setProperty("user.home", originalUserHome);
+        }
     }
 
     @Test
