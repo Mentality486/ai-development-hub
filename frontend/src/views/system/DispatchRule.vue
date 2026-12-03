@@ -100,7 +100,7 @@
         <section class="panel">
           <header class="panel__head">
             <h2 class="panel__title">当前生效</h2>
-            <span class="panel__hint">{{ lastUpdated ? fmt(lastUpdated) : '—' }}</span>
+            <span class="panel__hint">{{ lastUpdated ? fmtTime(lastUpdated) : '—' }}</span>
           </header>
           <div class="eff">
             <div v-for="w in savedWeightRows" :key="w.label" class="eff__row">
@@ -142,6 +142,7 @@ import {
   updateWeights,
   type SettingBundle,
 } from '@/api/setting'
+import { fmtTime } from '@/utils/time'
 
 /** 与后端 SettingService 的键名一一对应。 */
 const KEYS = {
@@ -268,11 +269,6 @@ const savedDispatchRows = computed(() =>
     return { label: d.label, value: `${d.original || '—'} ${meta?.unit ?? ''}` }
   }),
 )
-
-function fmt(v?: string) {
-  if (!v) return '—'
-  return v.replace('T', ' ').slice(0, 16)
-}
 
 function itemValue(key: string): string {
   return saved.value.items.find((i) => i.settingKey === key)?.settingVal ?? ''

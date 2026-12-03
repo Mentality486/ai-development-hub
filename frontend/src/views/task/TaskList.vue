@@ -175,6 +175,7 @@ import {
   type TaskView
 } from '@/api/task'
 import { listAgents, type AgentView } from '@/api/agent'
+import { fmtTime } from '@/utils/time'
 
 const router = useRouter()
 
@@ -211,10 +212,8 @@ function agentName(id?: number | null): string {
   return a ? a.displayName : `#${id}`
 }
 
-function fmtTime(t?: string | null): string {
-  if (!t) return '—'
-  return t.replace('T', ' ').substring(0, 19)
-}
+// 时间格式化统一走 @/utils/time —— 之前每个页面各写一份，口径还不一致
+// （有的截 19 位、有的截 16 位），同一个界面上看着像两个系统。
 
 async function load() {
   loading.value = true

@@ -104,7 +104,7 @@
           <span>{{ sourceLabel(m.source) }}</span>
           <span v-if="m.tags" class="tags">{{ m.tags }}</span>
           <span class="hit" :class="{ 'is-zero': !m.hitCount }">被用到 {{ m.hitCount }} 次</span>
-          <span class="time">{{ fmt(m.updatedAt) }}</span>
+          <span class="time">{{ fmtTime(m.updatedAt) }}</span>
         </footer>
       </article>
 
@@ -194,6 +194,7 @@ import {
   type Memory, type MemoryListResult, type MemoryPayload, type MemoryScope,
   type MemoryStatus, type RecallPreview
 } from '@/api/memory'
+import { fmtTime } from '@/utils/time'
 
 const scopes: MemoryScope[] = ['SYSTEM', 'USER', 'PROJECT', 'AGENT', 'TASK']
 const ALLOWED_SCOPE_KEYS: Record<MemoryScope, string> = {
@@ -247,11 +248,6 @@ function label(s: string) {
 
 function sourceLabel(s: string) {
   return SRC_LABEL[s] ?? s
-}
-
-function fmt(t: string | null) {
-  if (!t) return ''
-  return t.replace('T', ' ').slice(0, 16)
 }
 
 function scopeHint(s: MemoryScope) {

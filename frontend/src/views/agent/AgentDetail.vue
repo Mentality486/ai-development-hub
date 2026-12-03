@@ -128,9 +128,9 @@
             </div>
             <dl class="kv kv--tight">
               <dt>最近检查</dt>
-              <dd>{{ fmt(agent.lastCheckedAt) }}</dd>
+              <dd>{{ fmtTimeSec(agent.lastCheckedAt) }}</dd>
               <dt>最近心跳</dt>
-              <dd>{{ fmt(agent.lastHeartbeatAt) }}</dd>
+              <dd>{{ fmtTimeSec(agent.lastHeartbeatAt) }}</dd>
             </dl>
           </section>
 
@@ -147,7 +147,7 @@
                     <span v-if="h.fromStatus" class="hist__from">{{ statusText(h.fromStatus) }}</span>
                     <span v-if="h.fromStatus" class="hist__arrow">→</span>
                     <span class="hist__to">{{ statusText(h.toStatus) }}</span>
-                    <span class="hist__time">{{ fmt(h.createdAt) }}</span>
+                    <span class="hist__time">{{ fmtTimeSec(h.createdAt) }}</span>
                   </div>
                   <p v-if="h.reason" class="hist__reason">{{ h.reason }}</p>
                 </div>
@@ -170,6 +170,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
 import { getAgent, healthCheck, updateWeight, type AgentView, type Capability, type StatusHistory } from '@/api/agent'
+import { fmtTimeSec } from '@/utils/time'
 
 type AgentDetail = AgentView & { capabilities: Capability[]; history: StatusHistory[] }
 
@@ -222,10 +223,6 @@ async function onWeight(row: Capability, v: number) {
     ElMessage.error((e as Error).message)
     await load() // 失败时按库里的值重画，别让滑块停在没存上的位置上
   }
-}
-
-function fmt(s: string | null) {
-  return s ? s.replace('T', ' ').slice(0, 19) : '—'
 }
 
 function initial(name: string) {

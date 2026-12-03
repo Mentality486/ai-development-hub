@@ -203,6 +203,7 @@ import {
   type TaskDetailView
 } from '@/api/task'
 import { listAgents, type AgentView } from '@/api/agent'
+import { fmtTime } from '@/utils/time'
 
 const route = useRoute()
 
@@ -222,11 +223,6 @@ const reviewerAgent = computed(() => {
 function agentName(id: number): string {
   const a = agents.value.find((x) => x.id === id)
   return a ? a.displayName : `#${id}`
-}
-
-function fmtTime(t?: string | null): string {
-  if (!t) return '—'
-  return t.replace('T', ' ').substring(0, 19)
 }
 
 /** 日志行左侧只显示时分秒：完整日期在任务信息里已有，这里省下的宽度给正文。 */

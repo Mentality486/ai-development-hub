@@ -83,7 +83,7 @@
 
     <el-table :data="items" v-loading="loading" size="small" style="width: 100%">
       <el-table-column prop="createdAt" label="时间" width="168">
-        <template #default="{ row }"><span class="num">{{ fmt(row.createdAt) }}</span></template>
+        <template #default="{ row }"><span class="num">{{ fmtTimeSec(row.createdAt) }}</span></template>
       </el-table-column>
       <el-table-column prop="operator" label="操作人" width="150">
         <template #default="{ row }">
@@ -151,7 +151,7 @@
     <el-drawer v-model="detailVisible" title="操作详情" size="600px">
       <template v-if="detail">
         <el-descriptions :column="1" border size="small">
-          <el-descriptions-item label="时间">{{ fmt(detail.createdAt) }}</el-descriptions-item>
+          <el-descriptions-item label="时间">{{ fmtTimeSec(detail.createdAt) }}</el-descriptions-item>
           <el-descriptions-item label="操作人">{{ detail.operator || '系统' }}</el-descriptions-item>
           <el-descriptions-item label="来源">{{ sourceLabel(detail.source) }}</el-descriptions-item>
           <el-descriptions-item label="动作">{{ actionLabel(detail.action) }}</el-descriptions-item>
@@ -202,6 +202,7 @@ import {
   type AuditResult,
   type AuditTargetType
 } from '@/api/audit'
+import { fmtTimeSec } from '@/utils/time'
 
 const ACTIONS: AuditAction[] = [
   'CREATE', 'UPDATE', 'DELETE', 'EXECUTE',
@@ -267,11 +268,6 @@ const SOURCE_LABELS: Record<string, string> = {
 function sourceLabel(s?: string | null) {
   if (!s) return '—'
   return SOURCE_LABELS[s] || s
-}
-
-function fmt(v?: string | null) {
-  if (!v) return '—'
-  return v.replace('T', ' ').slice(0, 19)
 }
 
 const stats = computed(() => {

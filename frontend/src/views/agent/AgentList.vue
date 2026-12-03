@@ -102,7 +102,7 @@
         <div v-if="a.acpCommand" class="path path--acp" :title="a.acpCommand">ACP: {{ a.acpCommand }}</div>
 
         <div v-if="a.lastError" class="notice notice--bad">{{ a.lastError }}</div>
-        <div v-if="a.lastCheckedAt" class="stamp">最近检查 {{ a.lastCheckedAt.replace('T', ' ').slice(0, 19) }}</div>
+        <div v-if="a.lastCheckedAt" class="stamp">最近检查 {{ fmtTimeSec(a.lastCheckedAt) }}</div>
 
         <footer class="card__foot">
           <el-button size="small" @click="$router.push(`/agents/${a.id}`)">详情</el-button>
@@ -142,6 +142,7 @@ import {
   listAgents, discoverAgents, healthCheck, setAgentEnabled, listModelOptions, setAgentModel,
   type AgentView, type AgentSummary, type DiscoveryOutcome, type ModelOption
 } from '@/api/agent'
+import { fmtTimeSec } from '@/utils/time'
 
 const agents = ref<AgentView[]>([])
 const summary = ref<AgentSummary | null>(null)

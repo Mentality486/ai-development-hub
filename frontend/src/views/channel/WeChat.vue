@@ -72,7 +72,7 @@
             </div>
             <div class="facts__row">
               <dt>最近拉取</dt>
-              <dd class="mono">{{ login.lastPollAt || '—' }}</dd>
+              <dd class="mono">{{ fmtTime(login.lastPollAt) }}</dd>
             </div>
             <div v-if="login.lastError" class="facts__row">
               <dt>最近错误</dt>
@@ -457,6 +457,7 @@ import {
   type LoginStatus, type PollerStatus
 } from '@/api/channelLogin'
 import { listUserPicker, type PickableUser } from '@/api/user'
+import { fmtAgo, fmtTime, fmtTimeSec } from '@/utils/time'
 
 // ---- 扫码登录状态 ----
 const login = ref<LoginStatus>({ loggedIn: false })
