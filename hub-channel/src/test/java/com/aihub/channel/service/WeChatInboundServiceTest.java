@@ -65,6 +65,7 @@ class WeChatInboundServiceTest {
     private final ChannelTaskRouter taskRouter = mock(ChannelTaskRouter.class);
     private final com.aihub.channel.mapper.ChannelUserMapper channelUserMapper =
             mock(com.aihub.channel.mapper.ChannelUserMapper.class);
+    private final ChannelRejectRecorder rejectRecorder = mock(ChannelRejectRecorder.class);
 
     private WeChatInboundService service;
 
@@ -84,8 +85,12 @@ class WeChatInboundServiceTest {
         });
         server.start();
 
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> provider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(rejectRecorder);
         service = new WeChatInboundService(identityService, sendService,
-                commandService, messageMapper, sessionMapper, taskRouter, channelUserMapper);
+                commandService, messageMapper, sessionMapper, taskRouter, channelUserMapper, provider);
     }
 
     @AfterEach
@@ -208,6 +213,67 @@ class WeChatInboundServiceTest {
         assertNotNull(body, "被拒也要告知对方，否则用户以为系统坏了");
         assertTrue(body.contains("\"to_user_id\":\"stranger@im.wechat\""),
                 "拒绝通知要发给请求者本人：" + body);
+    }
+
+    @Test
+    @DisplayName("被拒时把对方标识记下来，管理员才有地方抄")
+    void recordsRejectedIdentity() {
+        when(identityService.resolveById(anyLong(), anyString()))
+                .thenThrow(new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED,
+                        "你不在白名单里，请联系管理员添加"));
+
+        service.handleWithNative(1L, "stranger@im.wechat", BOT_ID,
+                "ctx-token", "msg-4b", "帮我删库", TOKEN, baseUrl(), BOT_ID);
+
+        // 这是整个"用户看不到自己标识"问题的出口：被拒的消息进不了 hub_message
+        // （那条表要 session_id，被拒时还没有会话），标识只能落在这张表上。
+        verify(rejectRecorder).record(eq(1L), eq("stranger@im.wechat"), eq("帮我删库"),
+                contains("你不在白名单里"));
+    }
+
+    @Test
+    @DisplayName("HTTP 入口（handle）被拒时也记标识")
+    void recordsRejectedIdentityOnHttpPath() {
+        when(identityService.resolve(any(), any()))
+                .thenThrow(new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED, "不在白名单"));
+        when(identityService.channelIdOf(any())).thenReturn(1L);
+
+        service.handle("wechat", "stranger@im.wechat", "msg-x", "帮我删库");
+
+        // 这条走的是 /v1/chat/completions 的匿名分支。它的标识通常为 null
+        // （记录器会跳过），但真传进来时必须记 —— 不然同一个问题换个入口
+        // 又回到"用户不知道自己标识"的死局。
+        verify(rejectRecorder).record(eq(1L), eq("stranger@im.wechat"), eq("帮我删库"),
+                contains("不在白名单"));
+    }
+
+    @Test
+    @DisplayName("取不到渠道 ID 时跳过记录，不能让拒绝流程再挂一次")
+    void skipsRecordWhenChannelUnknown() {
+        when(identityService.resolve(any(), any()))
+                .thenThrow(new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED, "不在白名单"));
+        when(identityService.channelIdOf(any())).thenReturn(null);
+
+        WeChatInboundService.Handled h = service.handle("wechat", "stranger@im.wechat", "msg-y", "你好");
+
+        verify(rejectRecorder, never()).record(any(), any(), any(), any());
+        assertNotNull(h.error());
+    }
+
+    @Test
+    @DisplayName("被拒记录写失败也不能误报成功")
+    void rejectRecordingFailureDoesNotHideRejection() {
+        when(identityService.resolveById(anyLong(), anyString()))
+                .thenThrow(new BusinessException(ErrorCode.CHANNEL_UNAUTHORIZED, "不在白名单"));
+        org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
+                .when(rejectRecorder).record(anyLong(), anyString(), anyString(), anyString());
+
+        WeChatInboundService.Handled h = service.handleWithNative(1L, "stranger@im.wechat", BOT_ID,
+                "ctx-token", "msg-4c", "你好", TOKEN, baseUrl(), BOT_ID);
+
+        // 记不下来是次要问题；把"被拒"瞒成"处理了"才是主要问题。
+        assertFalse(h.sent());
+        assertNotNull(h.error());
     }
 
     @Test

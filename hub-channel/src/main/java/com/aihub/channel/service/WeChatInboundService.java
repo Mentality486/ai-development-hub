@@ -53,6 +53,12 @@ public class WeChatInboundService {
     private final ChannelSessionMapper sessionMapper;
     private final ChannelTaskRouter taskRouter;
     private final com.aihub.channel.mapper.ChannelUserMapper channelUserMapper;
+    /**
+     * 记"被白名单拒掉的消息"。用 ObjectProvider 注入是因为这个类在不少单测里
+     * 被手工 new —— 直接放进构造器会让那些测试全要改，而审计/记录这类旁路
+     * 不该变成构造器的必填项。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> rejectRecorder;
 
     public WeChatInboundService(ChannelIdentityService identityService,
                                 ChannelSendService sendService,
@@ -61,6 +67,19 @@ public class WeChatInboundService {
                                 ChannelSessionMapper sessionMapper,
                                 ChannelTaskRouter taskRouter,
                                 com.aihub.channel.mapper.ChannelUserMapper channelUserMapper) {
+        this(identityService, sendService, commandService, messageMapper, sessionMapper,
+                taskRouter, channelUserMapper, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WeChatInboundService(ChannelIdentityService identityService,
+                                ChannelSendService sendService,
+                                CommandService commandService,
+                                HubMessageMapper messageMapper,
+                                ChannelSessionMapper sessionMapper,
+                                ChannelTaskRouter taskRouter,
+                                com.aihub.channel.mapper.ChannelUserMapper channelUserMapper,
+                                org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> rejectRecorder) {
         this.identityService = identityService;
         this.sendService = sendService;
         this.commandService = commandService;
@@ -68,6 +87,27 @@ public class WeChatInboundService {
         this.sessionMapper = sessionMapper;
         this.taskRouter = taskRouter;
         this.channelUserMapper = channelUserMapper;
+        this.rejectRecorder = rejectRecorder;
+    }
+
+    /**
+     * 只在拒绝路径上用来定位渠道 ID。
+     *
+     * <p>故意不复用上面的 {@code resolve} 结果 —— 它刚抛过异常，手里没有渠道对象。
+     * 这里走 {@link ChannelIdentityService#channelIdOf}：只读、不校验白名单、
+     * 不抛业务异常。取不到就返回 null 让调用方跳过记录，绝不让"记不下来"
+     * 把拒绝流程再挂一次。
+     */
+    private Long resolveChannelId(String channelKey) {
+        try {
+            return identityService.channelIdOf(channelKey);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private ChannelRejectRecorder rejectRecorder() {
+        return rejectRecorder == null ? null : rejectRecorder.getIfAvailable();
     }
 
     /**
@@ -198,6 +238,20 @@ public class WeChatInboundService {
             resolved = identityService.resolve(channelKey, externalUserId);
         } catch (BusinessException e) {
             log.warn("渠道消息被拒：{}", e.getMessage());
+            // 同 handleWithNative 的拒绝分支：把标识留下来，管理员才有地方抄。
+            // HTTP 模式下 externalUserId 通常是 null，记录器会自己跳过 ——
+            // 这里照传不误，宁可空转也不能在"有标识"的那条路上漏记。
+            try {
+                ChannelRejectRecorder recorder = rejectRecorder();
+                if (recorder != null) {
+                    Long cid = resolveChannelId(channelKey);
+                    if (cid != null) {
+                        recorder.record(cid, externalUserId, text, e.getMessage());
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                log.warn("记录被拒消息失败（不影响拒绝本身）：{}", ignored.getMessage());
+            }
             return new Handled(false, false, e.getMessage(), null, false, e.getMessage());
         }
 
@@ -294,6 +348,29 @@ public class WeChatInboundService {
             resolved = identityService.resolveById(channelId, fromUserId);
         } catch (BusinessException e) {
             log.warn("微信消息被拒（{}）：{}", fromUserId, e.getMessage());
+            // 先把标识记下来，再回话。
+            //
+            // 顺序很重要：这段代码跑在外层事务里，而此刻事务已经被标成
+            // rollback-only（拒绝异常穿过了内层 @Transactional 边界），
+            // 在本事务里写什么都会被回滚掉。ChannelRejectRecorder 用
+            // REQUIRES_NEW 另开事务，所以它能写进去。
+            //
+            // 记这条的目的很具体：白名单要填对方的微信标识，而对方自己
+            // 也不知道那串是什么。不记下来，管理员就只能等对方把手机上的
+            // 提示念过来 —— 后台页面上什么都看不到。
+            //
+            // 注意 try/catch 的位置：REQUIRES_NEW 的事务**提交发生在代理边界**，
+            // 也就是 record() 返回之后。提交阶段抛出的异常（死锁、连接断）
+            // 不会经过 record() 内部的 catch —— 它会直接冒到这里。所以
+            // 外面还得再包一层，否则记录失败会把"回用户一句话"也带走。
+            try {
+                ChannelRejectRecorder recorder = rejectRecorder();
+                if (recorder != null) {
+                    recorder.record(channelId, fromUserId, body, e.getMessage());
+                }
+            } catch (RuntimeException ignored) {
+                log.warn("记录被拒消息失败（不影响拒绝本身）：{}", ignored.getMessage());
+            }
             // 被拒也要尽可能告知对方 —— 否则用户以为系统坏了会反复试。
             // 收件人是 fromUserId（发消息的人），不是 toUserId（机器人自己）。
             trySendNative(botToken, baseUrl, botId, fromUserId, contextToken, e.getMessage());

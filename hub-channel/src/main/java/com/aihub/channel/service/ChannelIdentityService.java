@@ -79,8 +79,21 @@ public class ChannelIdentityService {
      * @param channelKey     渠道标识，为空时用默认渠道
      * @param externalUserId 请求里带的用户标识，可能为空（HTTP 模式常态）
      * @throws BusinessException 白名单拒绝时抛出，message 是给用户看的中文
+     *
+     * <p>{@code noRollbackFor = BusinessException.class} 不能省。这里被
+     * {@link WeChatInboundService#handle} 调用，而那个方法自己也带
+     * {@code @Transactional}，于是两者共用同一个物理事务。白名单拒绝时本方法
+     * 抛 {@code BusinessException}，外层 {@code catch} 住并决定"回用户一句话、
+     * 不落库"，一切看起来正常 —— 但 Spring 在异常穿过本方法的代理边界时已经把
+     * 事务标成 rollback-only 了，外层提交时必然抛
+     * {@code UnexpectedRollbackException: Transaction rolled back because it has
+     * been marked as rollback-only}。
+     *
+     * <p>实测后果比"日志难看"严重：被拒消息的日志里看到的是"事务回滚"而不是
+     * "没权限"，排查方向直接被带到事务配置上。而拒绝是**业务结果**（这个用户
+     * 本来就不该被受理），不是故障，不该回滚 —— 外层还要靠这个事务写别的东西。
      */
-    @Transactional
+    @Transactional(noRollbackFor = BusinessException.class)
     public Resolved resolve(String channelKey, String externalUserId) {
         HubChannel channel = findChannel(channelKey);
         if (channel == null) {
@@ -152,8 +165,11 @@ public class ChannelIdentityService {
      *
      * @param channelId      渠道 ID（不是 key，因为轮询器手里只有 ID）
      * @param externalUserId 发送者标识，必须非空
+     *
+     * <p>同 {@link #resolve(String, String)} 的 {@code noRollbackFor}：白名单拒绝
+     * 是业务结果不是故障，不能让外层事务跟着一起回滚。
      */
-    @Transactional
+    @Transactional(noRollbackFor = BusinessException.class)
     public Resolved resolveById(Long channelId, String externalUserId) {
         HubChannel channel = channelMapper.selectById(channelId);
         if (channel == null) {
@@ -184,6 +200,17 @@ public class ChannelIdentityService {
         ChannelSession session = getOrCreateSession(channel, extId, member,
                 ChannelSession.SOURCE_IDENTIFIED);
         return new Resolved(session, channel, extId, false);
+    }
+
+    /**
+     * 只查渠道 ID，不校验白名单、不建会话、不抛业务异常。
+     *
+     * <p>给「记录被拒消息」用：那条路径上 {@link #resolve} 刚抛过异常，
+     * 手里没有任何渠道对象，但记录需要 channel_id 这个外键。取不到返回 null。
+     */
+    public Long channelIdOf(String channelKey) {
+        HubChannel c = findChannel(channelKey);
+        return c == null ? null : c.getId();
     }
 
     private HubChannel findChannel(String channelKey) {
