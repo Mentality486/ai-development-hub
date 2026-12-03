@@ -68,6 +68,14 @@ public class TaskService {
     private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
             settingReaderProvider;
 
+    /**
+     * 撞唯一键后在新事务里回查已有任务。
+     *
+     * <p>必须走独立的 bean：{@code create} 带 {@code @Transactional}，
+     * REPEATABLE READ 下读快照固定，catch 里直接查看不到别人刚提交的行。
+     */
+    private final TaskIdempotencyLookup idempotencyLookup;
+
     public TaskService(HubTaskMapper taskMapper,
                        TaskStepMapper stepMapper,
                        TaskAgentMapper taskAgentMapper,
@@ -76,7 +84,8 @@ public class TaskService {
                        AgentCapabilityMapper capabilityMapper,
                        AgentExecutionService executionService,
                        org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
-                               settingReaderProvider) {
+                               settingReaderProvider,
+                       TaskIdempotencyLookup idempotencyLookup) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -85,6 +94,7 @@ public class TaskService {
         this.capabilityMapper = capabilityMapper;
         this.executionService = executionService;
         this.settingReaderProvider = settingReaderProvider;
+        this.idempotencyLookup = idempotencyLookup;
     }
 
     private com.aihub.common.SettingReader settingReader() {
@@ -180,7 +190,25 @@ public class TaskService {
                     "队列已满（排队中 " + queued + " 个，上限 " + queueMax
                             + "）。等前面的任务跑完再提交，或到「调度规则」调高队列上限");
         }
-        taskMapper.insert(t);
+        try {
+            taskMapper.insert(t);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 上面的"先查后插"不是原子的：并发请求会同时查不到、同时插入，
+            // 只有一个能落库，其余的会撞 uk_task_request_id 唯一键。
+            // 逻辑上这不算错误 —— 它们要的正是那一条已经建好的任务。
+            // 之前没接这个异常，全局兜底把它变成 10002「系统内部错误」，
+            // 表现就是"微信网络抖动重发一次，用户看到系统报错"。
+            if (req.requestId() != null && !req.requestId().isBlank()) {
+                HubTask exist = idempotencyLookup == null
+                        ? null : idempotencyLookup.findByRequestId(req.requestId());
+                if (exist != null) {
+                    log.info("并发幂等命中：requestId={} 已有任务 {}，返回既有的", req.requestId(), exist.getTaskNo());
+                    return exist;
+                }
+            }
+            // 不是 requestId 撞的（比如 task_no 极罕见的冲突），照旧往上抛
+            throw e;
+        }
         String taskNo = formatTaskNo(t.getId());
         taskMapper.updateTaskNo(t.getId(), taskNo);
         // 重新读一次，让 createdAt/updatedAt 反映数据库里的真实值。

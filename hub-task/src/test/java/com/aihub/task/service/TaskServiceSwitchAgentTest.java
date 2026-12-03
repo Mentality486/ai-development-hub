@@ -61,7 +61,9 @@ class TaskServiceSwitchAgentTest {
         AgentExecutionService executionService = mock(AgentExecutionService.class);
 
         service = new TaskService(taskMapper, stepMapper, taskAgentMapper, logMapper,
-                agentMapper, capabilityMapper, executionService, null);
+                agentMapper, capabilityMapper, executionService, null,
+                // 幂等回查：这些用例不触发撞键路径，传 null 即可（create 里有判空）
+                null);
 
         task = new HubTask();
         task.setId(7L);

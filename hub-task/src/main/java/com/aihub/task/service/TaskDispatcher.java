@@ -247,6 +247,13 @@ public class TaskDispatcher {
      * 已成功的任务不会被再次执行。
      */
     public void dispatchNow(HubTask task) {
+        if (!enabled) {
+            // 手动建任务时 dispatchNow 会绕过 poll()，所以这里也要看开关。
+            // 否则维护期间关掉调度器，用户从页面建一个任务照样立刻拉起 Agent，
+            // 关开关这件事就形同虚设。任务留在 QUEUED，等开回来自然会被轮询取走。
+            log.info("调度器已停用，任务 {} 留在排队中", task.getTaskNo());
+            return;
+        }
         if (TaskStatus.terminal(task.getStatus())) {
             return;
         }
