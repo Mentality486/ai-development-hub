@@ -6,6 +6,11 @@
 #   bash deploy/start.sh backend  # 只启动后端
 #   bash deploy/start.sh frontend # 只启动前端
 #
+# 带 -fg 后缀的两个是给 systemd 用的前台模式（exec 让真进程接管 pid，
+# 后台化的 setsid 版本会让 systemd 以为服务崩了而无限重启）：
+#   bash deploy/start.sh backend-fg
+#   bash deploy/start.sh frontend-fg
+#
 # 说明：Agent 与构建 100% 在 WSL Native 执行；Docker 仅承载 MySQL/Redis 数据存储。
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -100,8 +105,15 @@ start_backend_fg() {
     echo "✗ 后端 jar 不存在，请先执行: mvn -DskipTests package" >&2
     return 1
   fi
-  if pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' >/dev/null 2>&1; then
-    echo "✗ 已有后端在运行（pid=$(pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' | head -1)）。" >&2
+  # pid 只查一次。
+  #
+  # 原来是在 if 里 pgrep 判断、在 echo 里再 pgrep 取 pid，两次之间进程消失了
+  # 就会出现日志 "✗ 已有后端在运行（pid=）" —— 报了个空 pid，看日志的人无从下手。
+  # 查一次存变量，判断和输出用同一个值。
+  local exist_pid
+  exist_pid="$(pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' 2>/dev/null | head -1 || true)"
+  if [ -n "$exist_pid" ]; then
+    echo "✗ 已有后端在运行（pid=$exist_pid）。" >&2
     echo "  systemd 启动前请先 systemctl --user stop aihub-hub，否则会起两个抢 18080。" >&2
     return 1
   fi
@@ -140,18 +152,47 @@ start_frontend() {
   return 1
 }
 
+# ---------- 3b. 前端（前台，给 systemd 用） ----------
+# 为什么不用 start_frontend 的 setsid 后台化：
+# systemd 的 Type=simple 要求"主进程就是被监管的那个进程"。
+# 用 setsid 后台化之后，start.sh 里那个 shell 立刻退出，systemd 会以为
+# 服务崩了，然后不停重启 —— 而前端其实好好跑着。这和后端踩的是同一个坑，
+# 所以两者都用 exec 让真正的进程接管 shell 的 pid。
+start_frontend_fg() {
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "✗ 未找到 npm，无法启动前端"
+    return 1
+  fi
+  if [ ! -d frontend/node_modules ]; then
+    echo "▶ 首次运行，安装前端依赖（可能较慢）..."
+    ( cd frontend && npm install --no-audit --no-fund ) || return 1
+  fi
+  echo "▶ 启动前端 (15173, 前台)..."
+  cd frontend || return 1
+  # exec 让 node 接管 pid。npm 会再 fork 一层 vite，KillMode=control-group
+  # 会在停止时把整棵进程树带走，不会留孤儿。
+  exec npm run dev
+}
+
 # ---------- 主流程 ----------
 case "$TARGET" in
   backend)  start_backend ;;
-  backend-fg) start_backend_fg ;;
+  backend-fg) start_backend_fg
+              # 显式 exit：start_backend_fg 失败时返回 1，但脚本最后一条命令是
+              # `if [ "$TARGET" = "all" ]; then ... fi`，而 bash 的 if 在条件为假时
+              # 返回 0 —— 于是启动失败被上报成 status=0/SUCCESS，systemd 认为
+              # "正常结束"而不会重启（Restart=on-failure 不触发）。
+              # 实际后果：后端没起来、服务 inactive、日志里只有一行 pid 为空的报错。
+              exit $? ;;
   frontend) start_frontend ;;
+  frontend-fg) start_frontend_fg; exit $? ;;
   storage)  start_storage ;;
   all)
     start_storage
     start_backend || exit 1
     start_frontend || echo "  （前端未启动，可稍后单独执行: bash deploy/start.sh frontend）"
     ;;
-  *) echo "用法: bash deploy/start.sh [all|backend|backend-fg|frontend|storage]"; exit 1 ;;
+  *) echo "用法: bash deploy/start.sh [all|backend|backend-fg|frontend|frontend-fg|storage]"; exit 1 ;;
 esac
 
 if [ "$TARGET" = "all" ]; then
