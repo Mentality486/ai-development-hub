@@ -20,6 +20,10 @@ const loading = ref(false)
 const days = ref(7)
 
 const totals = computed(() => overview.value?.totals)
+const byModel = computed(() => overview.value?.byModel ?? [])
+const byScene = computed(() => overview.value?.byScene ?? [])
+const byUser = computed(() => overview.value?.byUser ?? [])
+const byDay = computed(() => overview.value?.byDay ?? [])
 
 /** 场景名翻译成人话。 */
 const SCENE_TEXT: Record<string, string> = {
@@ -32,15 +36,10 @@ function sceneText(s?: string) {
   return s ? (SCENE_TEXT[s] ?? s) : '—'
 }
 
-/** 一条柱子占最大值的百分比。全为 0 时返回 0，避免除零。 */
+/** 一条柱子占该组最大值的百分比。全为 0 时返回 0，避免除零。 */
 function barPct(rows: UsageRow[], idx: number) {
   const max = Math.max(...rows.map((r) => Number(r.totalTokens) || 0), 1)
   return Math.round(((Number(rows[idx]?.totalTokens) || 0) * 100) / max)
-}
-
-function dayPct(d: { totalTokens: number }) {
-  const max = Math.max(...(overview.value?.byDay ?? []).map((x) => Number(x.totalTokens) || 0), 1)
-  return Math.round(((Number(d.totalTokens) || 0) * 100) / max)
 }
 
 function fmt(n?: number | null) {
@@ -48,6 +47,29 @@ function fmt(n?: number | null) {
   if (n < 1000) return String(n)
   if (n < 1000000) return (n / 1000).toFixed(1) + 'K'
   return (n / 1000000).toFixed(2) + 'M'
+}
+
+/**
+ * 毫秒单独格式化，不能复用 fmt。
+ *
+ * 复用过的后果是"均 1833ms"被印成"均 1.8Kms" —— 因为 fmt 是给 token 计数的，
+ * 它不认单位。屏幕上一旦出现"1.8Kms"，人第一反应是程序坏了，
+ * 之后这一整页的数字都不敢信了。
+ */
+function fmtMs(n?: number | null) {
+  if (n == null || n <= 0) return '—'
+  if (n < 1000) return `${Math.round(n)}ms`
+  if (n < 60000) return `${(n / 1000).toFixed(1)}s`
+  return `${Math.floor(n / 60000)}m${Math.round((n % 60000) / 1000)}s`
+}
+
+/** 柱子的高度百分比。没量的日子返回 0 —— 画成一条 2% 的矮线会被当成"有量但很少"。 */
+function dayPct(d: { totalTokens: number }) {
+  const v = Number(d.totalTokens) || 0
+  if (v <= 0) return 0
+  const max = Math.max(...byDay.value.map((x) => Number(x.totalTokens) || 0), 1)
+  // 有量但极小的日子保底 2%，否则一根 0.3% 的柱子看不见
+  return Math.max(Math.round((v * 100) / max), 2)
 }
 
 function shortDay(day: string) {
@@ -113,33 +135,38 @@ onMounted(load)
         </div>
       </template>
       <div class="days">
-        <div v-for="d in overview?.byDay ?? []" :key="d.day" class="day-col">
+        <div v-for="d in byDay" :key="d.day" class="day-col">
           <div class="day-bar-wrap">
+            <span v-if="dayPct(d) > 0" class="day-val">{{ fmt(d.totalTokens) }}</span>
             <el-tooltip
-              :content="`${d.day}：${fmt(d.totalTokens)} tokens，${d.calls} 次调用`"
+              :content="`${d.day}：${d.calls} 次调用`"
               placement="top"
             >
-              <div class="day-bar" :style="{ height: Math.max(dayPct(d), 2) + '%' }"></div>
+              <div
+                class="day-bar"
+                :class="{ empty: dayPct(d) === 0 }"
+                :style="{ height: dayPct(d) === 0 ? '0px' : dayPct(d) + '%' }"
+              ></div>
             </el-tooltip>
           </div>
           <div class="day-label">{{ shortDay(d.day) }}</div>
         </div>
-        <el-empty v-if="!(overview?.byDay ?? []).length" description="还没有调用记录" :image-size="60" />
+        <el-empty v-if="!byDay.length" description="还没有调用记录" :image-size="60" />
       </div>
     </el-card>
 
     <div class="two-col">
       <el-card shadow="never">
         <template #header><b>按模型</b></template>
-        <div v-if="!(overview?.byModel ?? []).length" class="empty-tip">还没有数据</div>
-        <div v-for="(m, i) in overview?.byModel ?? []" :key="m.model" class="row">
+        <div v-if="!byModel.length" class="empty-tip">还没有数据</div>
+        <div v-for="(m, i) in byModel" :key="m.model" class="row">
           <div class="row-top">
             <span class="row-name">{{ m.model }}</span>
             <span class="row-num">{{ fmt(m.totalTokens) }}</span>
           </div>
-          <el-progress :percentage="barPct(overview!.byModel, i)" :stroke-width="6" :show-text="false" />
+          <el-progress :percentage="barPct(byModel, i)" :stroke-width="6" :show-text="false" />
           <div class="row-sub">
-            {{ m.calls }} 次 · 均 {{ fmt(m.avgDurationMs ?? 0) }}ms
+            {{ m.calls }} 次 · 均 {{ fmtMs(m.avgDurationMs) }}
             <span v-if="(m.failures ?? 0) > 0" class="bad"> · 失败 {{ m.failures }}</span>
           </div>
         </div>
@@ -147,13 +174,13 @@ onMounted(load)
 
       <el-card shadow="never">
         <template #header><b>按场景</b></template>
-        <div v-if="!(overview?.byScene ?? []).length" class="empty-tip">还没有数据</div>
-        <div v-for="(s, i) in overview?.byScene ?? []" :key="s.scene" class="row">
+        <div v-if="!byScene.length" class="empty-tip">还没有数据</div>
+        <div v-for="(s, i) in byScene" :key="s.scene" class="row">
           <div class="row-top">
             <span class="row-name">{{ sceneText(s.scene) }}</span>
             <span class="row-num">{{ fmt(s.totalTokens) }}</span>
           </div>
-          <el-progress :percentage="barPct(overview!.byScene, i)" :stroke-width="6" :show-text="false" />
+          <el-progress :percentage="barPct(byScene, i)" :stroke-width="6" :show-text="false" />
           <div class="row-sub">
             {{ s.calls }} 次 · 输入 {{ fmt(s.promptTokens) }} / 输出 {{ fmt(s.completionTokens) }}
           </div>
@@ -163,7 +190,7 @@ onMounted(load)
 
     <el-card shadow="never">
       <template #header><b>按人</b></template>
-      <el-table :data="overview?.byUser ?? []" size="small">
+      <el-table :data="byUser" size="small">
         <el-table-column prop="userName" label="账号" min-width="140">
           <template #default="{ row }">
             {{ row.userName ?? '系统' }}
@@ -197,7 +224,7 @@ onMounted(load)
           <template #default="{ row }">{{ fmt(row.completionTokens as number) }}</template>
         </el-table-column>
         <el-table-column label="耗时" width="90">
-          <template #default="{ row }">{{ row.durationMs ?? '—' }}ms</template>
+          <template #default="{ row }">{{ fmtMs(row.durationMs as number) }}</template>
         </el-table-column>
         <el-table-column label="结果" width="80">
           <template #default="{ row }">
@@ -223,8 +250,10 @@ onMounted(load)
 
 .days { display: flex; align-items: flex-end; gap: 8px; height: 180px; padding-top: 8px; }
 .day-col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
-.day-bar-wrap { flex: 1; display: flex; align-items: flex-end; }
+.day-bar-wrap { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.day-val { color: #4e5969; font-size: 11px; margin-bottom: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .day-bar { width: 100%; background: linear-gradient(180deg, #79bbff, #409eff); border-radius: 3px 3px 0 0; min-height: 2px; transition: height 0.3s; }
+.day-bar.empty { min-height: 0; background: none; }
 .day-label { text-align: center; color: #a9aeb8; font-size: 11px; margin-top: 6px; }
 
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
