@@ -153,10 +153,30 @@ public class ChannelController {
         return R.ok(m);
     }
 
-    /** 修改渠道配置（网关地址、是否允许未知用户等）。 */
+    /**
+     * 修改渠道配置（网关地址、是否允许未知用户等）。
+     *
+     * <p>定位顺序：{@code id} &gt; {@code channelKey} &gt; 默认渠道。三个都要认，
+     * 因为调用方来源不同 —— 老页面带 id，多号页面只有 channelKey（不同微信号
+     * 对应不同渠道），脚本可能都不带就改默认那条。
+     *
+     * <p>{@code channelKey} 这一档不能少：前端多号页面传的 body 里只有
+     * {@code {allowUnknown: 1}}，id 是 null，于是这里一直落到
+     * {@code selectDefault()}，改的是"小明"那条，而用户当前看的是"测试"那条。
+     * 结果就是开关点下去毫无反应 —— 接口返回 200、toast 报"已开启"，紧接着
+     * 刷新又把开关弹回关闭，因为被读的那条压根没改。
+     */
     @PutMapping
-    public R<HubChannel> update(@RequestBody HubChannel req) {
-        HubChannel c = req.getId() != null ? channelMapper.selectById(req.getId()) : channelMapper.selectDefault();
+    public R<HubChannel> update(@RequestBody HubChannel req,
+                                @RequestParam(required = false) String channelKey) {
+        HubChannel c;
+        if (req.getId() != null) {
+            c = channelMapper.selectById(req.getId());
+        } else if (channelKey != null && !channelKey.isBlank()) {
+            c = channelMapper.selectByKey(channelKey.trim());
+        } else {
+            c = channelMapper.selectDefault();
+        }
         if (c == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "渠道不存在");
         }
