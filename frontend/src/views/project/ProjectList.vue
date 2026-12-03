@@ -241,7 +241,7 @@ import {
   listWorktrees, createWorktree, removeWorktree,
   type WorktreeInfo
 } from '@/api/runtime'
-import { listUsers, type HubUser } from '@/api/user'
+import { listUserPicker, type PickableUser } from '@/api/user'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
@@ -249,7 +249,7 @@ const auth = useAuthStore()
 const projects = ref<ProjectView[]>([])
 const types = ref<string[]>([])
 /** 负责人下拉的候选。只有团队长能改负责人，成员看到的列表里也就只有他自己。 */
-const members = ref<HubUser[]>([])
+const members = ref<PickableUser[]>([])
 const canManage = computed(() => auth.isAdmin || auth.permissions.includes('project:manage'))
 const loading = ref(false)
 const saving = ref(false)
@@ -517,7 +517,7 @@ async function onOwnerChange(p: ProjectView, userId: number | null) {
 
 async function loadMembers() {
   try {
-    members.value = await listUsers()
+    members.value = await listUserPicker()
   } catch {
     // 拉不到成员不该让整个项目页空白：负责人列显示为空，其它照常用
     members.value = []

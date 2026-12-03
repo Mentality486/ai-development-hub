@@ -38,6 +38,10 @@ public class PermissionInterceptor implements HandlerInterceptor {
         // 另有归属校验。而 OPERATOR 角色本来就没有 user:view —— 保持要求的话，
         // 成员打开「用户与角色」直接 403，连自己都看不到，页面上表现为整页报错。
         RULES.put("/api/users", new String[]{null, "user:manage"});
+        // 选人下拉：只读、只回姓名级别的字段。
+        // 前缀比 /api/users 长，matchRule 最长优先会先命中这条，所以普通成员
+        // 也能调 —— 否则「项目负责人」「绑定微信」那些下拉里选不到同事。
+        RULES.put("/api/users/picker", new String[]{null, null});
         RULES.put("/api/agents", new String[]{"agent:view", "agent:manage"});
         RULES.put("/api/agent-runs", new String[]{"agent:view", "agent:execute"});
         RULES.put("/api/tasks", new String[]{"task:view", "task:operate"});

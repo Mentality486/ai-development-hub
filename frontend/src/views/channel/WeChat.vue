@@ -478,7 +478,7 @@ import {
   getLoginStatus, startLogin, pollLogin, logoutWeChat, getPollerStatus, togglePoller,
   type LoginStatus, type PollerStatus
 } from '@/api/channelLogin'
-import { listUsers, type HubUser } from '@/api/user'
+import { listUserPicker, type PickableUser } from '@/api/user'
 
 // ---- 扫码登录状态 ----
 const login = ref<LoginStatus>({ loggedIn: false })
@@ -739,7 +739,7 @@ const userForm = reactive({ externalUserId: '', displayName: '', note: '' })
 const bindDlg = ref(false)
 const bindTarget = ref<ChannelUser | null>(null)
 const bindUserId = ref<number | null>(null)
-const sysUsers = ref<HubUser[]>([])
+const sysUsers = ref<PickableUser[]>([])
 // 拉不到账号列表时要如实说明原因。静默显示空下拉框，
 // 用户只会以为"系统里一个账号都没有"，而实际是权限不够。
 const sysUserError = ref('')
@@ -751,7 +751,7 @@ const sysUserError = ref('')
 async function loadSysUsers() {
   sysUserError.value = ''
   try {
-    sysUsers.value = await listUsers()
+    sysUsers.value = await listUserPicker()
   } catch (e) {
     sysUsers.value = []
     sysUserError.value = (e as Error).message || '读取账号列表失败'

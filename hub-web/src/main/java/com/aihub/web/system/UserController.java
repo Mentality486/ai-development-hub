@@ -97,6 +97,31 @@ public class UserController {
         return R.ok(userService.list(me.id()));
     }
 
+    /**
+     * 选人用的精简列表：所有人（只含 id、姓名、账号、是否团队长）。
+     *
+     * <p><b>为什么不能复用 {@code GET /api/users}</b>：那个按可见范围裁剪，
+     * 普通成员只能拿到自己 —— 于是"项目负责人"下拉里除了自己谁都没有，
+     * 页面上看起来像"系统里只有我一个人"。而这里返回的是"人可以是谁"，
+     * 不是"谁能被管理"，字段已经砍到只剩展示姓名所需的那几个。
+     *
+     * <p>刻意不含手机号、备注、角色、状态：那些是 {@code /api/users} 的事。
+     */
+    @GetMapping("/picker")
+    public R<List<Map<String, Object>>> picker() {
+        requireLogin();
+        List<Map<String, Object>> items = new java.util.ArrayList<>();
+        for (SysUser u : userService.listForPicker()) {
+            Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("id", u.getId());
+            m.put("username", u.getUsername());
+            m.put("displayName", u.getDisplayName());
+            m.put("teamLead", Boolean.TRUE.equals(u.getTeamLead()));
+            items.add(m);
+        }
+        return R.ok(items);
+    }
+
     @GetMapping("/{id}")
     public R<Map<String, Object>> detail(@PathVariable Long id) {
         LoginUser me = requireLogin();

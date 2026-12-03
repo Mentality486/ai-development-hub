@@ -30,28 +30,48 @@ public class RuntimeController {
     private final WorktreeService worktreeService;
     private final EnvironmentProbe environmentProbe;
     private final AuditService audit;
+    private final com.aihub.project.service.ProjectService projectService;
 
     public RuntimeController(WorktreeService worktreeService, EnvironmentProbe environmentProbe,
-                             AuditService audit) {
+                             AuditService audit,
+                             com.aihub.project.service.ProjectService projectService) {
         this.worktreeService = worktreeService;
         this.environmentProbe = environmentProbe;
         this.audit = audit;
+        this.projectService = projectService;
+    }
+
+    /**
+     * 校验这个目录能不能动。
+     *
+     * <p>这组接口收的是路径字符串而不是项目 id，所以不能靠 {@code requireAccessible(id)}。
+     * 但也不能因为"路径不好校验"就不校验 —— 实测普通成员往
+     * {@code POST /api/runtime/worktrees} 传别人的项目路径，能建出工作区并开分支。
+     */
+    private com.aihub.project.entity.HubProject requirePath(String projectPath) {
+        Long me = com.aihub.web.security.WhoAmI.userId();
+        String who = me == null ? "当前调用方"
+                : (com.aihub.web.security.WhoAmI.username() == null ? ("用户 #" + me)
+                        : com.aihub.web.security.WhoAmI.username());
+        return projectService.requireAccessibleByPath(me, projectPath, who);
     }
 
     /** 某项目当前的所有 worktree（含主工作副本）。 */
     @GetMapping("/worktrees")
     public R<List<WorktreeService.WorktreeInfo>> listWorktrees(@RequestParam String projectPath) {
+        requirePath(projectPath);
         return R.ok(worktreeService.list(projectPath));
     }
 
     /** 为一个任务号创建独立工作区。 */
     @PostMapping("/worktrees")
     public R<WorktreeService.WorktreeResult> createWorktree(@RequestBody CreateWorktreeRequest req) {
-        WorktreeService.WorktreeResult r = worktreeService.create(req.projectPath(), req.taskNo(),
+        com.aihub.project.entity.HubProject p = requirePath(req.projectPath());
+        WorktreeService.WorktreeResult r = worktreeService.create(p.getLocalPath(), req.taskNo(),
                 req.baseBranch(), req.createBranch() == null || req.createBranch());
         // 建工作区会真的在磁盘上复制一份代码并开分支，属于"改了本机状态"
         audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_RUNTIME, req.taskNo(),
-                "为 " + req.projectPath() + " 创建工作区 " + r.path());
+                "为 " + p.getLocalPath() + " 创建工作区 " + r.path());
         return R.ok(r);
     }
 
@@ -60,7 +80,8 @@ public class RuntimeController {
     public R<Void> removeWorktree(@RequestParam String projectPath,
                                   @RequestParam String taskNo,
                                   @RequestParam(defaultValue = "false") boolean force) {
-        worktreeService.remove(projectPath, taskNo, force);
+        com.aihub.project.entity.HubProject p = requirePath(projectPath);
+        worktreeService.remove(p.getLocalPath(), taskNo, force);
         // 删工作区会连带丢掉里面的未提交改动，必须能查到是谁删的、是不是强删的
         audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_RUNTIME, taskNo,
                 "清理工作区 " + taskNo + (force ? "（强制，丢弃了未提交改动）" : ""));

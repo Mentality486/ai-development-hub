@@ -76,6 +76,16 @@ public class TaskService {
      */
     private final TaskIdempotencyLookup idempotencyLookup;
 
+    /**
+     * 项目归属校验用。可选注入，理由同 {@code settingReaderProvider}：
+     * hub-task 的单测里没有项目服务 bean。
+     *
+     * <p>但与 {@code SettingReader} 不同 —— 那个拿不到就退回默认值，
+     * 这个拿不到必须<b>拒绝</b>（见 {@code requireProjectAccess}）。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.aihub.project.service.ProjectService> projectServiceProvider;
+
     public TaskService(HubTaskMapper taskMapper,
                        TaskStepMapper stepMapper,
                        TaskAgentMapper taskAgentMapper,
@@ -86,6 +96,28 @@ public class TaskService {
                        org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
                                settingReaderProvider,
                        TaskIdempotencyLookup idempotencyLookup) {
+        this(taskMapper, stepMapper, taskAgentMapper, logMapper, agentMapper, capabilityMapper,
+                executionService, settingReaderProvider, idempotencyLookup, null);
+    }
+
+    /**
+     * 完整构造器。{@code projectServiceProvider} 由 Spring 注入；
+     * 单测用上面那个 9 参的，此时拿不到项目服务 —— 只要用例不传 {@code projectId}
+     * 就不会走到校验分支（{@code requireProjectAccess} 对 null 直接返回）。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public TaskService(HubTaskMapper taskMapper,
+                       TaskStepMapper stepMapper,
+                       TaskAgentMapper taskAgentMapper,
+                       TaskLogMapper logMapper,
+                       AgentRegistryMapper agentMapper,
+                       AgentCapabilityMapper capabilityMapper,
+                       AgentExecutionService executionService,
+                       org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
+                               settingReaderProvider,
+                       TaskIdempotencyLookup idempotencyLookup,
+                       org.springframework.beans.factory.ObjectProvider<
+                               com.aihub.project.service.ProjectService> projectServiceProvider) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -95,12 +127,41 @@ public class TaskService {
         this.executionService = executionService;
         this.settingReaderProvider = settingReaderProvider;
         this.idempotencyLookup = idempotencyLookup;
+        this.projectServiceProvider = projectServiceProvider;
     }
 
     private com.aihub.common.SettingReader settingReader() {
         com.aihub.common.SettingReader r = settingReaderProvider == null
                 ? null : settingReaderProvider.getIfAvailable();
         return r == null ? com.aihub.common.SettingReader.NONE : r;
+    }
+
+    /**
+     * 项目归属检查。
+     *
+     * <p><b>这是"派活"这一侧唯一的门</b>。{@code ProjectController} 的详情校验只管
+     * "能不能看"，建任务走的是完全另一条路：{@code projectId} 直接从请求体里取，
+     * 之前谁都没查过归属 —— 实测用普通成员的 token 发
+     * {@code POST /api/tasks {"projectId":1}}，任务真的建出来并开始执行了。
+     *
+     * <p>放在 create 里而不是控制器里，是因为建任务的入口有两个
+     * （Web 的 {@code TaskController}、微信的 {@code ChannelTaskRouter}），
+     * 控制器上拦一次只能挡住一半。以后再加入口也不会漏。
+     */
+    private void requireProjectAccess(Long userId, Long projectId) {
+        if (projectId == null) {
+            // 不指定项目 = 在默认目录里跑，不涉及任何项目的数据
+            return;
+        }
+        com.aihub.project.service.ProjectService svc = projectServiceProvider == null
+                ? null : projectServiceProvider.getIfAvailable();
+        if (svc == null) {
+            // 拿不到项目服务时拒绝而不是放行：这个判断是用来收紧权限的，
+            // 缺 bean 就放开等于单测里能跑、线上漏权限
+            throw new BusinessException(ErrorCode.FORBIDDEN,
+                    "无法校验项目归属（项目服务不可用），已拒绝这次派活");
+        }
+        svc.requireAccessible(userId, projectId, userId == null ? "当前调用方" : "当前用户");
     }
 
     /**
@@ -142,6 +203,9 @@ public class TaskService {
         if (req.cwd() != null && !req.cwd().isBlank()) {
             executionService.normalizeCwdPublic(req.cwd());
         }
+        // 派活前先确认这个项目归不归他。必须在这里（而不是只在控制器里）：
+        // 微信那条链路根本不经过 TaskController。
+        requireProjectAccess(req.userId(), req.projectId());
         if (req.requestId() != null && !req.requestId().isBlank()) {
             HubTask exist = taskMapper.selectOne(
                     new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<HubTask>()
@@ -345,6 +409,31 @@ public class TaskService {
             return taskMapper.selectRecent(limit);
         }
         return taskMapper.selectByStatus(status, limit);
+    }
+
+    /**
+     * 某人能看到的任务。
+     *
+     * <p><b>过滤必须下推到 SQL</b>：先在内存里 {@code filter} 再 {@code limit}
+     * 等于"从全团队最近 N 条里挑出我的"，一个刚加入的成员打开任务列表会是空的，
+     * 而库里明明有他昨天跑的任务 —— 这个现象实测复现过（limit=5 时新成员一条都看不到）。
+     *
+     * @param userId     看任务的人；null 表示无登录态（/v1 共享口令、定时任务），按全量返回
+     * @param viewAll    是否看全量（团队长 / 管理员为 true）
+     * @param onlyMine   既不 viewAll 也不是团队长时，只看自己发起的
+     */
+    public List<HubTask> list(String status, int limit, Long userId, boolean viewAll) {
+        boolean all = status == null || status.isBlank() || "ALL".equalsIgnoreCase(status);
+        // userId 为 null 时不裁剪：调用方是无登录态的入口，它本来就代表整个中枢
+        if (userId == null || viewAll) {
+            return list(status, limit);
+        }
+        // 未绑定账号的历史任务（user_id 为 NULL）对所有人都可见 ——
+        // 那些是接入身份绑定之前产生的，藏起来会让"以前的任务去哪了"无从回答
+        if (all) {
+            return taskMapper.selectRecentForUser(userId, limit);
+        }
+        return taskMapper.selectByStatusForUser(status, userId, limit);
     }
 
     public List<TaskStep> steps(Long taskId) {

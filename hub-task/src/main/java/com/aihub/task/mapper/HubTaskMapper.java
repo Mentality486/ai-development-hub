@@ -35,6 +35,29 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     List<HubTask> selectByStatus(@Param("status") String status, @Param("limit") int limit);
 
     /**
+     * 某人能看到的任务。
+     *
+     * <p><b>为什么必须写成 SQL 而不是"查出来再在 Java 里 filter"</b>：过滤在内存里做，
+     * 就必须先把全量读出来，于是 limit 的含义变成"全团队最近 N 条里挑出我的"——
+     * 一个刚加入的成员打开任务列表会是空的，而库里明明有他昨天跑的任务。
+     * 这是实测发现的：limit=5 时新成员页面上一条任务都没有。
+     *
+     * <p><b>{@code user_id IS NULL} 的历史任务对所有人可见</b>：那些是账号绑定之前
+     * （以及微信侧未绑定白名单）产生的记录。藏起来的话，用户升级后会发现
+     * "以前的几十个任务凭空消失了"，而它们其实都在库里。
+     */
+    @Select("SELECT * FROM hub_task WHERE (user_id = #{userId} OR user_id IS NULL) "
+            + "ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectRecentForUser(@Param("userId") Long userId, @Param("limit") int limit);
+
+    @Select("SELECT * FROM hub_task WHERE status = #{status} "
+            + "AND (user_id = #{userId} OR user_id IS NULL) "
+            + "ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectByStatusForUser(@Param("status") String status,
+                                        @Param("userId") Long userId,
+                                        @Param("limit") int limit);
+
+    /**
      * 插入后按自增主键回填对外编号。
      *
      * <p>与 agent_run 同因：内存计数器重启即归零，必然撞 uk_task_no。

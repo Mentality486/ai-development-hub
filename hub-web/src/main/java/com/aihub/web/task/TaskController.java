@@ -1,5 +1,7 @@
 package com.aihub.web.task;
 
+import com.aihub.common.BusinessException;
+import com.aihub.common.ErrorCode;
 import com.aihub.common.HubPaths;
 import com.aihub.common.R;
 import com.aihub.security.JwtAuthenticationFilter.LoginUser;
@@ -37,11 +39,14 @@ public class TaskController {
     private final TaskService taskService;
     private final TaskDispatcher dispatcher;
     private final AuditService audit;
+    private final com.aihub.system.user.UserService userService;
 
-    public TaskController(TaskService taskService, TaskDispatcher dispatcher, AuditService audit) {
+    public TaskController(TaskService taskService, TaskDispatcher dispatcher, AuditService audit,
+                          com.aihub.system.user.UserService userService) {
         this.taskService = taskService;
         this.dispatcher = dispatcher;
         this.audit = audit;
+        this.userService = userService;
     }
 
     /** 建任务入参。title / 复杂度 / 类型都可省，省了由服务端推断。 */
@@ -74,14 +79,22 @@ public class TaskController {
     @GetMapping
     public R<Map<String, Object>> list(@RequestParam(required = false) String status,
                                        @RequestParam(defaultValue = "50") int limit) {
+        Long me = currentUserId();
+        // 团队长看全部，普通成员只看自己发起的（含绑定前无归属的历史任务）。
+        // 判断放在这里而不是 service 里，是因为"谁是团队长"属于账号体系，不该让 hub-task 依赖 hub-system。
+        boolean viewAll = me == null || userService.isTeamLead(me);
+
         List<Map<String, Object>> items = new ArrayList<>();
-        for (HubTask t : taskService.list(status, Math.min(limit, 200))) {
+        for (HubTask t : taskService.list(status, Math.min(limit, 200), me, viewAll)) {
             items.add(view(t));
         }
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("items", items);
+        // 汇总永远是全团队的：这是"系统现在忙不忙"，不是"我忙不忙"。
+        // 按可见范围裁剪会让成员看到"今天 0 个任务"而实际系统在跑。
         m.put("summary", taskService.summary());
         m.put("dispatcher", dispatcher.runtime());
+        m.put("viewAll", viewAll);
         return R.ok(m);
     }
 
@@ -93,7 +106,7 @@ public class TaskController {
     /** 任务详情：含步骤、Agent 分配与日志（需求第十节"任务执行详情"要展示的全部内容）。 */
     @GetMapping("/{taskNo}")
     public R<Map<String, Object>> detail(@PathVariable String taskNo) {
-        HubTask t = taskService.getByNo(taskNo);
+        HubTask t = requireVisible(taskNo);
         Map<String, Object> m = view(t);
         List<Map<String, Object>> steps = new ArrayList<>();
         for (TaskStep s : taskService.steps(t.getId())) {
@@ -138,7 +151,7 @@ public class TaskController {
     @GetMapping("/{taskNo}/logs")
     public R<List<Map<String, Object>>> logs(@PathVariable String taskNo,
                                              @RequestParam(defaultValue = "500") int limit) {
-        HubTask t = taskService.getByNo(taskNo);
+        HubTask t = requireVisible(taskNo);
         List<Map<String, Object>> logs = new ArrayList<>();
         for (TaskLog l : taskService.logs(t.getId(), Math.min(limit, 2000))) {
             Map<String, Object> lm = new LinkedHashMap<>();
@@ -153,6 +166,7 @@ public class TaskController {
 
     @PostMapping("/{taskNo}/cancel")
     public R<Map<String, Object>> cancel(@PathVariable String taskNo) {
+        requireVisible(taskNo);
         HubTask t = taskService.cancel(taskNo);
         // 取消是会打断正在跑的 Agent 的动作，必须留痕：事后要能回答"谁在什么时候叫停的"
         audit.ok(AuditLog.ACTION_CANCEL, AuditLog.TARGET_TASK, taskNo,
@@ -162,6 +176,7 @@ public class TaskController {
 
     @PostMapping("/{taskNo}/pause")
     public R<Map<String, Object>> pause(@PathVariable String taskNo) {
+        requireVisible(taskNo);
         HubTask t = taskService.pause(taskNo);
         audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_TASK, taskNo,
                 "暂停任务 " + taskNo);
@@ -170,6 +185,7 @@ public class TaskController {
 
     @PostMapping("/{taskNo}/resume")
     public R<Map<String, Object>> resume(@PathVariable String taskNo) {
+        requireVisible(taskNo);
         HubTask t = taskService.resume(taskNo);
         dispatcher.dispatchNow(t);
         audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_TASK, taskNo,
@@ -181,7 +197,7 @@ public class TaskController {
     public R<Map<String, Object>> retry(@PathVariable String taskNo) {
         // 先按业务规则做状态重置，再显式触发一次推进。
         // 不能只依赖轮询：单步任务重试后用户期望立刻看到动静。
-        HubTask prepare = taskService.getByNo(taskNo);
+        HubTask prepare = requireVisible(taskNo);
         if (TaskStatus.FAILED.equals(prepare.getStatus()) || TaskStatus.CANCELLED.equals(prepare.getStatus())) {
             prepare = taskService.retry(taskNo);
         }
@@ -246,6 +262,25 @@ public class TaskController {
                             + "。请确认该路径可写，或到「项目管理」指定一个已存在的目录");
         }
         return path;
+    }
+
+    /**
+     * 任务可见范围：与列表口径一致 —— 团队长 / 无登录态看全部，
+     * 普通成员只能看自己发起的任务（以及绑定账号前无归属的历史任务）。
+     *
+     * <p>列表已经按这个口径裁剪，但详情、日志以及按编号操作的任务端点
+     * 如果不再校验一次，知道 taskNo 的人就能绕过列表直接看到/操作别人的任务。
+     */
+    private HubTask requireVisible(String taskNo) {
+        HubTask t = taskService.getByNo(taskNo);
+        Long me = currentUserId();
+        if (me == null || userService.isTeamLead(me)) {
+            return t;
+        }
+        if (t.getUserId() != null && !t.getUserId().equals(me)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "无权查看该任务");
+        }
+        return t;
     }
 
     private Long currentUserId() {

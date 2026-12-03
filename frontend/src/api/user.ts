@@ -44,8 +44,24 @@ export interface Me {
   teamLead?: boolean
 }
 
+/** 选人下拉用的精简用户：只有 id / 账号 / 姓名 / 是否团队长，任何登录用户都能拿到。 */
+export interface PickableUser {
+  id: number
+  username: string
+  displayName?: string
+  teamLead?: boolean
+}
+
 /** 注意：http 的 baseURL 已经是 /api，路径不能再带 /api 前缀。 */
 export const listUsers = () => http.get<HubUser[]>('/users')
+
+/**
+ * 选人用：返回系统里的所有人，不受可见范围裁剪。
+ *
+ * 与 listUsers() 的差别是用途：「项目负责人」「绑定微信」这些下拉要能选到同事，
+ * 而 listUsers() 对普通成员只返回他自己 —— 于是下拉里一个人都没有。
+ */
+export const listUserPicker = () => http.get<PickableUser[]>('/users/picker')
 export const getUser = (id: number) => http.get<HubUser>(`/users/${id}`)
 
 export const createUser = (body: {

@@ -57,9 +57,16 @@ public class ProjectController {
         return R.ok(projectService.listForUser(me));
     }
 
+    /**
+     * 项目详情：项目本身 + 配置 + 执行策略。
+     *
+     * <p>必须校验归属。列表按人裁剪了，但详情是按 id 直取的 ——
+     * 不改这里，把 url 里的 1 换成 2 就能读到别人项目的完整配置，
+     * 包括 build/test 命令和规则文件路径，而列表上依然是"只有我那个"。
+     */
     @GetMapping("/{id}")
     public R<Map<String, Object>> detail(@PathVariable Long id) {
-        HubProject p = projectService.getById(id);
+        HubProject p = requireAccessible(id);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("project", p);
         m.put("configs", projectService.configs(id));
@@ -91,6 +98,7 @@ public class ProjectController {
 
     @DeleteMapping("/{id}")
     public R<Void> delete(@PathVariable Long id) {
+        requireManage(id);
         projectService.delete(id);
         audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_PROJECT, String.valueOf(id),
                 "删除项目注册记录 #" + id + "（磁盘目录未改动）");
@@ -101,6 +109,7 @@ public class ProjectController {
     /** 探查目录实况：存在性、是否 git 仓库、有没有 pom.xml / package.json。 */
     @GetMapping("/{id}/probe")
     public R<Map<String, Object>> probe(@PathVariable Long id) {
+        requireAccessible(id);
         return R.ok(projectService.probe(id));
     }
 
@@ -111,6 +120,7 @@ public class ProjectController {
 
     @PostMapping("/{id}/configs")
     public R<Void> setConfig(@PathVariable Long id, @RequestBody ConfigRequest req) {
+        requireManage(id);
         projectService.setConfig(id, req.key(), req.value(), req.type(), req.description());
         return R.ok(null, "已保存");
     }
@@ -165,5 +175,51 @@ public class ProjectController {
 
     /** 配置项表单。用 record 而不是 Map，让字段意图明确、能被校验。 */
     public record ConfigRequest(String key, String value, String type, String description) {
+    }
+
+    // ------------------------------------------------------------------ 归属校验
+
+    /**
+     * 能不能看这个项目。
+     *
+     * <p>团队长与无登录态（/v1 共享口令）放行；普通成员只放行"自己负责的"与"公共的"。
+     * 口径必须与 {@link #list()} 一致：列表里能点进去，详情就得能打开；
+     * 列表里没有的，改个 url 也打不开。
+     */
+    private HubProject requireAccessible(Long id) {
+        HubProject p = projectService.getById(id);
+        Long me = com.aihub.web.security.WhoAmI.userId();
+        if (me == null || userService.isTeamLead(me)) {
+            return p;
+        }
+        Long owner = p.getOwnerUserId();
+        if (owner != null && !owner.equals(me)) {
+            // 用 NOT_FOUND 而不是 FORBIDDEN：告诉对方"这个 id 存在但你没权限"
+            // 等于确认了这个项目存在，而项目编号是连续的，一试就全知道
+            throw new com.aihub.common.BusinessException(
+                    com.aihub.common.ErrorCode.PROJECT_NOT_FOUND,
+                    "项目不存在，或它不归你负责。");
+        }
+        return p;
+    }
+
+    /**
+     * 能不能改这个项目。
+     *
+     * <p>比"能看"再进一步：公共项目只有团队长能动。否则任何成员都能改
+     * 公共项目的构建命令 —— 那等于让所有人的任务都用他写的命令跑。
+     */
+    private void requireManage(Long id) {
+        HubProject p = requireAccessible(id);
+        Long me = com.aihub.web.security.WhoAmI.userId();
+        if (me == null || userService.isTeamLead(me)) {
+            return;
+        }
+        if (p.getOwnerUserId() == null) {
+            throw new com.aihub.common.BusinessException(
+                    com.aihub.common.ErrorCode.FORBIDDEN,
+                    "「" + p.getName() + "」是公共项目，只有团队长能改它的配置。"
+                            + "需要改的话请找团队长，或让他把项目交给你负责。");
+        }
     }
 }

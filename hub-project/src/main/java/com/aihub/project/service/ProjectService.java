@@ -36,13 +36,115 @@ public class ProjectService {
     private final HubProjectMapper projectMapper;
     private final ProjectConfigMapper configMapper;
 
-    public ProjectService(HubProjectMapper projectMapper, ProjectConfigMapper configMapper) {
+    /**
+     * 团队长判定。
+     *
+     * <p>可选注入：{@code hub-project} 的单测里没有 hub-system 的 bean。
+     * 拿不到时退回 {@link com.aihub.common.TeamLeadReader#NONE}，
+     * 也就是"所有人都不是团队长"—— 这是<b>收紧</b>方向，不会因为缺 bean 而放开权限。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.TeamLeadReader>
+            teamLeadProvider;
+
+    public ProjectService(HubProjectMapper projectMapper, ProjectConfigMapper configMapper,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.TeamLeadReader>
+                                  teamLeadProvider) {
         this.projectMapper = projectMapper;
         this.configMapper = configMapper;
+        this.teamLeadProvider = teamLeadProvider;
     }
 
-    public List<HubProject> list() {
-        return projectMapper.selectAll();
+    private com.aihub.common.TeamLeadReader teamLeadReader() {
+        com.aihub.common.TeamLeadReader r = teamLeadProvider == null
+                ? null : teamLeadProvider.getIfAvailable();
+        return r == null ? com.aihub.common.TeamLeadReader.NONE : r;
+    }
+
+    /**
+     * 这个人能不能用这个项目：派活、看配置、开工作区都以它为准。
+     *
+     * <p><b>为什么要有这一个集中判断</b>：可见范围的判断原本散在
+     * {@code ProjectController.list}、{@code ChannelTaskRouter.visibleProjects}、
+     * {@code IdentityService.projectDigestText} 三处，每处写法略有差别。
+     * 列表页按人裁剪了、提示词按人裁剪了，但"按 id 直接取详情"和"建任务时传 projectId"
+     * 这两条路径谁都没查 —— 实测把 projectId 从 1 改成 2 就能在别人的项目里派活。
+     * 判断只写一遍，才不会有第四次遗漏。
+     *
+     * <p>规则：
+     * <ul>
+     *   <li>团队长：全部项目；</li>
+     *   <li>普通成员：自己负责的 + 公共项目（{@code ownerUserId} 为 null）；</li>
+     *   <li>{@code userId} 为 null（未绑定账号的微信身份 / 共享口令入口）：
+     *       只给公共项目 —— 这类身份背后没有真实的人，"他能改哪个仓库"没有依据。</li>
+     * </ul>
+     *
+     * @return 可用返回项目本身（省得调用方再查一次），不可用返回 null
+     */
+    public HubProject accessible(Long userId, Long projectId) {
+        if (projectId == null) {
+            return null;
+        }
+        HubProject p = projectMapper.selectById(projectId);
+        if (p == null) {
+            return null;
+        }
+        if (userId == null) {
+            return p.getOwnerUserId() == null ? p : null;
+        }
+        if (teamLeadReader().isTeamLead(userId)) {
+            return p;
+        }
+        if (p.getOwnerUserId() == null || p.getOwnerUserId().equals(userId)) {
+            return p;
+        }
+        return null;
+    }
+
+    /**
+     * 与 {@link #accessible} 同义，但不可用时直接抛错。
+     *
+     * <p>给写操作用：拒绝时必须说出来，不能静默当成"项目不存在"——
+     * 那会让用户以为是路径写错了，反复重试。
+     */
+    public HubProject requireAccessible(Long userId, Long projectId, String who) {
+        HubProject p = accessible(userId, projectId);
+        if (p != null) {
+            return p;
+        }
+        HubProject exist = projectId == null ? null : projectMapper.selectById(projectId);
+        if (exist == null) {
+            throw new BusinessException(ErrorCode.PROJECT_NOT_FOUND,
+                    "项目不存在：" + projectId);
+        }
+        throw new BusinessException(ErrorCode.FORBIDDEN,
+                "「" + exist.getName() + "」不由" + who + "负责，不能在这个项目里操作。"
+                        + "要在这里干活，请找团队长把项目交给你，或让负责人自己来");
+    }
+
+    /**
+     * 按本地路径校验归属。
+     *
+     * <p>给"运维接口收路径字符串"那类场景用（{@code /api/runtime/worktrees} 收的是
+     * {@code projectPath} 而不是 id）。不能直接拿路径当凭据 —— 实测普通成员传
+     * {@code /home/wangchong/projects/mgiot-pms} 就能给别人项目建工作区、开分支。
+     *
+     * <p>路径没注册成项目时也拒绝：未注册的目录不在任何人的可见范围里，
+     * 放行等于"只要知道路径就能操作"。
+     */
+    public HubProject requireAccessibleByPath(Long userId, String localPath, String who) {
+        String path = localPath == null ? "" : localPath.trim();
+        if (path.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "projectPath 不能为空");
+        }
+        HubProject p = projectMapper.selectByPath(path);
+        if (p == null) {
+            throw new BusinessException(ErrorCode.PROJECT_NOT_FOUND,
+                    "这个目录没有注册成项目：" + path + "。请先在「项目管理」里注册它。");
+        }
+        return requireAccessible(userId, p.getId(), who);
+    }
+
+    public List<HubProject> list() {        return projectMapper.selectAll();
     }
 
     /**

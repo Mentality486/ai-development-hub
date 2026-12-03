@@ -92,6 +92,21 @@ public class UserService {
     }
 
     /**
+     * 选人下拉用的精简列表：所有启用账号，不做可见范围裁剪。
+     *
+     * <p>与 {@link #list(Long)} 的区别是<b>用途不同</b>：那个回答"我能管谁"
+     * （所以团队长才看全部），这个回答"系统里有哪些人"
+     * （所以任何登录用户都能拿到姓名）。
+     *
+     * <p>返回裸实体是有意的：调用方只会取 id / username / displayName / teamLead，
+     * 页面层拿不到手机号和角色。别把这里换成 {@code toView}，那会顺手把
+     * 手机号、备注、最后登录时间一起带出去。
+     */
+    public List<SysUser> listForPicker() {
+        return userMapper.selectAllOrdered();
+    }
+
+    /**
      * 这个人是不是团队长。
      *
      * <p>查不到一律按"不是"处理 —— 判定失败时给出更小的可见范围，
