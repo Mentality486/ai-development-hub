@@ -179,7 +179,13 @@
       </div>
 
       <pre v-if="preview && !preview.empty" class="preview-body">{{ preview.text }}</pre>
-      <el-empty v-else-if="preview" :image-size="60" description="当前上下文没有可用记忆" />
+      <div v-else-if="preview" class="blank">
+        <div class="blank__mark">✦</div>
+        <div class="blank__title">当前上下文没有可用记忆</div>
+        <div class="blank__desc">
+          系统级、这个账号、以及当前项目三层都没有命中 —— 小明这次只会按人格和规则回答。
+        </div>
+      </div>
     </el-drawer>
   </div>
 </template>

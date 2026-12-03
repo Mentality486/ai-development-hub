@@ -19,8 +19,7 @@
     </p>
 
     <div v-loading="loading" class="grid">
-      <article v-for="a in agents" :key="a.id" class="card" :class="{ 'is-off': !a.enabled }">
-        <header class="card__head">
+      <article v-for="a in agents" :key="a.id" class="card" :class="{ 'is-off': !a.enabled }">        <header class="card__head">
           <div class="card__id">
             <span class="card__mark" :class="dotClass(a)">{{ initial(a.displayName) }}</span>
             <div class="card__names">
@@ -111,6 +110,15 @@
           </el-button>
         </footer>
       </article>
+
+      <!-- 空的 grid 什么都不显示，看着像"加载失败"；说清是还没登记而不是没查到 -->
+      <div v-if="!loading && !agents.length" class="blank">
+        <div class="blank__mark">·</div>
+        <div class="blank__title">还没有登记任何 Agent</div>
+        <div class="blank__desc">
+          点右上角「全部检查」让它去找本机装好的 Claude Code / Codex / OpenCode。
+        </div>
+      </div>
     </div>
 
     <!-- 检查结果抽屉：把三级探测的取证链原样展示，解释"为什么是这个状态" -->
@@ -740,5 +748,32 @@ onMounted(async () => {
   .load {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* 空状态要横跨整个 grid，否则会被压进 340px 的第一列 */
+.blank {
+  grid-column: 1 / -1;
+  padding: var(--space-10) var(--space-4);
+  text-align: center;
+}
+.blank__mark {
+  width: 40px;
+  height: 40px;
+  margin: 0 auto var(--space-3);
+  border-radius: var(--radius-full);
+  background: var(--ink-100);
+  color: var(--ink-400);
+  font-size: 20px;
+  line-height: 40px;
+}
+.blank__title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+.blank__desc {
+  margin-top: 4px;
+  font-size: var(--text-sm);
+  color: var(--ink-500);
 }
 </style>

@@ -105,7 +105,11 @@
     </div>
 
     <el-drawer v-model="histDrawer" :title="`操作记录 · ${histTitle}`" size="520px">
-      <el-empty v-if="actions.length === 0" description="没有记录" />
+      <div v-if="actions.length === 0" class="blank blank--drawer">
+        <div class="blank__mark">·</div>
+        <div class="blank__title">这张单还没有操作记录</div>
+        <div class="blank__desc">批准、驳回、过期都会在这里留下一条，带时间和操作人。</div>
+      </div>
       <el-timeline v-else>
         <el-timeline-item
           v-for="act in actions"
@@ -402,6 +406,18 @@ onMounted(load)
   margin-top: 4px;
   font-size: var(--text-sm);
   color: var(--ink-500);
+}
+/* 抽屉里的空态：抽屉本身就是 520px 窄栏，用页面的 40px 上下留白会顶到一半高度 */
+.blank--drawer {
+  padding: var(--space-8) var(--space-4);
+}
+.blank--drawer .blank__mark {
+  width: 34px;
+  height: 34px;
+  line-height: 34px;
+  font-size: 16px;
+  background: var(--ink-100);
+  color: var(--ink-400);
 }
 
 /* ------------------------------------------------------------------ 单据卡 */

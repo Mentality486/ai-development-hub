@@ -67,7 +67,6 @@
         :data="tasks"
         v-loading="loading"
         size="small"
-        empty-text="还没有任务"
         row-key="taskNo"
         @row-click="openDetail"
       >
@@ -151,6 +150,17 @@
             </el-dropdown>
           </template>
         </el-table-column>
+        <template #empty>
+          <div class="blank">
+            <div class="blank__mark">·</div>
+            <div class="blank__title">{{ filter === '' ? '还没有任务' : '这个状态下没有任务' }}</div>
+            <div class="blank__desc">
+              {{ filter === ''
+                ? '在微信里跟小明说一句要做什么，或者去「执行台」直接跑一个 Agent。'
+                : '换个状态看看，或者去「全部」看所有任务。' }}
+            </div>
+          </div>
+        </template>
       </el-table>
     </el-card>
   </div>
@@ -477,5 +487,31 @@ onBeforeUnmount(() => {
 
 :deep(.el-table__row) {
   cursor: pointer;
+}
+
+/* ------------------------------------------------------------------ 空状态 */
+.blank {
+  padding: var(--space-10) var(--space-4);
+  text-align: center;
+}
+.blank__mark {
+  width: 40px;
+  height: 40px;
+  margin: 0 auto var(--space-3);
+  border-radius: var(--radius-full);
+  background: var(--ink-100);
+  color: var(--ink-400);
+  font-size: 20px;
+  line-height: 40px;
+}
+.blank__title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+.blank__desc {
+  margin-top: 4px;
+  font-size: var(--text-sm);
+  color: var(--ink-500);
 }
 </style>
