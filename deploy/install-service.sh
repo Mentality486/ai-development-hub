@@ -129,10 +129,16 @@ ExecStart=/bin/bash -lc 'exec bash $ROOT/deploy/start.sh backend-fg'
 #   autopull 手动起了一个后端 → systemd 重启本服务 → backend-fg 检测到
 #   "已有后端在运行" 于是启动失败 → systemd 执行 ExecStop →
 #   stop.sh 把 autopull 那个也杀了 → 一个都不剩，服务彻底停摆。
-# systemd 自己就会用 SIGTERM 通知主进程，KillMode=control-group 还会
+# systemd 自己就会用 SIGTERM 通知主进程，
+# KillMode=control-group 还会
 # 把 Agent 子进程一起带走，根本不需要外部脚本插手。
 Restart=on-failure
 RestartSec=5s
+# 端口被别的进程占着时 start.sh 返回 78：这种情况重试多少次都不会变好。
+# 不加这条，5 次额度会在一分钟内烧光，服务进永久 failed ——
+# 而那个占着端口的野进程还在对外服务，
+# 于是 is-active 说挂了、网站却是好的（实测踩过一次，很难判断）。
+RestartPreventExitStatus=78
 TimeoutStartSec=180
 TimeoutStopSec=60
 # 停止时把整个 cgroup 一起带走，不然 Agent 子进程会成为孤儿继续占内存

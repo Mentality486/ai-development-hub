@@ -14,6 +14,10 @@
 # 说明：Agent 与构建 100% 在 WSL Native 执行；Docker 仅承载 MySQL/Redis 数据存储。
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# 后端端口。原来 18080 是散落在 echo 和 curl 里的字面量，
+# 加了端口占用检查之后必须有个统一的名字，否则改了端口配置
+# 而检查还在看 18080 —— 那种不一致比不检查更坏。
+PORT="${HUB_PORT:-18080}"
 cd "$ROOT"
 
 RUN_DIR="${HUB_RUN_DIR:-$HOME/ai-hub/runtime}"
@@ -66,7 +70,7 @@ start_backend() {
     echo "✗ 后端 jar 不存在，请先执行: mvn -DskipTests package"
     return 1
   fi
-  echo "▶ 启动后端 (18080)..."
+  echo "▶ 启动后端 (${PORT})..."
   # setsid：让进程脱离当前终端会话，关闭终端/退出 SSH 不会带走服务
   setsid nohup java -jar hub-server/target/hub-server-0.1.0-SNAPSHOT.jar \
     > "$HUB_LOG" 2>&1 < /dev/null &
@@ -81,7 +85,7 @@ start_backend() {
 
   echo -n "  等待后端就绪"
   for _ in $(seq 1 60); do
-    if curl -s -o /dev/null -m 2 http://127.0.0.1:18080/api/auth/login; then
+    if curl -s -o /dev/null -m 2 "http://127.0.0.1:${PORT}/api/auth/login"; then
       echo " ✓ (pid=$(cat "$HUB_PID_FILE"))"; return 0
     fi
     echo -n "."; sleep 2
@@ -120,6 +124,33 @@ start_backend_fg() {
     echo "✗ 数据库未就绪，放弃本次启动（等 Docker 起来后 systemctl --user restart aihub-hub）" >&2
     return 1
   fi
+  # 端口先看一眼：有没有别的程序（不一定是 java）占着。
+  #
+  # 这一条是补上一次的盲区。上一版只 pgrep 找 java 进程，实测时用一个
+  # python 监听 18080 模拟"端口被别的程序占着"，结果 pgrep 找不到任何
+  # java、一路放行，JVM 自己启动时才发现端口被占：
+  #   Web server failed to start. Port 18080 was already in use.
+  # 于是退出 1（而不是约定的 78），systemd 照样按 on-failure 重试 5 次，
+  # 照样把额度烧光进 failed —— 修了半天等于没修。
+  #
+  # 判据必须是"端口有没有人听"，不是"有没有同名进程"。
+  local port_holder=""
+  port_holder="$(ss -ltnp 2>/dev/null | grep -F ":$PORT " | head -1 || true)"
+  if [ -n "$port_holder" ]; then
+    local holder_pid
+    holder_pid="$(printf '%s' "$port_holder" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)"
+    echo "✗ 端口 $PORT 已被占用，无法启动。" >&2
+    echo "  $port_holder" >&2
+    if [ -n "$holder_pid" ]; then
+      echo "  先停掉它：kill $holder_pid" >&2
+    else
+      echo "  查是谁占的：sudo ss -ltnp | grep ':$PORT '" >&2
+    fi
+    # 78 = EX_CONFIG，配合 unit 里的 RestartPreventExitStatus=78：
+    # 端口被占这种情况重试多少次都不会好，别烧光 StartLimitBurst。
+    return 78
+  fi
+
   # pid 只查一次。
   #
   # 原来是在 if 里 pgrep 判断、在 echo 里再 pgrep 取 pid，两次之间进程消失了
@@ -145,13 +176,32 @@ start_backend_fg() {
     exist_pid="$(pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' 2>/dev/null | head -1 || true)"
     if [ -n "$exist_pid" ]; then
       echo "✗ 仍有后端在运行（pid=$exist_pid，已等 ${waited}s）。" >&2
-      echo "  如果这是上一个没退干净的进程，先 kill $exist_pid 再启动。" >&2
-      echo "  如果是你手工起的实例，先 systemctl --user stop aihub-hub，否则会起两个抢 18080。" >&2
-      return 1
+      # 分清两种情况，处理方式完全不同：
+      #
+      # 1) 它在本 unit 的 cgroup 里 —— 是同一个服务的旧实例还没退，等久一点就行；
+      # 2) 它不在（cgroup 是 /init.scope 之类）—— 是脱离 systemd 管的野进程。
+      #    这种等一辈子也不会自己消失，而它又占着 18080 对外服务，
+      #    于是出现最难判断的状态：systemctl, is-active 说 failed，网站却是好的。
+      #    实测踩过一次：野进程服务了 6 分钟，systemd 这边 5 次重启额度烧光后
+      #    永久 failed。谁看 is-active 都会以为服务挂了。
+      local exist_cg=""
+      exist_cg="$(cat /proc/"$exist_pid"/cgroup 2>/dev/null | grep -o 'name=systemd:[^ ]*' | head -1 || true)"
+      if printf '%s' "$exist_cg" | grep -q "aihub-hub"; then
+        echo "  它属于本服务，只是还没退干净。稍等再试：" >&2
+        echo "    systemctl --user restart aihub-hub" >&2
+      else
+        echo "  它不属于本服务（cgroup 是 ${exist_cg:-未知}），是个脱离 systemd 的进程。" >&2
+        echo "  它占着 18080，所以现在是「systemd 说 failed、网站却能用」的假象。" >&2
+        echo "  先清掉它，再交给 systemd 管：" >&2
+        echo "    kill $exist_pid && systemctl --user start aihub-hub" >&2
+      fi
+      # 退出码 78（EX_CONFIG）在 unit 里配了 RestartPreventExitStatus：
+      # 这种「端口被别的进程占着」重试多少次都不会好，别把 StartLimitBurst 烧光。
+      return 78
     fi
     echo "· 旧进程已退出，继续启动" >&2
   fi
-  echo "▶ 启动后端 (前台模式, 18080)..."
+  echo "▶ 启动后端 (前台模式, ${PORT})..."
   # exec：让 java 接管当前 shell 的 pid，systemd 的 KillMode=control-group 才能
   # 在停止时把 Agent 子进程一起带走，不留孤儿。
   exec java -jar hub-server/target/hub-server-0.1.0-SNAPSHOT.jar
@@ -235,7 +285,7 @@ if [ "$TARGET" = "all" ]; then
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   AI 研发中枢已启动
   管理后台   http://127.0.0.1:15173
-  后端 API   http://127.0.0.1:18080
+  后端 API   http://127.0.0.1:${PORT}
   默认账号   admin / admin123   ← 首次登录后请立即修改
   查看状态   bash deploy/status.sh
   停止服务   bash deploy/stop.sh

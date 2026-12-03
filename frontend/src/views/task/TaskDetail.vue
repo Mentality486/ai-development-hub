@@ -104,9 +104,9 @@
               <span class="gate__lb">测试</span>
               <span class="pill" :class="'pill--' + gateTone(task?.testResult)">{{ gateLabel(task?.testResult) }}</span>
             </div>
+            <!-- diffStat 本身已经带了"改动文件 N 个"这类文字，这里不再加标签，否则读起来是"改动 改动文件 1 个" -->
             <div class="gate">
-              <span class="gate__lb">改动</span>
-              <span class="gate__v">{{ task?.diffStat || '—' }}</span>
+              <span class="gate__v">{{ task?.diffStat || '没有改动' }}</span>
             </div>
           </div>
 

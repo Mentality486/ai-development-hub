@@ -82,7 +82,7 @@
             <code class="mono">{{ r.runNo }}</code>
             <span class="pill" :class="'pill--' + runTone(r.status)">{{ r.statusLabel }}</span>
           </div>
-          <div class="run__prompt">{{ r.prompt }}</div>
+          <div class="run__prompt">{{ brief(r.prompt) }}</div>
           <div class="run__meta">
             <span>{{ r.agentKey }}</span>
             <span v-if="r.durationMs !== null">{{ (r.durationMs / 1000).toFixed(1) }}s</span>
@@ -135,8 +135,15 @@
           </div>
 
           <div class="block">
-            <div class="block__title">指令</div>
-            <div class="quote quote--brand">{{ current.prompt }}</div>
+            <div class="block__head">
+              <span class="block__title">指令</span>
+              <!-- 默认只显示需求本身；完整派发指令（含任务类型、路径、约束那些模板行）
+                   藏在展开里。多数时候人只想确认"我让它干的是不是这件事"。 -->
+              <button class="link-btn" @click="showFullPrompt = !showFullPrompt">
+                {{ showFullPrompt ? '只看需求' : '看完整指令' }}
+              </button>
+            </div>
+            <div class="quote quote--brand">{{ showFullPrompt ? current.prompt : brief(current.prompt) }}</div>
           </div>
 
           <div v-if="current.output" class="block">
@@ -204,7 +211,8 @@ const starting = ref(false)
 const loadingList = ref(false)
 const streaming = ref(false)
 const logBox = ref<HTMLElement | null>(null)
-
+/** 指令区是否展开完整派发文本（默认只看需求那一句，见 brief()）。 */
+const showFullPrompt = ref(false)
 let es: EventSource | null = null
 let poller: number | null = null
 
@@ -285,6 +293,8 @@ function selectRun(runNo: string) {
   const r = runs.value.find((x) => x.runNo === runNo)
   if (!r) return
   current.value = r
+  // 换一条记录时把指令区收回"只看需求"，否则上一条的状态会带过来
+  showFullPrompt.value = false
   connect(runNo)
 }
 
@@ -396,8 +406,26 @@ function runTone(status: string) {
   }
 }
 
-function logClass(kind: string) {
-  return `is-${kind.toLowerCase()}`
+/**
+ * 执行记录里那一行摘要。
+ *
+ * 存下来的 prompt 不是用户当初敲的原话 —— 它是完整派发指令，开头几行固定是
+ * 「任务类型：xxx」「用户原始需求：xxx」。原样首行展示列表里全是「任务类型：其他」，
+ * 每条一模一样，等于没有摘要。这里把这两层壳剥掉，只留真正的需求文字。
+ *
+ * 注意不能简单 slice(0, N)：剥壳之后仍需单行省略，交给 CSS 的 ellipsis 做，
+ * 这里只负责把换行压成空格。
+ */
+function brief(prompt: string | null | undefined): string {
+  if (!prompt) return ''
+  const lines = prompt.split('\n')
+  // 找到「用户原始需求：」那一行，取它后面的内容（可能跨多行）
+  const i = lines.findIndex((l) => l.includes('用户原始需求：'))
+  const body = i >= 0 ? lines.slice(i).join(' ').replace(/^.*用户原始需求：/, '') : prompt
+  return body.replace(/\s+/g, ' ').trim()
+}
+
+function logClass(kind: string) {  return `is-${kind.toLowerCase()}`
 }
 
 onMounted(async () => {
@@ -643,6 +671,21 @@ onBeforeUnmount(closeStream)
   font-size: 10px;
   color: var(--ink-400);
   font-variant-numeric: tabular-nums;
+}
+
+/* 文字型切换按钮：不能做成实心按钮，否则和「刷新」这种真正的动作抢注意力 */
+.link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 10px;
+  color: var(--brand-600);
+  cursor: pointer;
+  font-family: inherit;
+}
+.link-btn:hover {
+  color: var(--brand-700);
+  text-decoration: underline;
 }
 
 /* 引用块：左侧一道 2px 色条，比整块底色更轻 */

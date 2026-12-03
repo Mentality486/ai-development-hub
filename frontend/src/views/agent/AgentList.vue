@@ -1,128 +1,133 @@
 <template>
-  <div>
+  <div class="page">
     <!-- 顶部：一行字说清现在几台能用，外加一个"全部检查"按钮 -->
     <div class="bar">
-      <div class="bar-left">
-        <el-tag v-for="s in summaryTags" :key="s.label" :type="s.type" effect="light" round>
-          {{ s.label }} {{ s.count }}
-        </el-tag>
-        <span class="hint">可接任务 {{ summary?.dispatchable ?? 0 }} / {{ summary?.total ?? 0 }} 台</span>
+      <div class="bar__left">
+        <span v-for="s in summaryTags" :key="s.label" class="chip chip--static">
+          <i class="chip__dot" :class="'is-' + s.tone" />{{ s.label }}<b class="n">{{ s.count }}</b>
+        </span>
+        <span class="bar__hint">可接任务 {{ summary?.dispatchable ?? 0 }} / {{ summary?.total ?? 0 }} 台</span>
       </div>
       <el-button type="primary" :loading="discovering" @click="onDiscover">
         {{ discovering ? '检查中…' : '全部检查' }}
       </el-button>
     </div>
 
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      style="margin-bottom: 16px"
-      title="这里的状态是实测出来的，不是看文件在不在：先确认能在本机跑起来，再拉起 ACP 会话，最后真发一条 prompt 看有没有回答。只有「在线」才会被派活。"
-    />
+    <p class="note">
+      这里的状态是<b>实测出来的</b>，不是看文件在不在：先确认能在本机跑起来，再拉起 ACP 会话，最后真发一条 prompt 看有没有回答。
+      只有「在线」才会被派活。
+    </p>
 
-    <el-row :gutter="16" v-loading="loading">
-      <el-col v-for="a in agents" :key="a.id" :xs="24" :sm="24" :md="12" :lg="8">
-        <el-card class="agent-card" :class="{ disabled: !a.enabled }" shadow="hover">
-          <template #header>
-            <div class="card-head">
-              <div class="name">
-                <span class="dot" :class="dotClass(a)"></span>
-                <b>{{ a.displayName }}</b>
-                <el-tag :type="tagType(a)" size="small" effect="dark">{{ a.statusLabel }}</el-tag>
+    <div v-loading="loading" class="grid">
+      <article v-for="a in agents" :key="a.id" class="card" :class="{ 'is-off': !a.enabled }">
+        <header class="card__head">
+          <div class="card__id">
+            <span class="card__mark" :class="dotClass(a)">{{ initial(a.displayName) }}</span>
+            <div class="card__names">
+              <h3 class="card__name">{{ a.displayName }}</h3>
+              <div class="card__meta">
+                <span class="mono">{{ a.agentKey }}</span>
+                <span class="pill" :class="'pill--' + toneOf(a)">{{ a.statusLabel }}</span>
               </div>
-              <el-button text size="small" :loading="checking === a.id" @click="onHealthCheck(a)">
-                检查
-              </el-button>
             </div>
-          </template>
+          </div>
+          <el-button text size="small" :loading="checking === a.id" @click="onHealthCheck(a)">检查</el-button>
+        </header>
 
-          <div class="kv"><span>版本</span><code>{{ a.version || '—' }}</code></div>
-          <div class="kv"><span>认证</span>
-            <span :class="a.authStatus === 'AUTHENTICATED' ? 'ok' : 'warn'">
+        <dl class="kv">
+          <dt>版本</dt>
+          <dd><code>{{ a.version || '—' }}</code></dd>
+          <dt>认证</dt>
+          <dd>
+            <span class="auth" :class="'is-' + authTone(a.authStatus)">
               {{ authLabel(a.authStatus) }}
             </span>
-          </div>
-          <!-- 模型：直接在下拉框里换，换完立刻重建进程。不跳页面、不点保存。
-               注意 model-value 用哨兵值 '__default__' 而不是 ''：
-               Element Plus 把空字符串当作"没选"，会显示 Select 占位符而不是
-               「跟随默认」那一项的文案，看起来像没配模型。 -->
-          <div class="kv">
-            <span>模型</span>
-            <el-select
-              :model-value="a.modelOverride ?? DEFAULT_SENTINEL"
-              size="small"
-              style="width: 170px"
-              :loading="switching === a.id"
-              :disabled="switching === a.id"
-              @change="(v: string) => onSwitchModel(a, v)"
-            >
-              <el-option :value="DEFAULT_SENTINEL" :label="`跟随默认（${defaultModel}）`" />
-              <el-option
-                v-for="m in modelOptions"
-                :key="m.modelId"
-                :value="m.modelId"
-                :label="m.displayName"
-              />
-            </el-select>
-            <el-tooltip
-              v-if="a.modelOverride"
-              content="已单独指定，点下拉选「跟随默认」可恢复"
-              placement="top"
-            >
-              <span class="tiny">已指定</span>
-            </el-tooltip>
-          </div>
-          <div class="kv"><span>协议</span><code>{{ a.protocol }}</code></div>
-          <div class="kv"><span>会话</span>
-            <span>{{ a.currentSessions }} / {{ a.maxConcurrency }}</span>
-            <el-progress
-              :percentage="Math.min(100, Math.round((a.currentSessions / Math.max(1, a.maxConcurrency)) * 100))"
-              :show-text="false"
-              :stroke-width="4"
-              style="width: 80px; margin-left: 8px"
+          </dd>
+          <dt>协议</dt>
+          <dd><code>{{ a.protocol }}</code></dd>
+        </dl>
+
+        <!-- 模型：直接在下拉框里换，换完立刻重建进程。不跳页面、不点保存。
+             注意 model-value 用哨兵值 '__default__' 而不是 ''：
+             Element Plus 把空字符串当作"没选"，会显示 Select 占位符而不是
+             「跟随默认」那一项的文案，看起来像没配模型。 -->
+        <div class="row">
+          <span class="row__lb">模型</span>
+          <el-select
+            :model-value="a.modelOverride ?? DEFAULT_SENTINEL"
+            size="small"
+            style="width: 100%"
+            :loading="switching === a.id"
+            :disabled="switching === a.id"
+            @change="(v: string) => onSwitchModel(a, v)"
+          >
+            <el-option :value="DEFAULT_SENTINEL" :label="`跟随默认（${defaultModel}）`" />
+            <el-option
+              v-for="m in modelOptions"
+              :key="m.modelId"
+              :value="m.modelId"
+              :label="m.displayName"
             />
-          </div>
-          <div class="kv"><span>成功率</span>
-            <span>{{ a.successRate === null ? '暂无数据' : a.successRate + '%' }}</span>
-            <span class="tiny">（成功 {{ a.successCount }} / 失败 {{ a.failCount }}）</span>
-          </div>
+          </el-select>
+        </div>
+        <div v-if="a.modelOverride" class="row row--hint">
+          <span class="tiny">已单独指定，选「跟随默认」可恢复</span>
+        </div>
 
-          <el-divider style="margin: 12px 0" />
-
-          <div class="path" :title="a.executablePath">{{ a.executablePath }}</div>
-          <div v-if="a.acpCommand" class="path" :title="a.acpCommand">ACP: {{ a.acpCommand }}</div>
-
-          <el-alert
-            v-if="a.lastError"
-            type="error"
-            :closable="false"
-            style="margin-top: 10px"
-            :title="a.lastError"
-          />
-          <div v-if="a.lastCheckedAt" class="tiny" style="margin-top: 10px">
-            最近检查 {{ a.lastCheckedAt.replace('T', ' ').slice(0, 19) }}
+        <!-- 会话占用与成功率并排：两者都是"这台机器现在能不能用"的判据 -->
+        <div class="load">
+          <div class="load__item">
+            <span class="load__lb">会话</span>
+            <span class="load__v">
+              {{ a.currentSessions }}<i>/{{ a.maxConcurrency }}</i>
+            </span>
+            <div class="load__track">
+              <div
+                class="load__fill"
+                :class="{ 'is-full': a.currentSessions >= a.maxConcurrency }"
+                :style="{ width: Math.min(100, Math.round((a.currentSessions / Math.max(1, a.maxConcurrency)) * 100)) + '%' }"
+              />
+            </div>
           </div>
-
-          <div class="actions">
-            <el-button size="small" @click="$router.push(`/agents/${a.id}`)">详情</el-button>
-            <el-button size="small" :type="a.enabled ? 'danger' : 'success'" plain @click="onToggle(a)">
-              {{ a.enabled ? '停用' : '重新上线' }}
-            </el-button>
+          <div class="load__item">
+            <span class="load__lb">成功率</span>
+            <span class="load__v" :class="{ 'is-mute': a.successRate === null }">
+              {{ a.successRate === null ? '—' : a.successRate + '%' }}
+            </span>
+            <span class="tiny">成 {{ a.successCount }} / 败 {{ a.failCount }}</span>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
+        </div>
+
+        <div class="path" :title="a.executablePath">{{ a.executablePath }}</div>
+        <div v-if="a.acpCommand" class="path path--acp" :title="a.acpCommand">ACP: {{ a.acpCommand }}</div>
+
+        <div v-if="a.lastError" class="notice notice--bad">{{ a.lastError }}</div>
+        <div v-if="a.lastCheckedAt" class="stamp">最近检查 {{ a.lastCheckedAt.replace('T', ' ').slice(0, 19) }}</div>
+
+        <footer class="card__foot">
+          <el-button size="small" @click="$router.push(`/agents/${a.id}`)">详情</el-button>
+          <el-button size="small" text :class="a.enabled ? 'danger-text' : 'ok-text'" @click="onToggle(a)">
+            {{ a.enabled ? '停用' : '重新上线' }}
+          </el-button>
+        </footer>
+      </article>
+    </div>
 
     <!-- 检查结果抽屉：把三级探测的取证链原样展示，解释"为什么是这个状态" -->
-    <el-drawer v-model="drawer" title="检查结果" size="480px">
-      <div v-if="outcome">
-        <div class="kv"><span>Agent</span><b>{{ outcome.agentKey }}</b></div>
-        <div class="kv"><span>结论</span><el-tag :type="tagType(outcome.status)">{{ outcome.status }}</el-tag></div>
-        <el-divider />
+    <el-drawer v-model="drawer" title="检查结果" size="460px">
+      <div v-if="outcome" class="oc">
+        <div class="oc__head">
+          <span class="oc__key">{{ outcome.agentKey }}</span>
+          <span class="pill" :class="'pill--' + toneOf(outcome.status)">{{ outcome.status }}</span>
+        </div>
+        <p class="oc__sub">
+          三级探测依次执行：能不能跑起来 → ACP 会话能不能握手 → 真发一条 prompt 有没有回答。
+          下面是从上到下的完整取证链。
+        </p>
         <div class="checks">
-          <div v-for="(c, i) in outcome.checks" :key="i" class="check-line">
-            <span class="idx">{{ i + 1 }}</span><span>{{ c }}</span>
+          <div v-for="(c, i) in outcome.checks" :key="i" class="check">
+            <span class="check__i">{{ i + 1 }}</span>
+            <span class="check__t">{{ c }}</span>
           </div>
         </div>
       </div>
@@ -159,12 +164,17 @@ const DEFAULT_SENTINEL = '__default__'
 const summaryTags = computed(() => {
   const b = summary.value?.byStatus ?? {}
   return [
-    { label: '在线', count: b.ONLINE ?? 0, type: 'success' as const },
-    { label: '未认证', count: b.UNAUTHENTICATED ?? 0, type: 'warning' as const },
-    { label: '已安装', count: b.INSTALLED ?? 0, type: 'info' as const },
-    { label: '异常', count: (b.ERROR ?? 0) + (b.OFFLINE ?? 0), type: 'danger' as const }
+    { label: '在线', count: b.ONLINE ?? 0, tone: 'ok' },
+    { label: '未认证', count: b.UNAUTHENTICATED ?? 0, tone: 'warn' },
+    { label: '已安装', count: b.INSTALLED ?? 0, tone: 'mute' },
+    { label: '异常', count: (b.ERROR ?? 0) + (b.OFFLINE ?? 0), tone: 'bad' }
   ].filter((t) => t.count > 0)
 })
+
+function initial(name: string): string {
+  const s = (name || '').trim()
+  return s ? s.slice(0, 1).toUpperCase() : '?'
+}
 
 async function load() {
   loading.value = true
@@ -252,24 +262,44 @@ async function onSwitchModel(a: AgentView, value: string) {
   }
 }
 
-/** 状态到颜色。同时接受状态字符串（检查抽屉里用）和整个 AgentView（卡片上用）。 */
-function statusOf(s: string | AgentView): string {
-  return typeof s === 'string' ? s : s.status
+/** 状态 → 色调。同时接受状态字符串（检查抽屉里用）和整个 AgentView（卡片上用）。 */
+function toneOf(s: string | AgentView): string {
+  const st = typeof s === 'string' ? s : s.status
+  if (st === 'ONLINE') return 'ok'
+  if (st === 'BUSY') return 'warn'
+  if (st === 'UNAUTHENTICATED') return 'warn'
+  if (st === 'ERROR' || st === 'OFFLINE') return 'bad'
+  return 'mute'
 }
-function tagType(s: string | AgentView) {
-  const st = statusOf(s)
-  if (st === 'ONLINE') return 'success'
-  if (st === 'BUSY') return 'warning'
-  if (st === 'UNAUTHENTICATED') return 'warning'
-  if (st === 'ERROR' || st === 'OFFLINE') return 'danger'
-  return 'info'
+
+function dotClass(s: AgentView): string {
+  if (!s.enabled) return 'is-off'
+  return `is-${toneOf(s)}`
 }
-function dotClass(s: string | AgentView) {
-  if (typeof s !== 'string' && !s.enabled) return 'dot-disabled'
-  return `dot-${tagType(s)}`
-}
+
+/**
+ * 认证状态转中文。
+ *
+ * RELAYED 是后端 AgentProbe 在中转模式下给的值（"已切到 DeepSeek 中转，无需官方登录"）。
+ * 它不是"认证成功"也不是"认证失败"——官方端点根本不参与，所以不给绿也不给黄，
+ * 单独用品牌色标出来，避免被当成异常去排查。
+ */
 function authLabel(s: string) {
-  return { AUTHENTICATED: '已认证', UNAUTHENTICATED: '未认证', UNKNOWN: '未知', NOT_REQUIRED: '无需认证' }[s] ?? s
+  const m: Record<string, string> = {
+    AUTHENTICATED: '已认证',
+    UNAUTHENTICATED: '未认证',
+    RELAYED: '走中转',
+    UNKNOWN: '未知',
+    NOT_REQUIRED: '无需认证'
+  }
+  return m[s] ?? s
+}
+
+function authTone(s: string): string {
+  if (s === 'AUTHENTICATED') return 'ok'
+  if (s === 'RELAYED') return 'brand'
+  if (s === 'NOT_REQUIRED') return 'mute'
+  return 'warn'
 }
 
 onMounted(async () => {
@@ -285,28 +315,429 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }
-.bar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.hint { color: var(--ink-500); font-size: 13px; }
-.agent-card { margin-bottom: 16px; }
-.agent-card.disabled { opacity: 0.6; }
-.card-head { display: flex; align-items: center; justify-content: space-between; }
-.name { display: flex; align-items: center; gap: 8px; }
-.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.dot-success { background: var(--success); }
-.dot-warning { background: var(--warning); }
-.dot-danger { background: var(--danger); }
-.dot-info { background: var(--ink-500); }
-.dot-disabled { background: var(--ink-300); }
-.kv { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-600); margin-bottom: 6px; }
-.kv > span:first-child { color: var(--ink-500); min-width: 44px; }
-.kv code { background: var(--ink-100); padding: 1px 6px; border-radius: 3px; font-size: 12px; }
-.tiny { color: var(--ink-400); font-size: 12px; }
-.path { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--ink-500); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.actions { display: flex; gap: 8px; margin-top: 12px; }
-.ok { color: var(--success); }
-.warn { color: var(--warning); }
-.checks { font-size: 13px; line-height: 1.9; }
-.check-line { display: flex; gap: 8px; }
-.idx { color: var(--brand-500); font-weight: 600; flex: 0 0 16px; }
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* ------------------------------------------------------------------ 工具条 */
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.bar__left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bar__hint {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--ink-400);
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 11px;
+  color: var(--ink-600);
+}
+.chip--static {
+  pointer-events: none;
+}
+.chip__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-400);
+}
+.chip__dot.is-ok {
+  background: var(--success);
+}
+.chip__dot.is-warn {
+  background: var(--warning);
+}
+.chip__dot.is-bad {
+  background: var(--danger);
+}
+.chip__dot.is-mute {
+  background: var(--ink-300);
+}
+.n {
+  font-weight: 600;
+  color: var(--ink-400);
+  font-variant-numeric: tabular-nums;
+}
+
+.note {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--brand-50);
+  border: 1px solid var(--brand-200);
+  font-size: 11px;
+  line-height: 1.8;
+  color: var(--ink-600);
+}
+.note b {
+  color: var(--ink-800);
+}
+
+/* ------------------------------------------------------------------ 网格 */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+  min-height: 140px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  transition: border-color 0.12s;
+}
+.card:hover {
+  border-color: var(--border-strong);
+}
+/* 停用态不整卡降透明度：那会让文字发灰难读。改为顶部一道虚线 + 名字变灰。 */
+.card.is-off {
+  background: var(--bg-subtle);
+  border-style: dashed;
+}
+.card.is-off .card__name {
+  color: var(--ink-500);
+}
+.card.is-off .card__mark {
+  filter: grayscale(1);
+}
+
+.card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.card__id {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.card__mark {
+  flex: 0 0 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  color: #fff;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
+}
+.card__mark.is-ok {
+  background: linear-gradient(135deg, #22c55e, #15803d);
+}
+.card__mark.is-warn {
+  background: linear-gradient(135deg, #f59e0b, #b45309);
+}
+.card__mark.is-bad {
+  background: linear-gradient(135deg, #ef4444, #b91c1c);
+}
+.card__mark.is-mute,
+.card__mark.is-off {
+  background: linear-gradient(135deg, var(--ink-300), var(--ink-400));
+}
+.card__names {
+  min-width: 0;
+}
+.card__name {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--ink-900);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card__meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+/* ------------------------------------------------------------------ 键值 */
+.kv {
+  margin: var(--space-3) 0 0;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  row-gap: 5px;
+  column-gap: var(--space-2);
+  font-size: 11px;
+}
+.kv dt {
+  color: var(--ink-400);
+}
+.kv dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--ink-800);
+}
+.kv code {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-600);
+}
+.auth.is-ok {
+  color: var(--success-dark);
+}
+.auth.is-warn {
+  color: var(--warning-dark);
+}
+.auth.is-brand {
+  color: var(--brand-600);
+}
+.auth.is-mute {
+  color: var(--ink-400);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.row__lb {
+  flex: 0 0 34px;
+  font-size: 11px;
+  color: var(--ink-400);
+}
+.row--hint {
+  margin-top: 3px;
+  padding-left: 42px;
+}
+
+/* ------------------------------------------------------------------ 负载 */
+.load {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--border);
+}
+.load__item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.load__lb {
+  font-size: 10px;
+  color: var(--ink-400);
+}
+.load__v {
+  font-size: var(--text-xs);
+  font-weight: 650;
+  color: var(--ink-800);
+  font-variant-numeric: tabular-nums;
+}
+.load__v i {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--ink-400);
+}
+.load__v.is-mute {
+  color: var(--ink-300);
+}
+.load__track {
+  flex: 1 1 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ink-100);
+  overflow: hidden;
+}
+.load__fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--brand-500);
+  transition: width 0.3s;
+}
+.load__fill.is-full {
+  background: var(--warning);
+}
+
+/* ------------------------------------------------------------------ 路径 */
+.path {
+  margin-top: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-400);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.path--acp {
+  margin-top: 2px;
+  color: var(--ink-300);
+}
+.stamp {
+  margin-top: var(--space-2);
+  font-size: 10px;
+  color: var(--ink-300);
+  font-variant-numeric: tabular-nums;
+}
+
+.notice {
+  margin-top: var(--space-2);
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.notice--bad {
+  background: var(--danger-bg);
+  border: 1px solid #f7d2d2;
+  color: var(--danger-dark);
+}
+
+.card__foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+/* ------------------------------------------------------------------ 抽屉 */
+.oc__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.oc__key {
+  font-family: var(--font-mono);
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--ink-900);
+}
+.oc__sub {
+  margin: var(--space-2) 0 var(--space-4);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px dashed var(--border);
+  font-size: 11px;
+  line-height: 1.8;
+  color: var(--ink-400);
+}
+.checks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.check {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--ink-700);
+}
+.check__i {
+  flex: 0 0 16px;
+  height: 16px;
+  margin-top: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--brand-50);
+  color: var(--brand-600);
+  font-size: 9px;
+  font-weight: 600;
+}
+.check__t {
+  word-break: break-word;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------------ 小件 */
+.pill {
+  display: inline-block;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--ink-100);
+  color: var(--ink-500);
+  white-space: nowrap;
+}
+.pill--ok {
+  background: var(--success-bg);
+  color: var(--success-dark);
+}
+.pill--warn {
+  background: var(--warning-bg);
+  color: var(--warning-dark);
+}
+.pill--bad {
+  background: var(--danger-bg);
+  color: var(--danger-dark);
+}
+.pill--mute {
+  background: var(--ink-100);
+  color: var(--ink-500);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-400);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tiny {
+  font-size: 10px;
+  color: var(--ink-400);
+}
+.danger-text {
+  color: var(--danger);
+}
+.ok-text {
+  color: var(--success-dark);
+}
+
+@media (max-width: 900px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .load {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 </style>

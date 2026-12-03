@@ -1,61 +1,78 @@
 <template>
-  <div>
+  <div class="page">
     <!-- 顶部：一行说清有几个项目、几条硬规则 -->
     <div class="bar">
-      <div class="bar-left">
-        <el-tag v-for="t in typeTags" :key="t.label" :type="t.type" effect="light" round>
-          {{ t.label }} {{ t.count }}
-        </el-tag>
-        <span class="hint">项目工作区必须是 WSL 原生路径，Windows 映射路径一律拒绝</span>
+      <div class="bar__left">
+        <span v-for="t in typeTags" :key="t.label" class="chip chip--static">
+          {{ t.label }}<b class="n">{{ t.count }}</b>
+        </span>
+        <span class="bar__hint">工作区必须是 WSL 原生路径</span>
       </div>
       <el-button type="primary" @click="openCreate">注册项目</el-button>
     </div>
 
-    <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px">
-      同一个工作副本只能属于一个项目 —— 两个项目指向同一路径时，Agent 的改动会互相污染，
-      所以路径做了唯一约束。删除项目只删注册记录，<b>磁盘上的代码不动</b>。
-    </el-alert>
+    <p class="note">
+      同一个工作副本只能属于一个项目 —— 两个项目指向同一路径时，Agent 的改动会互相污染，所以路径做了唯一约束。
+      删除项目只删注册记录，<b>磁盘上的代码不动</b>。
+    </p>
 
     <div v-loading="loading" class="grid">
-      <div v-for="p in projects" :key="p.id" class="pcard">
-        <div class="pc-head">
-          <div>
-            <span class="pc-name">{{ p.name }}</span>
-            <el-tag size="small" effect="plain" style="margin-left: 8px">{{ p.projectNo }}</el-tag>
-            <el-tag v-if="p.status !== 'ACTIVE'" size="small" type="info" style="margin-left: 6px">已归档</el-tag>
+      <article v-for="p in projects" :key="p.id" class="card">
+        <header class="card__head">
+          <div class="card__id">
+            <span class="card__mark">{{ initial(p.name) }}</span>
+            <div class="card__names">
+              <h3 class="card__name">{{ p.name }}</h3>
+              <div class="card__no">
+                <span class="mono">{{ p.projectNo }}</span>
+                <span class="pill pill--mute">{{ p.projectType }}</span>
+                <span v-if="p.status !== 'ACTIVE'" class="pill pill--mute">已归档</span>
+              </div>
+            </div>
           </div>
-          <div class="pc-actions">
-            <el-button link type="primary" size="small" @click="openEdit(p)">配置</el-button>
-            <el-button link size="small" @click="onProbe(p)">探查</el-button>
-            <el-button link size="small" @click="openWorktrees(p)">工作区</el-button>
-            <el-button link type="danger" size="small" @click="onDelete(p)">删除</el-button>
+          <div class="card__act">
+            <el-button text size="small" @click="openEdit(p)">配置</el-button>
+            <el-button text size="small" @click="onProbe(p)">探查</el-button>
+            <el-button text size="small" @click="openWorktrees(p)">工作区</el-button>
+            <el-dropdown trigger="click" @command="(c: string) => onMore(c, p)">
+              <el-button text size="small" class="more"><el-icon><MoreFilled /></el-icon></el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="delete" divided class="danger-text">删除注册记录</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
-        </div>
+        </header>
 
-        <div class="pc-desc">{{ p.description || '（没有描述）' }}</div>
+        <p class="card__desc">{{ p.description || '（没有描述）' }}</p>
 
-        <div class="kv"><span>类型</span><code>{{ p.projectType }}</code></div>
-        <div class="kv"><span>路径</span><code class="path">{{ p.localPath }}</code></div>
-        <div class="kv"><span>分支</span><code>{{ p.defaultBranch }}</code></div>
-        <div class="kv">
-          <span>环境</span>
-          <span class="env">
-            <el-tag v-if="p.jdkVersion" size="small" effect="plain">JDK {{ p.jdkVersion }}</el-tag>
-            <el-tag v-if="p.nodeVersion" size="small" effect="plain">Node {{ p.nodeVersion }}</el-tag>
-            <span v-if="!p.jdkVersion && !p.nodeVersion" class="muted">跟随系统默认</span>
-          </span>
-        </div>
-        <div class="kv"><span>构建</span><code class="cmd">{{ p.buildCommand || '—' }}</code></div>
-        <div class="kv"><span>测试</span><code class="cmd">{{ p.testCommand || '—' }}</code></div>
-        <div class="kv">
-          <span>负责人</span>
+        <dl class="kv">
+          <dt>路径</dt>
+          <dd><code class="path">{{ p.localPath }}</code></dd>
+          <dt>分支</dt>
+          <dd><code>{{ p.defaultBranch }}</code></dd>
+          <dt>环境</dt>
+          <dd class="kv__env">
+            <span v-if="p.jdkVersion" class="pill pill--mute">JDK {{ p.jdkVersion }}</span>
+            <span v-if="p.nodeVersion" class="pill pill--mute">Node {{ p.nodeVersion }}</span>
+            <span v-if="!p.jdkVersion && !p.nodeVersion" class="dash">跟随系统默认</span>
+          </dd>
+          <dt>构建</dt>
+          <dd><code class="cmd">{{ p.buildCommand || '—' }}</code></dd>
+          <dt>测试</dt>
+          <dd><code class="cmd">{{ p.testCommand || '—' }}</code></dd>
+        </dl>
+
+        <div class="owner">
+          <span class="owner__lb">负责人</span>
           <el-select
             :model-value="p.ownerUserId ?? null"
             size="small"
             clearable
             filterable
             placeholder="公共项目（所有人可见）"
-            style="width: 190px"
+            style="width: 178px"
             :disabled="!canManage"
             @change="(v: number | null) => onOwnerChange(p, v)"
           >
@@ -66,40 +83,44 @@
               :label="u.displayName || u.username"
             />
           </el-select>
-          <span class="muted tiny" style="margin-left: 6px">
-            {{ p.ownerUserId ? '只有他能派这个项目的活' : '公共项目，所有人可见' }}
-          </span>
+          <span class="owner__hint">{{ p.ownerUserId ? '只有他能派这个项目的活' : '公共项目，所有人可见' }}</span>
         </div>
-        <div class="kv">
-          <span>任务</span>
-          <span>
-            共 {{ p.taskTotal }} · 成功 {{ p.taskSuccess }}
-            <span v-if="p.taskTotal > 0" class="muted">
-              （{{ Math.round((p.taskSuccess / p.taskTotal) * 100) }}%）
-            </span>
+
+        <!-- 任务量与成功率放一起：单独看"共 N 个"没有信息量，配一个比例条才有 -->
+        <div class="done">
+          <span class="done__lb">任务</span>
+          <span class="done__v">{{ p.taskSuccess }}<i>/{{ p.taskTotal }}</i></span>
+          <div class="done__track">
+            <div class="done__fill" :style="{ width: rateOf(p) + '%' }" :class="{ 'is-zero': !p.taskTotal }" />
+          </div>
+          <span class="done__pct" :class="{ 'is-zero': !p.taskTotal }">
+            {{ p.taskTotal ? Math.round(rateOf(p)) + '%' : '—' }}
           </span>
         </div>
 
         <div v-if="probes[p.id]" class="probe">
-          <div class="probe-row">
-            <span :class="probes[p.id].exists ? 'ok' : 'bad'">
-              {{ probes[p.id].exists ? '✓ 目录存在' : '✗ 目录不存在' }}
+          <div class="probe__row">
+            <span class="probe__i" :class="probes[p.id].exists ? 'is-ok' : 'is-bad'">
+              {{ probes[p.id].exists ? '目录存在' : '目录不存在' }}
             </span>
-            <span v-if="probes[p.id].exists" :class="probes[p.id].gitRepo ? 'ok' : 'warn'">
-              {{ probes[p.id].gitRepo ? '✓ Git 仓库' : '! 不是 Git 仓库' }}
+            <span v-if="probes[p.id].exists" class="probe__i" :class="probes[p.id].gitRepo ? 'is-ok' : 'is-warn'">
+              {{ probes[p.id].gitRepo ? 'Git 仓库' : '不是 Git 仓库' }}
             </span>
-            <span v-if="probes[p.id].hasPom" class="ok">✓ pom.xml</span>
-            <span v-if="probes[p.id].hasPackageJson" class="ok">✓ package.json</span>
+            <span v-if="probes[p.id].hasPom" class="probe__i is-ok">pom.xml</span>
+            <span v-if="probes[p.id].hasPackageJson" class="probe__i is-ok">package.json</span>
           </div>
-          <div v-if="probes[p.id].subModulesWithPom?.length" class="probe-sub">
+          <div v-if="probes[p.id].subModulesWithPom?.length" class="probe__sub">
             根目录没有 pom.xml，但子模块有：{{ probes[p.id].subModulesWithPom!.join('、') }}
           </div>
-          <div class="probe-msg">{{ probes[p.id].message }}</div>
+          <div class="probe__msg">{{ probes[p.id].message }}</div>
         </div>
-      </div>
+      </article>
 
-      <div v-if="!loading && !projects.length" class="empty">
-        还没有注册项目。点右上角「注册项目」开始 —— 注册后任务才能指定在哪个项目里改代码。
+      <div v-if="!loading && !projects.length" class="blank">
+        <div class="blank__mark">＋</div>
+        <p class="blank__t">还没有注册项目</p>
+        <p class="blank__d">注册后任务才能指定在哪个项目里改代码 —— 每个项目对应磁盘上一个真实的仓库。</p>
+        <el-button type="primary" size="small" @click="openCreate">注册第一个项目</el-button>
       </div>
     </div>
 
@@ -156,18 +177,18 @@
 
       <!-- 已有项目才显示执行策略，新建时还没 id -->
       <template v-if="editing">
-        <el-divider content-position="left">执行策略</el-divider>
+        <div class="dlg-sub">执行策略</div>
         <div class="policy">
-          <div v-for="(item, key) in policyLabels" :key="key" class="policy-row">
+          <div v-for="(item, key) in policyLabels" :key="key" class="policy__row">
             <el-switch
               :model-value="policy[key]"
               @change="(v: string | number | boolean) => onTogglePolicy(key, !!v)"
             />
-            <span class="policy-name">{{ item }}</span>
-            <span class="policy-risk" :class="riskClass(key)">{{ riskHint(key) }}</span>
+            <span class="policy__name">{{ item }}</span>
+            <span class="policy__risk" :class="riskClass(key)">{{ riskHint(key) }}</span>
           </div>
         </div>
-        <div class="tip" style="margin-top: 8px">
+        <div class="tip tip--block">
           这三项默认值就是需求里的默认值：允许本地提交、<b>不允许</b> push、<b>不允许</b>合并主分支。
           改它们要明确知道后果。
         </div>
@@ -182,7 +203,7 @@
     <!-- 任务工作区：每个任务一个独立 Git Worktree，互不干扰 -->
     <el-dialog v-model="wtDlg" title="任务工作区（Git Worktree）" width="780px">
       <div class="wt-head">
-        <span class="muted">
+        <span class="wt-head__t">
           每个任务一个独立工作副本，共享同一个 .git 对象库 —— 起一个只要几百毫秒，
           而且两个 Agent 同时改代码也不会互相污染。
         </span>
@@ -192,7 +213,7 @@
       <el-table :data="worktrees" size="small" v-loading="wtLoading" style="margin-top: 10px">
         <el-table-column prop="branch" label="分支" width="200">
           <template #default="{ row }">
-            <code>{{ row.branch || '(分离 HEAD)' }}</code>
+            <code class="mono">{{ row.branch || '(分离 HEAD)' }}</code>
           </template>
         </el-table-column>
         <el-table-column prop="path" label="路径">
@@ -200,30 +221,28 @@
             <code class="path">{{ row.path }}</code>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="110">
+        <el-table-column label="操作" width="110" align="right">
           <template #default="{ row }">
             <el-button
               v-if="row.branch && row.branch.startsWith('task/')"
-              link
-              type="danger"
+              text
               size="small"
+              class="danger-text"
               @click="onRemoveWorktree(row)"
             >
               清理
             </el-button>
-            <span v-else class="muted tiny">主副本</span>
+            <span v-else class="dash">主副本</span>
           </template>
         </el-table-column>
       </el-table>
 
       <div class="wt-new">
-        <el-input v-model="newTaskNo" placeholder="任务号，如 TASK-10001" size="small" style="width: 200px" />
+        <el-input v-model="newTaskNo" placeholder="任务号，如 TASK-10001" size="small" style="width: 190px" />
         <el-button size="small" type="primary" :loading="wtCreating" @click="onCreateWorktree">
           为这个任务开工作区
         </el-button>
-        <span class="muted tiny">
-          会在 ~/ai-hub/worktrees/ 下建目录，分支名 task/&lt;任务号&gt;
-        </span>
+        <span class="wt-new__hint">会在 ~/ai-hub/worktrees/ 下建目录，分支名 task/&lt;任务号&gt;</span>
       </div>
     </el-dialog>
   </div>
@@ -232,6 +251,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { MoreFilled } from '@element-plus/icons-vue'
 import {
   listProjects, createProject, updateProject, deleteProject, probeProject, listProjectTypes,
   getProject, saveProjectConfig, setProjectOwner,
@@ -275,10 +295,20 @@ const form = reactive<Partial<ProjectView>>({
 const typeTags = computed(() => {
   const count: Record<string, number> = {}
   for (const p of projects.value) count[p.projectType] = (count[p.projectType] ?? 0) + 1
-  return Object.entries(count).map(([label, c]) => ({
-    label, count: c, type: 'info' as const
-  }))
+  return Object.entries(count).map(([label, c]) => ({ label, count: c }))
 })
+
+/** 项目卡左上角的方块字：取名字第一个字符，中文取首字、英文取首字母。 */
+function initial(name: string): string {
+  const s = (name || '').trim()
+  if (!s) return '?'
+  return s.slice(0, 1).toUpperCase()
+}
+
+function rateOf(p: ProjectView): number {
+  if (!p.taskTotal) return 0
+  return (p.taskSuccess / p.taskTotal) * 100
+}
 
 async function load() {
   loading.value = true
@@ -340,6 +370,10 @@ async function onProbe(p: ProjectView) {
   } catch (e) {
     ElMessage.error((e as Error).message)
   }
+}
+
+async function onMore(cmd: string, p: ProjectView) {
+  if (cmd === 'delete') await onDelete(p)
 }
 
 async function onDelete(p: ProjectView) {
@@ -478,7 +512,7 @@ async function onTogglePolicy(key: string, value: boolean) {
 }
 
 function riskClass(key: string) {
-  return key === 'allowPush' || key === 'allowMergeMain' || key === 'allowDeploy' ? 'risk-high' : 'risk-ok'
+  return key === 'allowPush' || key === 'allowMergeMain' || key === 'allowDeploy' ? 'is-high' : 'is-ok'
 }
 function riskHint(key: string) {
   if (key === 'allowPush') return '默认关闭：需求禁止未经确认自动 push'
@@ -536,58 +570,446 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* ------------------------------------------------------------------ 工具条 */
 .bar {
-  display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
 }
-.bar-left { display: flex; gap: 8px; align-items: center; }
-.hint { color: var(--ink-500); font-size: 13px; margin-left: 8px; }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; }
-.pcard {
-  background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px;
+.bar__left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
-.pc-head { display: flex; justify-content: space-between; align-items: flex-start; }
-.pc-name { font-weight: 600; font-size: 16px; }
-.pc-actions { display: flex; gap: 2px; }
-.pc-desc { color: var(--ink-600); font-size: 13px; margin: 8px 0 12px; }
-.kv { display: flex; gap: 8px; font-size: 13px; margin-bottom: 6px; align-items: baseline; }
-.kv > span:first-child { flex: 0 0 44px; color: var(--ink-500); }
-.kv code { background: var(--bg-subtle); padding: 1px 6px; border-radius: 3px; font-size: 12px; }
-.kv code.path { word-break: break-all; }
-.kv code.cmd { word-break: break-all; }
-.muted { color: var(--ink-300); }
-.env { display: inline-flex; gap: 6px; }
+.bar__hint {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--ink-400);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 11px;
+  color: var(--ink-600);
+}
+.chip--static {
+  pointer-events: none;
+}
+.n {
+  font-weight: 600;
+  color: var(--ink-400);
+  font-variant-numeric: tabular-nums;
+}
+
+.note {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--brand-50);
+  border: 1px solid var(--brand-200);
+  font-size: 11px;
+  line-height: 1.8;
+  color: var(--ink-600);
+}
+.note b {
+  color: var(--ink-800);
+}
+
+/* ------------------------------------------------------------------ 网格 */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
+  gap: var(--space-3);
+  /* 各卡按自身内容定高：描述长短不一，拉齐会留下一大片空白 */
+  align-items: start;
+  min-height: 160px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  transition: border-color 0.12s;
+}
+.card:hover {
+  border-color: var(--border-strong);
+}
+
+.card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.card__id {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.card__mark {
+  flex: 0 0 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
+  color: #fff;
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+.card__names {
+  min-width: 0;
+}
+.card__name {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--ink-900);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card__no {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.card__no .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.card__act {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex: 0 0 auto;
+}
+.more {
+  padding: 4px 6px;
+}
+
+.card__desc {
+  margin: var(--space-2) 0 var(--space-3);
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--ink-500);
+  /* 描述是补充信息，不该把卡片撑得比配置项还高；三行足够判断这是什么项目 */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 18px;
+}
+
+.kv {
+  margin: 0 0 var(--space-2);
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  row-gap: 5px;
+  column-gap: var(--space-2);
+  font-size: 11px;
+}
+.kv dt {
+  color: var(--ink-400);
+}
+.kv dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--ink-800);
+}
+.kv__env {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.kv code {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-600);
+}
+.kv code.path,
+.kv code.cmd {
+  word-break: break-all;
+}
+
+/* ------------------------------------------------------------------ 负责人 */
+.owner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--border);
+}
+.owner__lb {
+  font-size: 11px;
+  color: var(--ink-400);
+}
+.owner__hint {
+  font-size: 10px;
+  color: var(--ink-400);
+  line-height: 1.5;
+}
+
+/* ------------------------------------------------------------------ 任务量 */
+.done {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.done__lb {
+  font-size: 11px;
+  color: var(--ink-400);
+}
+.done__v {
+  font-size: var(--text-xs);
+  font-weight: 650;
+  color: var(--ink-800);
+  font-variant-numeric: tabular-nums;
+}
+.done__v i {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--ink-400);
+}
+.done__track {
+  flex: 1 1 auto;
+  min-width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ink-100);
+  overflow: hidden;
+}
+.done__fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--success);
+  transition: width 0.3s;
+}
+.done__fill.is-zero {
+  background: transparent;
+}
+.done__pct {
+  flex: 0 0 34px;
+  text-align: right;
+  font-size: 10px;
+  color: var(--ink-500);
+  font-variant-numeric: tabular-nums;
+}
+.done__pct.is-zero {
+  color: var(--ink-300);
+}
+
+/* ------------------------------------------------------------------ 探查 */
 .probe {
-  margin-top: 12px; padding: 10px; background: var(--bg-subtle); border-radius: 6px; font-size: 12px;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 10px;
+  line-height: 1.7;
 }
-.probe-row { display: flex; gap: 12px; flex-wrap: wrap; }
-.probe-sub { margin-top: 6px; color: var(--ink-600); }
-.probe-msg { margin-top: 6px; color: var(--ink-500); }
-.ok { color: var(--success); }
-.warn { color: var(--warning); }
-.bad { color: var(--danger); }
-.empty { grid-column: 1 / -1; text-align: center; color: var(--ink-500); padding: 48px 0; }
-.tip { color: var(--ink-500); font-size: 12px; margin-left: 8px; line-height: 1.6; }
-.tip code { background: var(--bg-subtle); padding: 1px 4px; border-radius: 3px; }
-.policy { display: flex; flex-direction: column; gap: 10px; }
-.policy-row { display: flex; align-items: center; gap: 10px; }
-.policy-name { font-size: 13px; }
-.policy-risk { font-size: 12px; margin-left: auto; }
-.risk-high { color: var(--warning); }
-.risk-ok { color: var(--ink-500); }
+.probe__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.probe__i::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 1px;
+}
+.probe__i.is-ok {
+  color: var(--success-dark);
+}
+.probe__i.is-warn {
+  color: var(--warning-dark);
+}
+.probe__i.is-bad {
+  color: var(--danger-dark);
+}
+.probe__sub {
+  margin-top: 4px;
+  color: var(--ink-600);
+}
+.probe__msg {
+  margin-top: 4px;
+  color: var(--ink-400);
+}
+
+/* ------------------------------------------------------------------ 空态 */
+.blank {
+  grid-column: 1 / -1;
+  padding: var(--space-10) var(--space-4);
+  text-align: center;
+}
+.blank__mark {
+  width: 44px;
+  height: 44px;
+  margin: 0 auto var(--space-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius);
+  background: var(--brand-50);
+  color: var(--brand-500);
+  font-size: 20px;
+}
+.blank__t {
+  margin: 0 0 4px;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--ink-800);
+}
+.blank__d {
+  margin: 0 auto var(--space-3);
+  max-width: 420px;
+  font-size: 11px;
+  line-height: 1.8;
+  color: var(--ink-400);
+}
+
+/* ------------------------------------------------------------------ 弹窗 */
+.tip {
+  color: var(--ink-400);
+  font-size: 11px;
+  line-height: 1.7;
+}
+.tip code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+}
+.tip--block {
+  margin-top: var(--space-2);
+}
+.dlg-sub {
+  margin: var(--space-4) 0 var(--space-3);
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--border);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-700);
+}
+
+.policy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.policy__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.policy__name {
+  font-size: var(--text-xs);
+  color: var(--ink-800);
+}
+.policy__risk {
+  margin-left: auto;
+  font-size: 10px;
+}
+.risk-high,
+.is-high {
+  color: var(--warning-dark);
+}
+.risk-ok,
+.is-ok {
+  color: var(--ink-400);
+}
 
 .wt-head {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.wt-head__t {
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--ink-500);
 }
 .wt-new {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  padding-top: 12px;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
   border-top: 1px dashed var(--border);
 }
-.tiny { font-size: 12px; }
+.wt-new__hint {
+  font-size: 10px;
+  color: var(--ink-400);
+}
+
+/* ------------------------------------------------------------------ 小件 */
+.pill {
+  display: inline-block;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--ink-100);
+  color: var(--ink-500);
+  white-space: nowrap;
+}
+.pill--mute {
+  background: var(--ink-100);
+  color: var(--ink-500);
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-500);
+}
+.path {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  word-break: break-all;
+}
+.dash {
+  color: var(--ink-300);
+  font-size: 11px;
+}
+.danger-text {
+  color: var(--danger-dark);
+}
+
+@media (max-width: 900px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 </style>
