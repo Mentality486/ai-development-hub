@@ -6,6 +6,7 @@ import com.aihub.project.entity.ProjectConfig;
 import com.aihub.project.service.ProjectService;
 import com.aihub.project.service.WslPath;
 import com.aihub.system.audit.entity.AuditLog;
+import com.aihub.task.mapper.HubTaskMapper;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,13 +33,17 @@ public class ProjectController {
     private final ProjectService projectService;
     private final com.aihub.system.audit.AuditService audit;
     private final com.aihub.system.user.UserService userService;
+    /** 只用来现算项目的任务量与成功数，见 {@link #fillTaskCounters}。 */
+    private final HubTaskMapper taskMapper;
 
     public ProjectController(ProjectService projectService,
                              com.aihub.system.audit.AuditService audit,
-                             com.aihub.system.user.UserService userService) {
+                             com.aihub.system.user.UserService userService,
+                             HubTaskMapper taskMapper) {
         this.projectService = projectService;
         this.audit = audit;
         this.userService = userService;
+        this.taskMapper = taskMapper;
     }
 
     /**
@@ -51,10 +57,45 @@ public class ProjectController {
     @GetMapping
     public R<List<HubProject>> list() {
         Long me = com.aihub.web.security.WhoAmI.userId();
-        if (me == null || userService.isTeamLead(me)) {
-            return R.ok(projectService.list());
+        List<HubProject> items = (me == null || userService.isTeamLead(me))
+                ? projectService.list()
+                : projectService.listForUser(me);
+        return R.ok(fillTaskCounters(items));
+    }
+
+    /**
+     * 把任务量与成功数填进项目对象。
+     *
+     * <p>库里的 {@code hub_project.task_total / task_success} 是不可信的：
+     * 维护它们的那两个 mapper 方法从来没被调用过，两列一直是 0，
+     * 页面就显示「任务 0/0」。这里改成从 hub_task 现算一次，
+     * 一次查询覆盖全部项目，避免 N+1。
+     *
+     * <p>没有顺手删掉那两列：老数据、备份脚本、外部报表可能还在读它们，
+     * 而且删列是不可回滚的迁移。留着但不再作为显示依据。
+     */
+    private List<HubProject> fillTaskCounters(List<HubProject> items) {
+        if (items == null || items.isEmpty()) {
+            return items == null ? List.of() : items;
         }
-        return R.ok(projectService.listForUser(me));
+        Map<Long, int[]> stat = new HashMap<>();
+        for (Map<String, Object> row : taskMapper.countByProject()) {
+            Object pid = row.get("pid");
+            Object total = row.get("total");
+            Object ok = row.get("ok");
+            if (pid instanceof Number p) {
+                stat.put(p.longValue(), new int[]{
+                        total instanceof Number t ? t.intValue() : 0,
+                        ok instanceof Number o ? o.intValue() : 0
+                });
+            }
+        }
+        for (HubProject p : items) {
+            int[] v = stat.get(p.getId());
+            p.setTaskTotal(v == null ? 0 : v[0]);
+            p.setTaskSuccess(v == null ? 0 : v[1]);
+        }
+        return items;
     }
 
     /**

@@ -126,6 +126,24 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     @Update("UPDATE hub_task SET primary_agent_id = #{agentId}, updated_at = NOW(3) WHERE id = #{id}")
     int updatePrimaryAgent(@Param("id") Long id, @Param("agentId") Long agentId);
 
+    /**
+     * 按项目统计任务量与成功数，供项目卡片的完成度显示。
+     *
+     * <p><b>为什么不读 {@code hub_project.task_total / task_success}</b>：那两个冗余列
+     * 本来是"建任务时 +1、成功时 +1"维护的，但对应的
+     * {@code HubProjectMapper#bumpTaskTotal} 与 {@code #bumpTaskSuccess}
+     * 在整仓里<b>一个调用点都没有</b>。实测 project_id=1 底下有 8 个任务（6 个成功），
+     * 而 hub_project 那两列一直是 0，页面显示「任务 0/0」，进度条永远空着。
+     *
+     * <p>冗余计数只有在每个写入点都记得更新时才成立，漏一处就是永久偏差，
+     * 而且不会报错、只会让数字变得不可信。这里改成读的时候现算 ——
+     * 数据量在"一个团队几百个项目"的量级，聚合查询的成本可以忽略。
+     */
+    @Select("SELECT project_id AS pid, COUNT(*) AS total, "
+            + "SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS ok "
+            + "FROM hub_task WHERE project_id IS NOT NULL GROUP BY project_id")
+    List<java.util.Map<String, Object>> countByProject();
+
     /** 各状态计数，供 Dashboard 与任务列表页顶部汇总。 */
     @Select("SELECT status, COUNT(*) AS c FROM hub_task GROUP BY status")
     List<java.util.Map<String, Object>> countByStatus();
