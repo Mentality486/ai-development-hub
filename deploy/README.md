@@ -7,6 +7,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
+| **`install.sh`** | **一键安装 / 体检。新环境从这里开始** |
 | `start.sh` | 启动后端（可选带前端 dev server） |
 | `stop.sh` | 停止。`backend` 只停后端；`--all` 连 MySQL/Redis 容器一起停 |
 | `status.sh` | 一眼看全：容器、后端、前端、原生 Agent 装没装 |
@@ -14,8 +15,29 @@
 | `autopull.sh` | 定时拉代码并重启（配合 systemd timer） |
 | `docker-compose.yml` | MySQL 8.0 + Redis 7 |
 | `.env.example` | 环境变量模板，复制成 `.env` 后填 |
+| `identity/` | 小明的人格模板（`profile/personality/rules.md`），`install.sh` 首次部署时复制到 `~/ai-hub/identity/` |
 
-## 首次部署
+## 新环境一键部署
+
+```bash
+bash deploy/install.sh --check    # 先体检，什么都不改，只看缺什么
+bash deploy/install.sh            # 真装（会 sudo 装依赖、生成 .env、建库、构建、启动）
+```
+
+它会自动分辨两种环境：
+
+| | WSL2 + Docker Desktop | 纯 Linux 服务器 / 云主机 |
+| --- | --- | --- |
+| MySQL / Redis | `docker compose` 起容器 | 有 Docker 就用容器，没有就用本机已装的 |
+| 模型出口 | 可走本机 magpie（`127.0.0.1:3425`） | 必须直连 `api.deepseek.com`，检测到指向本机 magpie 会直接拦下 |
+
+常用参数：`--skip-agents`（不装三个编码 Agent）、`--skip-frontend`（不构建前端）、
+`--native-db`（强制用本机 MySQL/Redis）、`-y`（不确认）。脚本是**幂等**的，
+重复跑不会覆盖你填过的 `.env` 和改过的人格文件。
+
+## 首次部署（手工分步）
+
+想自己控制每一步的话：
 
 ```bash
 # 1. 依赖（一次性）
@@ -29,16 +51,20 @@ npm i -g @anthropic-ai/claude-code @openai/codex opencode-ai
 # 3. 配置
 cp deploy/.env.example deploy/.env
 chmod 600 deploy/.env          # 里面有数据库密码
-vi deploy/.env                 # 至少填 MYSQL_ROOT_PASSWORD、JWT_SECRET
+vi deploy/.env                 # 至少填 MYSQL_ROOT_PASSWORD、JWT_SECRET、DEEPSEEK_API_KEY
 
-# 4. 起数据库（需要 Windows 上的 Docker Desktop 在跑）
+# 4. 人格文件（不建的话小明能说话但没有性格和规则，界面上看不出来）
+mkdir -p ~/ai-hub/identity
+cp deploy/identity/*.md ~/ai-hub/identity/
+
+# 5. 起数据库（需要 Windows 上的 Docker Desktop 在跑）
 cd deploy && docker compose --env-file .env up -d && cd ..
 
-# 5. 构建 + 启动
+# 6. 构建 + 启动
 mvn -DskipTests package
 bash deploy/start.sh
 
-# 6. 验证
+# 7. 验证
 bash deploy/status.sh
 curl -s http://127.0.0.1:18080/api/health
 ```
@@ -129,6 +155,33 @@ ps -eo pid,ppid,cmd | grep "[c]odex-acp" | awk '$2 == 1 {print $1}'
 
 **改完 Java 代码没生效**
 `start.sh` 里的 jar 是构建产物，改源码必须 `mvn -DskipTests package` 再重启。
+
+## 换机器 / 换用户名后为什么能直接用
+
+库里有几处**绝对路径**（`agent_registry.executable_path` / `acp_command` /
+`acp_adapter_path` / `work_dir`，`hub_identity` 的三条 `*_path`），
+Flyway 种子里写的是当初那台机器的 `$HOME`。换台机器直接还原数据库，
+这些路径全是死的，表现是两个：
+
+- 三个 Agent 全部 `NOT_INSTALLED`，点"重新发现"也没用；
+- 小明能说话，但没有性格、不守规则（人格 md 读不到只打一行 warn）。
+
+所以后端启动时跑一个 `PathSelfHealRunner`（`hub-monitor`，`@Order(-2)`，
+排在清理孤儿进程和 Agent 探测之前），把这些路径按当前机器重算一遍。
+
+规则是**保守**的：只有「旧路径确实不可用」**且**「按当前 home 推出的新路径确实可用」
+才改写，两边都不行就只打一条 warn、不动数据 —— 你手工配过的路径不会被冲掉。
+`ai-hub` 数据目录跟 `AI_HUB_HOME` 走，`.npm-global` 永远跟 `$HOME` 走，
+这两个根是分开算的。启动日志里搜「路径自愈」能看到它改了什么。
+
+已经有的身份**不会**因为人格文件丢失而自动重建（`createForUser` 只在身份行
+不存在时执行），所以 `install.sh` 会在首次部署时把 `deploy/identity/*.md`
+复制过去；手工部署记得自己也复制一份。
+
+## 登录账号
+
+`admin / admin123`。首次进去到「用户管理」里改掉，并给每个成员建账号、
+绑定各自的微信号（一人一个 AI 总管）。
 
 ## 端口
 

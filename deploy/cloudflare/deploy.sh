@@ -88,14 +88,32 @@ ok "隧道地址可达（/api/health 200）"
 # ── 4. 部署 ────────────────────────────────────────────────────
 say "4/5 部署到 Cloudflare Workers"
 cd "$CF_DIR"
+# 不要清代理：npm 构建走本地直连更稳，但 wrangler 的 undici 直连
+# api.cloudflare.com 在这台机器上是 ETIMEDOUT（实测），走 http_proxy 才通。
+# 构建那一步清代理是因为 npm 会被代理转坏，两件事的结论正好相反。
 if ! wrangler whoami 2>&1 | grep -qi "not authenticated"; then
-  http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= \
-    wrangler deploy --var HUB_ORIGIN:"$HUB_ORIGIN"
+  wrangler deploy --var HUB_ORIGIN:"$HUB_ORIGIN"
 else
   bad "wrangler 未登录，改用临时预览账号（地址有有效期，仅用于验证）"
   echo "    正式部署请先执行：wrangler login"
-  http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= \
-    wrangler deploy --temporary --var HUB_ORIGIN:"$HUB_ORIGIN"
+  wrangler deploy --temporary --var HUB_ORIGIN:"$HUB_ORIGIN"
+fi
+
+# ── 4.5 线上自检 ───────────────────────────────────────────────
+# Worker 里的 HUB_ORIGIN 是部署时写死的。隧道换了地址而没重新部署，
+# 线上表现是 Cloudflare 的 530（Error 1033，Argo Tunnel error）——
+# 页面能打开、静态资源正常，只有 /api 全军覆没，很容易误判成后端挂了。
+WORKER_URL="${WORKER_URL:-https://ai-development-hub.wangchong-aihub.workers.dev}"
+for _ in $(seq 1 10); do
+  LIVE=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$WORKER_URL/api/health" || true)
+  [ "$LIVE" = "200" ] && break
+  sleep 3
+done
+if [ "$LIVE" = "200" ]; then
+  ok "线上自检通过：$WORKER_URL/api/health 200"
+else
+  bad "线上自检失败：$WORKER_URL/api/health 返回 $LIVE"
+  echo "    530 = Worker 里的 HUB_ORIGIN 指向的隧道已失效，本次部署没生效或隧道又换了"
 fi
 
 # ── 5. 收尾 ────────────────────────────────────────────────────

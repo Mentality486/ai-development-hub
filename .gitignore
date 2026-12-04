@@ -24,3 +24,6 @@ ai-hub/runtime/
 # Cloudflare 本地状态（dist/ 已被上面的构建产物规则忽略）
 .wrangler/
 .dev.vars
+
+# 排查用的临时脚本（不进仓库）
+.tmp/
