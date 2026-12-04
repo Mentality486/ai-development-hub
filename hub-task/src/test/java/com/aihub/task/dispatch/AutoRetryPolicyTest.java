@@ -1,5 +1,6 @@
 package com.aihub.task.dispatch;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -120,5 +121,15 @@ class AutoRetryPolicyTest {
         // 而不是只匹配"整句等于关键词"。
         assertTrue(AutoRetryPolicy.permanent("任务失败：项目未注册，请先在项目管理里添加"));
         assertFalse(AutoRetryPolicy.permanent("任务失败：步骤 1 执行超时"));
+    }
+
+    @Test
+    @DisplayName("测试未通过不自动重试：重跑拿不到上次的用例输出，也不会自己变绿")
+    void redTestsAreNotRetriedAutomatically() {
+        String reason = "测试未通过（编译已通过）。测试红了不判成功：Tests run: 3, Failures: 1";
+        assertTrue(AutoRetryPolicy.permanent(reason), "测试红属重跑没用的一类");
+        assertFalse(AutoRetryPolicy.shouldRetry(2, 0, reason));
+        // 但人工点「重试」不受这个限制 —— 这里守的只是"别自动连烧两轮"。
+        assertTrue(AutoRetryPolicy.shouldRetry(2, 0, "执行超时"), "其它原因照旧可重试");
     }
 }

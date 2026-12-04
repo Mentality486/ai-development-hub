@@ -87,8 +87,12 @@ public class MavenWorkflowEngine implements WorkflowEngine {
         logs.add(VerifyResult.LogLine.info("TEST", "执行 " + String.join(" ", testCmd)));
         CommandRunner.Result test = runner.run(dir, testCmd, TEST_TIMEOUT_SECONDS);
         if (!test.ok()) {
-            // 测试失败不判任务失败：编译通过说明代码能跑，测试红可能是既有失败
-            // 或环境问题。这里如实记 FAILED 并写进报告，由人判断要不要修。
+            // 测试红 = 验收没过（判失败的活由调度器做，这里只如实报 test=FAILED）。
+            //
+            // 曾经这里写的是"测试失败不判任务失败，可能是既有失败或环境问题"，
+            // 结果是任务带着红测试进 SUCCESS，日志原文「任务成功：编译通过，测试失败」。
+            // 「可能是既有失败」这种判断机器做不了，而把它当成功则一定错 ——
+            // 系统该做的是如实判失败并写明是哪个用例红，由人决定要不要重试。
             logs.add(VerifyResult.LogLine.error("TEST",
                     "测试失败(exit=" + test.exit() + ")：\n" + truncate(test.output(), 4000)));
             return new VerifyResult(VerifyResult.SUCCESS, VerifyResult.FAILED,

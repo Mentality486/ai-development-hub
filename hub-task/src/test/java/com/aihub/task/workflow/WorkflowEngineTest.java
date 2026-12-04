@@ -176,7 +176,9 @@ class WorkflowEngineTest {
 
         VerifyResult r = new MavenWorkflowEngine().verify(ctx(dir, dir, null, null), runner);
 
-        // 编译通过说明代码能跑，测试红可能是既有失败或环境问题 —— 如实记 FAILED 但不判任务失败
+        // 编译通过但测试红：如实记 test=FAILED，调度器据此判任务失败。
+        // 这里守的是引擎"如实报"，不是"放行"——放行会得到一个带着红测试的
+        // 成功任务，成功率统计从此是假的。
         assertEquals(VerifyResult.SUCCESS, r.build());
         assertEquals(VerifyResult.FAILED, r.test());
         assertTrue(r.summary().contains("测试失败"));

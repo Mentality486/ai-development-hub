@@ -450,8 +450,15 @@ public class TaskDispatcher {
             task.setDiffStat(bo.diffStat());
             taskMapper.updateById(task);
 
-            if ("FAILED".equals(bo.result())) {
-                failTask(task, "编译验收未通过：" + bo.detail());
+            // 验收结论一起判：编译失败和测试失败都算没通过。
+            //
+            // 这里原来只判编译（"FAILED".equals(bo.result())），测试红了照样进
+            // SUCCESS —— 实测 TASK-10122 的日志写着"任务成功：编译通过，测试失败"，
+            // 微信那头收到的是"任务成功"。一个带着红测试的任务被记成成功，
+            // 后面所有"成功率""Agent 战绩"的统计就都是假的。
+            String reject = verificationFailure(bo.result(), bo.testResult(), bo.detail());
+            if (reject != null) {
+                failTask(task, reject);
                 return;
             }
 
@@ -697,6 +704,41 @@ public class TaskDispatcher {
                 ? "编译失败"
                 : result.summary();
         return new BuildOutcome(result.build(), result.test(), diff, summary, result.detail());
+    }
+
+    /**
+     * 验收不通过的理由；通过时返回 {@code null}。
+     *
+     * <p>抽成静态纯函数是为了能一行一个用例钉住：判错的代价很不对称 ——
+     * 放行一个测试红了的任务，等于把"改坏了"记成"改好了"；误杀则只是让
+     * 用户多点一次重试。
+     *
+     * <p>口径（用户 2026-12-04 明确要求「测试失败就判任务失败」）：
+     * <ul>
+     *   <li>compiled=FAILED → 失败，理由说编译没过；</li>
+     *   <li>compiled=SUCCESS、test=FAILED → 失败，理由说测试没过。
+     *       <b>不再</b>因为"可能是既有失败"就放行 —— 那种判断机器做不了，
+     *       系统能负责的是"如实判失败并写清楚哪一步红」，让人去看；</li>
+     *   <li>test=SKIPPED（项目没配测试命令或引擎不适用）→ <b>不算失败</b>。
+     *       "没测"与"测了没过"是两件事，把没测也算失败会让 Node 这类
+     *       没配 test_command 的项目永远无法成功。</li>
+     * </ul>
+     *
+     * @param build 编译结论 SUCCESS / FAILED / SKIPPED
+     * @param test  测试结论 SUCCESS / FAILED / SKIPPED
+     * @param detail 引擎给的失败详情（已截断），会拼进理由
+     */
+    static String verificationFailure(String build, String test, String detail) {
+        boolean buildBad = VerifyResult.FAILED.equals(build);
+        boolean testBad = VerifyResult.FAILED.equals(test);
+        if (!buildBad && !testBad) {
+            return null;
+        }
+        String tail = detail == null || detail.isBlank() ? "" : "：" + detail;
+        if (buildBad) {
+            return "编译验收未通过" + tail;
+        }
+        return "测试未通过（编译已通过）。测试红了不判成功" + tail;
     }
 
     /**
