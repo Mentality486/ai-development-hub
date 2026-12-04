@@ -27,7 +27,16 @@
             <div v-else class="nav__divider" />
             <el-menu-item v-for="item in group.items" :key="item.path" :index="item.path">
               <el-icon><component :is="item.icon" /></el-icon>
-              <template #title>{{ menuLabel(item) }}</template>
+              <template #title>
+                <span class="nav__label">{{ menuLabel(item) }}</span>
+                <!--
+                  待审批数挂在「审批中心」这个条目上。
+                  只有数 >0 时才出现：常驻一个 0 会被当成装饰，等真有单子时反而看不见。
+                -->
+                <span v-if="item.path === '/approvals' && pendingCount > 0" class="nav__badge">
+                  {{ pendingCount > 99 ? '99+' : pendingCount }}
+                </span>
+              </template>
             </el-menu-item>
           </template>
         </el-menu>
@@ -114,7 +123,7 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification } from 'element-plus'
 import {
   DataBoard, Cpu, SetUp, Setting, Tickets, Folder, VideoPlay, ChatDotRound,
   ChatLineRound, Stamp, Collection, TrendCharts, Document, UserFilled, Avatar,
@@ -122,6 +131,7 @@ import {
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { changeOwnPassword } from '@/api/user'
+import { pendingApprovalCount } from '@/api/approval'
 
 const route = useRoute()
 const router = useRouter()
@@ -307,7 +317,46 @@ function logout() {
 // 每 60 秒刷一次健康状态。间隔不能太短：这个接口会真的打数据库。
 checkHealth()
 const timer = setInterval(checkHealth, 60000)
-onUnmounted(() => clearInterval(timer))
+
+/**
+ * 待审批数。
+ *
+ * 30 秒一次，比健康检查快一档：一个 Agent 卡在等审批上时，
+ * 那个任务其实已经停住了，人越早知道越好；而健康状态几十秒的变化无所谓。
+ *
+ * 只在数字变大时弹通知。要是每次轮询都弹，人在页面里待久了会被反复打断
+ * —— 通知的作用是"让你第一次注意到"，不是"持续提醒"。
+ * 也不在 /approvals 页弹：他正在看那个列表。
+ */
+const pendingCount = ref(0)
+
+async function pollApprovals() {
+  try {
+    const n = await pendingApprovalCount()
+    const prev = pendingCount.value
+    pendingCount.value = n
+    if (n > prev && route.path !== '/approvals') {
+      ElNotification({
+        title: '有新的审批等着你',
+        message: `现在有 ${n} 个操作在等你点头。Agent 会停在那里，你不批它不会往下走。`,
+        type: 'warning',
+        duration: 8000,
+        onClick: () => router.push('/approvals')
+      })
+    }
+  } catch {
+    // 拉不到就保持上一次的值。这个数字是提示用的，
+    // 因为它失败而弹个错，只会让人以为系统坏了。
+  }
+}
+
+pollApprovals()
+const approvalTimer = setInterval(pollApprovals, 30000)
+
+onUnmounted(() => {
+  clearInterval(timer)
+  clearInterval(approvalTimer)
+})
 </script>
 
 <style scoped>
@@ -408,6 +457,33 @@ onUnmounted(() => clearInterval(timer))
 .nav :deep(.el-menu-item.is-active) {
   background: var(--brand-50);
   font-weight: 600;
+}
+
+/*
+ * 待审批徽标。
+ * el-menu-item 的 title 槽是 flex 布局，徽标用 margin-left:auto 顶到最右，
+ * 这样即使菜单名很长也不会把它挤掉。
+ */
+.nav__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav__badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--danger-500, #e5484d);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  flex: none;
 }
 .nav :deep(.el-menu-item.is-active)::before {
   /* 左侧 3px 竖条：比只换颜色更容易一眼定位 */

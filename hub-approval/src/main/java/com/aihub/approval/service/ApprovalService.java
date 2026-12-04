@@ -66,8 +66,26 @@ public class ApprovalService {
     private final ApprovalActionMapper actionMapper;
     private final ObjectProvider<SettingReader> settingReaderProvider;
 
+    /**
+     * 发领域事件用。可空 —— 单测直接 new 时不传（{@code ApprovalServiceTest} 等按两参构造）。
+     *
+     * <p>没有它照常能建单、能批，只是没人会在微信里被叫一声。
+     */
+    private final org.springframework.context.ApplicationEventPublisher events;
+
     public ApprovalService(ApprovalMapper approvalMapper, ApprovalActionMapper actionMapper) {
-        this(approvalMapper, actionMapper, null);
+        this(approvalMapper, actionMapper, null, null);
+    }
+
+    /**
+     * 三参构造器：只配审批时限，不发事件。
+     *
+     * <p>留给 {@code ApprovalExpireConfigTest} 这类只关心超时计算的用例 ——
+     * 它们不需要"建单后喊一声"，硬塞一个事件发布器反而要在测试里造一个假的。
+     */
+    public ApprovalService(ApprovalMapper approvalMapper, ApprovalActionMapper actionMapper,
+                           ObjectProvider<SettingReader> settingReaderProvider) {
+        this(approvalMapper, actionMapper, settingReaderProvider, null);
     }
 
     /**
@@ -78,10 +96,12 @@ public class ApprovalService {
      */
     @org.springframework.beans.factory.annotation.Autowired
     public ApprovalService(ApprovalMapper approvalMapper, ApprovalActionMapper actionMapper,
-                           ObjectProvider<SettingReader> settingReaderProvider) {
+                           ObjectProvider<SettingReader> settingReaderProvider,
+                           org.springframework.context.ApplicationEventPublisher events) {
         this.approvalMapper = approvalMapper;
         this.actionMapper = actionMapper;
         this.settingReaderProvider = settingReaderProvider;
+        this.events = events;
     }
 
     /**
@@ -193,7 +213,31 @@ public class ApprovalService {
         }
         recordAction(a.getId(), null, Approval.STATUS_PENDING, Approval.REQUESTER_AGENT, "提交审批");
         log.info("新建审批单 {} 类型={} 风险={} → {}", a.getApprovalNo(), requestType, a.getRiskLevel(), title);
+        publishRequested(a);
         return a;
+    }
+
+    /**
+     * 广播"有单子等人批"。
+     *
+     * <p><b>为什么建单要发事件</b>：实测 27 张审批单里没有一张是有人在当场处理过的 ——
+     * 页面不说、微信不说，Agent 就静静停在那里等。用户的事后原话是
+     * 「一个问题能有这么多审批待办 还没有提示」。
+     *
+     * <p>事件失败不能影响建单：这张单已经落库了，通知丢了下一次轮询还能看见。
+     * 所以这里吞掉异常只记 warn，不往外抛。
+     */
+    private void publishRequested(Approval a) {
+        if (events == null) {
+            return;
+        }
+        try {
+            events.publishEvent(new com.aihub.common.ApprovalRequestedEvent(
+                    a.getId(), a.getApprovalNo(), a.getTitle(), a.getRiskLevel(),
+                    a.getTaskId(), a.getTaskNo()));
+        } catch (RuntimeException e) {
+            log.warn("审批单 {} 的建单通知没发出去：{}", a.getApprovalNo(), e.getMessage());
+        }
     }
 
     /**

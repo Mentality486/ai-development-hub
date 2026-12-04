@@ -86,6 +86,16 @@ public class TaskService {
     private final org.springframework.beans.factory.ObjectProvider<
             com.aihub.project.service.ProjectService> projectServiceProvider;
 
+    /**
+     * 任务进终态时作废它挂着的待审批单。
+     *
+     * <p>可选注入，理由同上面那个：hub-task 与 hub-approval 互相看不到对方。
+     * 拿不到时退回 {@code ApprovalCloser.NONE}（什么都不做）而不是报错 ——
+     * 收尾失败的代价比多留几张脏单大得多。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.aihub.common.ApprovalCloser> approvalCloserProvider;
+
     public TaskService(HubTaskMapper taskMapper,
                        TaskStepMapper stepMapper,
                        TaskAgentMapper taskAgentMapper,
@@ -97,7 +107,7 @@ public class TaskService {
                                settingReaderProvider,
                        TaskIdempotencyLookup idempotencyLookup) {
         this(taskMapper, stepMapper, taskAgentMapper, logMapper, agentMapper, capabilityMapper,
-                executionService, settingReaderProvider, idempotencyLookup, null);
+                executionService, settingReaderProvider, idempotencyLookup, null, null);
     }
 
     /**
@@ -117,7 +127,9 @@ public class TaskService {
                                settingReaderProvider,
                        TaskIdempotencyLookup idempotencyLookup,
                        org.springframework.beans.factory.ObjectProvider<
-                               com.aihub.project.service.ProjectService> projectServiceProvider) {
+                               com.aihub.project.service.ProjectService> projectServiceProvider,
+                       org.springframework.beans.factory.ObjectProvider<
+                               com.aihub.common.ApprovalCloser> approvalCloserProvider) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -128,6 +140,13 @@ public class TaskService {
         this.settingReaderProvider = settingReaderProvider;
         this.idempotencyLookup = idempotencyLookup;
         this.projectServiceProvider = projectServiceProvider;
+        this.approvalCloserProvider = approvalCloserProvider;
+    }
+
+    private com.aihub.common.ApprovalCloser approvalCloser() {
+        com.aihub.common.ApprovalCloser c = approvalCloserProvider == null
+                ? null : approvalCloserProvider.getIfAvailable();
+        return c == null ? com.aihub.common.ApprovalCloser.NONE : c;
     }
 
     private com.aihub.common.SettingReader settingReader() {
@@ -780,6 +799,28 @@ public class TaskService {
                     "任务状态已被其它操作改变，请刷新后重试");
         }
         t.setStatus(to);
+        // 进终态就把它挂着的待审批单作废。
+        //
+        // 不做这一步的后果不是"多几行脏数据"：TASK-10112 已经 SUCCESS 了，
+        // 那 6 张 PENDING 单还在，点「批准」会走 TaskDispatcher.onApprovalDecided ——
+        // 按单号找不到还能被唤醒的任务，直接 return；而单子已经被标成 APPROVED。
+        // 界面显示"已批准"、任务毫无变化，人只会以为系统坏了。
+        //
+        // 放在 transition 里而不是每个调用点各写一遍：收尾路径有四条
+        // （正常完成、无可用 Agent、重试耗尽、人工取消），漏掉任何一条都会留下死单。
+        if (TaskStatus.terminal(to)) {
+            try {
+                approvalCloser().cancelPendingForTask(t.getId(),
+                        // label() 本身就带"已"（「已完成」「已取消」「已失败」），
+                        // 外面再拼一个就成了「任务已已取消」—— 实测真这么显示过。
+                        "任务" + TaskStatus.label(to) + "，这张单不用再批了");
+            } catch (RuntimeException e) {
+                // 作废失败不能让状态迁移回滚：任务已经走到终态这件事是既成事实，
+                // 为了几张单把它拽回去反而是更大的问题。
+                log(t.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                        "作废挂起的审批单失败：" + e.getMessage());
+            }
+        }
     }
 
     public void log(Long taskId, String type, String content) {
