@@ -26,14 +26,29 @@ public interface LlmProviderMapper extends BaseMapper<LlmProvider> {
      */
     @Update("UPDATE hub_llm_provider SET display_name = #{displayName}, base_url = #{baseUrl}, "
             + "api_key_env = #{apiKeyEnv}, model_prefix = #{modelPrefix}, enabled = #{enabled}, "
-            + "sort_no = #{sortNo}, updated_at = NOW(3) WHERE provider_key = #{providerKey}")
+            + "sort_no = #{sortNo}, preset_key = #{presetKey}, updated_at = NOW(3) "
+            + "WHERE provider_key = #{providerKey}")
     int updateByKey(@Param("providerKey") String providerKey,
                     @Param("displayName") String displayName,
                     @Param("baseUrl") String baseUrl,
                     @Param("apiKeyEnv") String apiKeyEnv,
                     @Param("modelPrefix") String modelPrefix,
                     @Param("enabled") Integer enabled,
-                    @Param("sortNo") Integer sortNo);
+                    @Param("sortNo") Integer sortNo,
+                    @Param("presetKey") String presetKey);
+
+    /**
+     * 单独更新密钥密文。
+     *
+     * <p>不与 {@link #updateByKey} 合并：改密钥和改地址是两件事，语义上就该分开 ——
+     * 「只换一把 key，别的都不动」是最常见的操作，合并后调用方每次都得把其余字段原样传一遍，
+     * 传漏一个就把配置改坏了。{@code null} 表示"清掉页面填的 key，回落到环境变量"，
+     * 因此这里必须用显式 SQL（{@code updateById} 跳过 null 字段）。
+     */
+    @Update("UPDATE hub_llm_provider SET api_key_cipher = #{cipher}, updated_at = NOW(3) "
+            + "WHERE provider_key = #{providerKey}")
+    int updateKeyCipher(@Param("providerKey") String providerKey,
+                        @Param("cipher") String cipher);
 
     /** 连带删掉该供应商下的模型，避免留下指向不存在供应商的孤儿行。 */
     @Delete("DELETE FROM hub_model_option WHERE provider = #{providerKey}")

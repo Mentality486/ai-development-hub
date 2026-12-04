@@ -731,14 +731,13 @@ public class IdentityService {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商已停用：" + p.getDisplayName());
         }
 
-        // 密钥必须已经在环境里，否则一切过去就是个必然失败的配置。
+        // 密钥必须已经可用（页面填的，或环境变量里注入的），否则一切过去就是个必然失败的配置。
         // 在这里挡住，比让用户点完"切换"再在对话里看到一个 401 要好。
-        String envName = p.getApiKeyEnv();
-        String key2 = System.getenv(envName);
-        if (key2 == null || key2.isBlank()) {
+        com.aihub.system.llm.ProviderKeys.KeyInfo keyInfo =
+                com.aihub.system.llm.ProviderKeys.resolve(p);
+        if (!keyInfo.present()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
-                    "供应商 " + p.getDisplayName() + " 的密钥没有注入：环境变量 " + envName + " 为空。"
-                            + "请先往 deploy/.env 里加上它，然后用 deploy/start.sh 重启后端。");
+                    com.aihub.system.llm.ProviderKeys.missingMessage(p));
         }
 
         List<Map<String, Object>> models = modelOptionMapper.selectEnabledByProvider(key);
@@ -772,37 +771,115 @@ public class IdentityService {
             m.put("baseUrl", p.getBaseUrl());
             m.put("apiKeyEnv", p.getApiKeyEnv());
             m.put("modelPrefix", p.getModelPrefix());
+            m.put("presetKey", p.getPresetKey() == null || p.getPresetKey().isBlank()
+                    ? com.aihub.system.llm.ProviderPreset.infer(p.getBaseUrl())
+                    : p.getPresetKey());
             m.put("current", p.getProviderKey().equals(currentProvider));
-            // 只报"密钥在不在"，绝不回显密钥本身
-            String v = System.getenv(p.getApiKeyEnv());
-            m.put("keyPresent", v != null && !v.isBlank());
+            // 密钥只回"有没有"和"打码后的样子"，永不回显明文。
+            // source 让用户能分清「我填的」和「运维在 .env 里注的」——
+            // 不分清的话，页面上填过一个没生效的旧值会一直让人以为已经填好了。
+            com.aihub.system.llm.ProviderKeys.KeyInfo info = com.aihub.system.llm.ProviderKeys.resolve(p);
+            m.put("keyPresent", info.present());
+            m.put("keySource", info.source().name());
+            m.put("keySourceLabel", info.source().label());
+            m.put("keyMasked", info.masked());
+            // 有没有「页面填的 key」单独给一个标志：编辑弹窗要据此决定
+            // 「清空 key」这个动作有没有意义（环境变量那条路是从 .env 来的，清不掉）
+            m.put("hasOwnKey", com.aihub.system.llm.KeyCipher.isEncrypted(p.getApiKeyCipher()));
             m.put("modelCount", modelOptionMapper.countByProvider(p.getProviderKey()));
             return m;
         }).collect(Collectors.toList());
     }
 
     /**
+     * 全部供应商预设（新建接入点时给用户选）。
+     *
+     * <p>静态清单，不需要查库 —— 它只是一份"帮你把 base_url 填对"的助手。
+     */
+    public List<Map<String, Object>> providerPresets() {
+        return com.aihub.system.llm.ProviderPreset.list();
+    }
+
+    /** 某个供应商下的全部模型（含已停用的），设置页的表格用。 */
+    public List<Map<String, Object>> modelsOf(String provider) {
+        if (provider == null || provider.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商不能为空");
+        }
+        List<Map<String, Object>> list = modelOptionMapper.selectAllByProvider(provider.trim());
+        Integer ctxOfCurrent = null;
+        HubIdentity id = current();
+        if (id != null && provider.trim().equals(id.getLlmProvider())) {
+            ctxOfCurrent = modelOptionMapper.contextWindow(provider.trim(), id.getLlmModel());
+        }
+        for (Map<String, Object> m : list) {
+            Object modelId = m.get("modelId");
+            m.put("current", id != null && provider.trim().equals(id.getLlmProvider())
+                    && modelId != null && String.valueOf(modelId).equals(id.getLlmModel()));
+        }
+        if (ctxOfCurrent != null) {
+            log.debug("当前模型上下文窗口 {} tokens", ctxOfCurrent);
+        }
+        return list;
+    }
+
+    /**
+     * 启停一个模型。
+     *
+     * <p>为什么不直接删：停用是可逆的，删了要重新填 ID。「这个模型暂时不用了」
+     * 是最常见的诉求，而已停用的行留在表里能让下拉框正确排除它 —— 删掉的话，
+     * 如果还有人的身份指着它，就会变成一条指向不存在的配置。
+     */
+    public void setModelEnabled(String provider, String modelId, boolean enabled) {
+        if (provider == null || provider.isBlank() || modelId == null || modelId.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商与模型 ID 不能为空");
+        }
+        HubIdentity id = current();
+        if (!enabled && id != null && provider.equals(id.getLlmProvider())
+                && modelId.equals(id.getLlmModel())) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "这是当前正在用的模型，先切到别的再停用");
+        }
+        int n = modelOptionMapper.setModelEnabled(provider, modelId, enabled ? 1 : 0);
+        if (n == 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "没有这个模型：" + provider + "/" + modelId);
+        }
+        log.info("{}模型 {}/{}", enabled ? "启用" : "停用", provider, modelId);
+    }
+
+
+    /**
      * 新增或修改一个供应商接入点。
      *
-     * <p>刻意不允许通过接口写密钥 —— 密钥只能走 deploy/.env。原因很实际：
-     * 一旦密钥能存进数据库，它就会出现在备份、导出、慢查询日志里，
-     * 而这份数据库随时可能被复制到别处。
+     * <p><b>密钥现在可以在这里填了</b>（存 AES-GCM 密文，见 {@code KeyCipher}）。
+     * 这是团队形态逼出来的：每个人要用自己的账号，让他去 WSL 改 {@code .env}
+     * 再重启后端，等于把"换个模型"变成一次运维操作。
+     * 但 {@code apiKeyEnv} 这条老路仍然保留：部署时共用一把 key 仍然是最省事的做法，
+     * 而已经有 .env 的老部署不该因为这次改动就失效。
+     *
+     * <p>三个字段的语义要分清（传错会静默不生效，所以在这里写清楚）：
+     * <ul>
+     *   <li>{@code apiKey} —— 只在新建/编辑时传，<b>传了才更新</b>；不传表示"别动现有 key"。
+     *       传空串是"清掉页面填的 key，回落到环境变量"。</li>
+     *   <li>{@code apiKeyEnv} —— 环境变量名，可留空（只靠页面填的 key 也行）。</li>
+     *   <li>{@code models} —— 勾选的模型清单，传了就在同一个事务里写入。</li>
+     * </ul>
      */
     public void saveProvider(Map<String, Object> body) {
         String key = str(body.get("provider"), "");
         String displayName = str(body.get("displayName"), "");
         String baseUrl = str(body.get("baseUrl"), "");
         String apiKeyEnv = str(body.get("apiKeyEnv"), "");
-        if (key.isBlank() || displayName.isBlank() || baseUrl.isBlank() || apiKeyEnv.isBlank()) {
+        if (key.isBlank() || displayName.isBlank() || baseUrl.isBlank()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
-                    "供应商标识、显示名、接口地址、密钥环境变量名都必填");
+                    "供应商标识、显示名、接口地址都必填");
         }
         if (!key.matches("[a-z0-9][a-z0-9_-]{1,31}")) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
                     "供应商标识只能用小写字母、数字、下划线、短横线，2-32 个字符");
         }
-        // 装在 .env 里的环境变量名，必须是合法标识符，否则 System.getenv 永远取不到
-        if (!apiKeyEnv.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+        // 装在 .env 里的环境变量名，必须是合法标识符，否则 System.getenv 永远取不到。
+        // 允许留空：有些人只想在页面上填 key，不想碰 .env。
+        if (!apiKeyEnv.isEmpty() && !apiKeyEnv.matches("[A-Za-z_][A-Za-z0-9_]*")) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
                     "密钥环境变量名不合法，只能包含字母数字下划线且不以数字开头");
         }
@@ -813,7 +890,20 @@ public class IdentityService {
         if (prefix != null && prefix.isBlank()) {
             prefix = null;
         }
+        String presetKey = str(body.get("presetKey"), null);
+        if (presetKey != null && com.aihub.system.llm.ProviderPreset.get(presetKey) == null) {
+            // 认不出的预设不该挡住建接入点：它只影响显示什么图标
+            presetKey = com.aihub.system.llm.ProviderPreset.infer(baseUrl);
+        }
         int sortNo = body.get("sortNo") instanceof Number n ? n.intValue() : 100;
+
+        // apiKey 三种语义：没这个键=不动；空串=清掉；有值=加密存下
+        boolean touchKey = body.containsKey("apiKey");
+        String cipher = null;
+        if (touchKey) {
+            String plain = str(body.get("apiKey"), "");
+            cipher = plain.isEmpty() ? null : com.aihub.system.llm.KeyCipher.encrypt(plain);
+        }
 
         LlmProvider exist = providerMapper.selectByKey(key);
         if (exist == null) {
@@ -821,15 +911,50 @@ public class IdentityService {
             p.setProviderKey(key);
             p.setDisplayName(displayName);
             p.setBaseUrl(baseUrl);
-            p.setApiKeyEnv(apiKeyEnv);
+            p.setApiKeyEnv(apiKeyEnv.isEmpty() ? null : apiKeyEnv);
+            p.setApiKeyCipher(cipher);
+            p.setPresetKey(presetKey == null ? com.aihub.system.llm.ProviderPreset.infer(baseUrl) : presetKey);
             p.setModelPrefix(prefix);
             p.setEnabled(1);
             p.setSortNo(sortNo);
             providerMapper.insert(p);
-            log.info("新增大模型供应商：{} ({})", key, baseUrl);
+            log.info("新增大模型供应商：{} ({})，{}", key, baseUrl,
+                    cipher == null ? "未在页面填 key" : "已保存加密后的 key");
         } else {
-            providerMapper.updateByKey(key, displayName, baseUrl, apiKeyEnv, prefix, 1, sortNo);
-            log.info("更新大模型供应商：{} ({})", key, baseUrl);
+            providerMapper.updateByKey(key, displayName, baseUrl,
+                    apiKeyEnv.isEmpty() ? null : apiKeyEnv, prefix, 1, sortNo,
+                    presetKey == null ? com.aihub.system.llm.ProviderPreset.infer(baseUrl) : presetKey);
+            if (touchKey) {
+                providerMapper.updateKeyCipher(key, cipher);
+            }
+            log.info("更新大模型供应商：{} ({}){}", key, baseUrl,
+                    touchKey ? (cipher == null ? "，已清除页面 key" : "，已更新 key") : "");
+        }
+
+        // 勾选的模型一并写入。放在这里而不是让前端再发 N 次请求：
+        // 中间失败会留下"key 存了、模型没存"的半成品，而页面看着像成功了。
+        Object models = body.get("models");
+        if (models instanceof List<?> list && !list.isEmpty()) {
+            int seq = modelOptionMapper.countAnyByProvider(key);
+            for (Object o : list) {
+                if (!(o instanceof Map<?, ?> mo)) {
+                    continue;
+                }
+                Object mid = mo.get("modelId");
+                if (mid == null || String.valueOf(mid).isBlank()) {
+                    continue;
+                }
+                String modelId = String.valueOf(mid).trim();
+                Object dn = mo.get("displayName");
+                Object ctx = mo.get("contextWindow");
+                Integer ctxWin = ctx instanceof Number cn ? cn.intValue()
+                        : (ctx != null && String.valueOf(ctx).matches("\\d+") ? Integer.valueOf(String.valueOf(ctx)) : null);
+                seq += 10;
+                modelOptionMapper.upsertModel(key, modelId,
+                        dn == null || String.valueOf(dn).isBlank() ? modelId : String.valueOf(dn).trim(),
+                        null, seq, ctxWin);
+            }
+            log.info("供应商 {} 下保存了 {} 个模型", key, list.size());
         }
     }
 
@@ -860,16 +985,28 @@ public class IdentityService {
 
     /** 在某个供应商下加一个模型。 */
     public void addModel(String provider, String modelId, String displayName, String note) {
+        addModel(provider, modelId, displayName, note, null);
+    }
+
+    /**
+     * 在某个供应商下加一个模型，并记下它的上下文长度。
+     *
+     * <p>上下文长度是从 {@code /models} 拉回来的，存下来是为了让用量页能画"用了多少 / 上限多少"。
+     * 不存的话那个进度条永远画不出来 —— 而"这次对话快把上下文用满了"是用户最需要提前知道的事。
+     */
+    public void addModel(String provider, String modelId, String displayName, String note, Integer contextWindow) {
         if (provider == null || provider.isBlank() || modelId == null || modelId.isBlank()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商与模型 ID 不能为空");
         }
         if (providerMapper.selectByKey(provider) == null) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "未知供应商：" + provider);
         }
-        int count = modelOptionMapper.countByProvider(provider);
+        // 用「含停用」的计数：停用的模型仍占着 sort_no 顺序，只数启用的会让
+        // 新加的模型排到停用项前面，表格顺序看起来是乱的
+        int count = modelOptionMapper.countAnyByProvider(provider);
         modelOptionMapper.upsertModel(provider, modelId.trim(),
                 displayName == null || displayName.isBlank() ? modelId.trim() : displayName.trim(),
-                note, (count + 1) * 10);
+                note, (count + 1) * 10, contextWindow);
         log.info("供应商 {} 下新增模型 {}", provider, modelId);
     }
 

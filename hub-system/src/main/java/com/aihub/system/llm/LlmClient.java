@@ -162,10 +162,22 @@ public class LlmClient {
         String envName = p != null ? p.getApiKeyEnv() : props.getApiKeyEnv();
         String prefix = p != null ? p.getModelPrefix() : null;
 
-        String key = System.getenv(envName);
-        if (key == null || key.isBlank()) {
-            throw new LlmException("环境变量 " + envName + " 为空，无法调用大模型。"
-                    + "请确认 deploy/.env 里有该变量，并且是用 deploy/start.sh 启动的（start.sh 会把它注入进程）。");
+        // 密钥来源：页面填的（加密入库）优先，环境变量兜底。
+        // 顺序写反会让"页面上填了却不生效"成为静默故障 —— 而这正是本次改动的起因。
+        String key;
+        if (p != null) {
+            ProviderKeys.KeyInfo info = ProviderKeys.resolve(p);
+            if (!info.present()) {
+                throw new LlmException(ProviderKeys.missingMessage(p));
+            }
+            key = info.key();
+        } else {
+            // 只跑 application.yml 兜底配置时没有供应商行，只能读环境变量
+            key = envName == null ? null : System.getenv(envName);
+            if (key == null || key.isBlank()) {
+                throw new LlmException("环境变量 " + envName + " 为空，无法调用大模型。"
+                        + "请确认 deploy/.env 里有该变量，并且是用 deploy/start.sh 启动的（start.sh 会把它注入进程）。");
+            }
         }
 
         String m = (model == null || model.isBlank()) ? props.getModel() : model.trim();
@@ -411,6 +423,78 @@ public class LlmClient {
                 List.of(Msg.system("你只需回答 OK 两个字母，不要任何解释。"),
                         Msg.user("ping")),
                 512, 0.0);
+    }
+
+    /**
+     * 用一组<b>还没入库</b>的配置做一次真实调用，验证地址与密钥是否可用。
+     *
+     * <p>与 {@link #selfTest} 的区别：那个按身份上已保存的配置测，这个测的是
+     * "用户在弹窗里刚填的这一套"。填完 key 想先确认能用再保存，需要的正是后者 ——
+     * 否则只能先存、再切过去、发现不通、再改回来，中间会留下一个坏配置。
+     *
+     * <p>走的是同一条 {@code /chat/completions} 路径而不是只打 {@code /models}：
+     * 有的网关允许列模型但拒绝推理（额度耗尽、分组未授权），只测列表会给出虚假的"通过"。
+     * 代价是要花一点 token，用 512 上限压在最小。
+     */
+    public Result testEndpoint(String baseUrl, String apiKey, String model, String modelPrefix) {
+        if (!props.isEnabled()) {
+            throw new LlmException("大模型接入已关闭（hub.llm.enabled=false）");
+        }
+        String base = baseUrl == null ? "" : baseUrl.trim();
+        if (base.isEmpty()) {
+            throw new LlmException("接口地址不能为空");
+        }
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new LlmException("还没有可用的 API Key");
+        }
+        String m = model == null ? "" : model.trim();
+        if (m.isEmpty()) {
+            throw new LlmException("要先指定一个模型才能测（列表接口只证明地址通，不证明这个模型可用）");
+        }
+        String prefix = modelPrefix == null ? "" : modelPrefix.trim();
+        if (!prefix.isEmpty() && !m.startsWith(prefix + "/")) {
+            m = prefix + "/" + m;
+        }
+        Target t = new Target(base, apiKey.trim(), m);
+        long start = System.currentTimeMillis();
+        try {
+            HttpResponse<String> resp = httpClient().send(
+                    HttpRequest.newBuilder(URI.create(url(t)))
+                            .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
+                            .header("Content-Type", "application/json")
+                            .header("Authorization", "Bearer " + t.apiKey())
+                            .POST(HttpRequest.BodyPublishers.ofString(
+                                    buildBody(t,
+                                            List.of(Msg.system("你只需回答 OK 两个字母，不要任何解释。"),
+                                                    Msg.user("ping")),
+                                            false, 512, 0.0)
+                                            .toString(),
+                                    StandardCharsets.UTF_8))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            long ms = System.currentTimeMillis() - start;
+            if (resp.statusCode() != 200) {
+                throw new LlmException("HTTP " + resp.statusCode() + "：" + abbreviate(resp.body()));
+            }
+            JsonNode root = objectMapper.readTree(resp.body());
+            String content = root.path("choices").path(0).path("message").path("content").asText("");
+            JsonNode usage = root.path("usage");
+            return new Result(content, t.baseUrl(), t.model(),
+                    usage.path("prompt_tokens").asInt(0),
+                    usage.path("completion_tokens").asInt(0),
+                    readCached(usage), ms);
+        } catch (LlmException e) {
+            throw e;
+        } catch (java.net.ConnectException e) {
+            throw new LlmException("连不上 " + t.baseUrl() + "。检查接口地址与端口，以及该服务是否在跑。", e);
+        } catch (java.net.http.HttpTimeoutException e) {
+            throw new LlmException("请求超时（" + props.getTimeoutSeconds() + " 秒）。地址可能不通。", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LlmException("测试被中断", e);
+        } catch (Exception e) {
+            throw new LlmException("测试失败：" + e.getMessage(), e);
+        }
     }
 
     private static String abbreviate(String s) {

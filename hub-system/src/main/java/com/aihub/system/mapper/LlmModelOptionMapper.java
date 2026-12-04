@@ -52,18 +52,42 @@ public interface LlmModelOptionMapper {
             + "WHERE provider = #{provider} AND model_id = #{modelId} LIMIT 1")
     Integer contextWindow(@Param("provider") String provider, @Param("modelId") String modelId);
 
-    @Select("SELECT COUNT(*) FROM hub_model_option WHERE provider = #{provider}")
+    /**
+     * 某个供应商下的全部模型，<b>含已停用的</b>。
+     *
+     * <p>设置页的模型表格要用它：停用的模型必须还能看见，否则「我明明加过这个模型、
+     * 怎么不见了」——而它只是被关掉了。{@code selectEnabledByProvider} 只给调用侧用。
+     */
+    @Select("SELECT provider, model_id AS modelId, display_name AS displayName, note, "
+            + "enabled, sort_no AS sortNo, context_window AS contextWindow "
+            + "FROM hub_model_option WHERE provider = #{provider} ORDER BY sort_no, id")
+    List<Map<String, Object>> selectAllByProvider(@Param("provider") String provider);
+
+    /**
+     * 该供应商下有几个<b>可用</b>模型。
+     *
+     * <p>原来这里不过滤 {@code enabled}，于是「供应商下拉框有一个模型停用了的选项」
+     * 照样是可选状态，切过去之后 `switchProvider` 又因为 `selectEnabledByProvider` 为空
+     * 报「还没有可用的模型」—— 两处对"有没有模型"的判断不一致，用户看到的是
+     * 一个能点但点了必然失败的选项。
+     */
+    @Select("SELECT COUNT(*) FROM hub_model_option WHERE enabled = 1 AND provider = #{provider}")
     int countByProvider(@Param("provider") String provider);
 
-    @Insert("INSERT INTO hub_model_option (provider, model_id, display_name, note, enabled, sort_no) "
-            + "VALUES (#{provider}, #{modelId}, #{displayName}, #{note}, 1, #{sortNo}) "
+    /** 该供应商下有几条记录（含停用），用于算 sort_no，避免新加的模型排到停用项前面。 */
+    @Select("SELECT COUNT(*) FROM hub_model_option WHERE provider = #{provider}")
+    int countAnyByProvider(@Param("provider") String provider);
+
+    @Insert("INSERT INTO hub_model_option (provider, model_id, display_name, note, enabled, sort_no, context_window) "
+            + "VALUES (#{provider}, #{modelId}, #{displayName}, #{note}, 1, #{sortNo}, #{contextWindow}) "
             + "ON DUPLICATE KEY UPDATE display_name = VALUES(display_name), note = VALUES(note), "
-            + "sort_no = VALUES(sort_no), enabled = 1")
+            + "sort_no = VALUES(sort_no), context_window = VALUES(context_window), enabled = 1")
     int upsertModel(@Param("provider") String provider,
                     @Param("modelId") String modelId,
                     @Param("displayName") String displayName,
                     @Param("note") String note,
-                    @Param("sortNo") Integer sortNo);
+                    @Param("sortNo") Integer sortNo,
+                    @Param("contextWindow") Integer contextWindow);
 
     @Delete("DELETE FROM hub_model_option WHERE provider = #{provider} AND model_id = #{modelId}")
     int deleteModel(@Param("provider") String provider, @Param("modelId") String modelId);

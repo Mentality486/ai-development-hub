@@ -68,8 +68,9 @@ export interface IntentResult {
 /**
  * 一个供应商接入点。
  *
- * keyPresent 只说明"环境里有没有这个密钥"，密钥本身永远不会传给浏览器。
- * 这一条是硬约束：密钥一进前端就会进浏览器缓存、进截图、进录屏。
+ * keyMasked 是脱敏后的样子（sk-ab…3f9a），keySource 说明它从哪来：
+ * PAGE = 页面填的（加密入库），ENV = deploy/.env 里的环境变量。
+ * 明文密钥永远不传给浏览器 —— 一进前端就会进浏览器缓存、进截图、进录屏。
  */
 export interface ProviderItem {
   provider: string
@@ -77,9 +78,52 @@ export interface ProviderItem {
   baseUrl: string
   apiKeyEnv: string
   modelPrefix: string | null
+  presetKey?: string | null
   current: boolean
   keyPresent: boolean
+  keyMasked?: string | null
+  keySource?: 'PAGE' | 'ENV' | 'NONE'
+  keySourceLabel?: string
+  hasOwnKey?: boolean
   modelCount: number
+}
+
+/** 新建接入点时可选的预设。选完只填地址，密钥还是要自己填。 */
+export interface ProviderPreset {
+  presetKey: string
+  displayName: string
+  baseUrl: string
+  defaultModel: string | null
+  note: string | null
+}
+
+/** 从接入点拉回来、还没保存进库的一个模型。 */
+export interface DiscoveredModel {
+  modelId: string
+  displayName: string
+  contextWindow: number | null
+  /** true = 服务端返回的 id 不带前缀，保存时后端会自动补 modelPrefix。 */
+  needPrefix?: boolean
+}
+
+/** 某个供应商下的一个模型（含已停用的）。 */
+export interface ProviderModel {
+  provider: string
+  modelId: string
+  displayName: string
+  note: string | null
+  enabled: boolean
+  sortNo: number
+  contextWindow: number | null
+  current: boolean
+}
+
+export interface ProviderTestResult {
+  ok: boolean
+  model?: string
+  elapsedMs?: number
+  reply?: string
+  error?: string
 }
 
 export interface ProviderList {
@@ -181,20 +225,87 @@ export const getSessionContext = (sessionKey: string) =>
 export const listProviders = () => http.get<ProviderList>('/identity/providers')
 export const switchProvider = (provider: string) =>
   http.post<{ llmProvider: string; llmModel: string }>('/identity/provider', { provider })
+
+/**
+ * 保存接入点。
+ *
+ * apiKey 有三种语义，必须靠"传没传这个键"区分，不能用空串兼表两件事：
+ *   不传       = 不动已有的 key（编辑时用户没改密码框）
+ *   传空串     = 清掉页面填的 key，回落到 deploy/.env
+ *   传非空     = 换成这个新 key
+ */
 export const saveProvider = (body: {
   provider: string
   displayName: string
   baseUrl: string
-  apiKeyEnv: string
+  apiKeyEnv?: string | null
   modelPrefix?: string | null
+  presetKey?: string | null
+  apiKey?: string
+  models?: Array<{
+    modelId: string
+    displayName?: string
+    contextWindow?: number | null
+  }>
 }) => http.post<void>('/identity/providers', body)
+
 export const deleteProvider = (provider: string) =>
   http.delete<void>(`/identity/providers/${provider}`)
+
+/**
+ * 用一组（可能还没入库的）配置试一次真实调用。
+ *
+ * 与 selfTest 的区别：那个测"当前身份配的那套"，这个测"弹窗里刚填的这套"。
+ * 填完 key 想先确认能用再保存，要的就是后者。
+ *
+ * 单独放宽超时：默认 15 秒对一次真实推理调用偏紧，慢的模型（尤其是
+ * reasoning 类、或者要走中转的）经常 20 秒以上，超时会被误读成"连不上"。
+ */
+export const testProvider = (body: {
+  provider?: string
+  baseUrl?: string
+  apiKey?: string
+  modelId?: string
+  modelPrefix?: string
+}) => http.post<ProviderTestResult>('/identity/providers/test', body, { timeout: 60000 })
+
+/** 清掉页面填的 key，回落到环境变量那条路。 */
+export const forgetProviderKey = (provider: string) =>
+  http.delete<null>(`/identity/providers/${provider}/key`)
+
+/** 可选预设清单（DeepSeek / 智谱 / Kimi / 通义 / 硅基流动 / OpenRouter / OpenAI / magpie / 自定义）。 */
+export const listProviderPresets = () => http.get<ProviderPreset[]>('/identity/provider-presets')
+
+/**
+ * 拉取这个接入点下有哪些模型。
+ *
+ * 顺带验证了 key 能不能用 —— 拉不到就是 key 或地址有问题，
+ * 所以"填完 key 先点这个"是比"保存后切过去试"更安全的顺序。
+ */
+export const discoverModels = (body: {
+  provider?: string
+  baseUrl?: string
+  apiKey?: string
+  modelPrefix?: string
+}) =>
+  http.post<{ items: DiscoveredModel[]; count: number }>('/identity/providers/discover', body, {
+    timeout: 40000
+  })
+
+/** 某个供应商下的全部模型，含已停用的（停用的也要能看见并重新启用）。 */
+export const listProviderModels = (provider: string) =>
+  http.get<ProviderModel[]>(`/identity/providers/${encodeURIComponent(provider)}/models`)
+
+/** 启停一个模型。可逆，比"删掉再重填"更常用。 */
+export const setModelEnabled = (provider: string, modelId: string, enabled: boolean) =>
+  http.post<null>('/identity/models/enabled', { provider, modelId, enabled })
+
 export const addModel = (body: {
   provider: string
   modelId: string
   displayName?: string
   note?: string
+  contextWindow?: number | null
 }) => http.post<void>('/identity/models', body)
 export const deleteModel = (provider: string, modelId: string) =>
   http.delete<void>(`/identity/models?provider=${encodeURIComponent(provider)}&modelId=${encodeURIComponent(modelId)}`)

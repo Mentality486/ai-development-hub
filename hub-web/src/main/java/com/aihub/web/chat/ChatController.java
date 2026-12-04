@@ -49,6 +49,12 @@ public class ChatController {
     /** 对话落库与回读：历史接口从这里取，和对话写入用的是同一份数据。 */
     private final com.aihub.system.conversation.ConversationService conversationService;
 
+    /** 拉取模型清单（打 {@code GET /models}）。 */
+    private final com.aihub.system.llm.ModelCatalog modelCatalog;
+
+    /** 接入点的"试一试"与密钥清除。 */
+    private final com.aihub.system.llm.ProviderAdminService providerAdminService;
+
     /** 流式对话用独立线程池：不能占用 Tomcat 的工作线程，否则并发几个对话就把容器打满。 */
     private final ExecutorService streamExecutor = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "llm-stream");
@@ -60,13 +66,17 @@ public class ChatController {
                           ChannelIdentityService channelIdentityService,
                           com.aihub.channel.service.WeChatInboundService weChatInboundService,
                           com.aihub.system.llm.LlmUsageRecorder usageRecorder,
-                          com.aihub.system.conversation.ConversationService conversationService) {
+                          com.aihub.system.conversation.ConversationService conversationService,
+                          com.aihub.system.llm.ModelCatalog modelCatalog,
+                          com.aihub.system.llm.ProviderAdminService providerAdminService) {
         this.commandService = commandService;
         this.identityService = identityService;
         this.channelIdentityService = channelIdentityService;
         this.weChatInboundService = weChatInboundService;
         this.usageRecorder = usageRecorder;
         this.conversationService = conversationService;
+        this.modelCatalog = modelCatalog;
+        this.providerAdminService = providerAdminService;
     }
 
     /**
@@ -227,11 +237,125 @@ public class ChatController {
         return R.ok(m);
     }
 
-    /** 新增或修改一个供应商接入点。密钥不在这里传，只传环境变量名。 */
+    /** 新增或修改一个供应商接入点。密钥可以在这里传（加密入库），也可以只传环境变量名。 */
     @PostMapping("/api/identity/providers")
     public R<Void> saveProvider(@RequestBody Map<String, Object> body) {
         identityService.saveProvider(body);
         return R.ok(null, "已保存");
+    }
+
+    /**
+     * 全部可选供应商预设。
+     *
+     * <p>只是「帮你把 base_url 填对」的助手：这些接入点全是 OpenAI 兼容协议，
+     * 唯一的差异是版本段（{@code /v1}、智谱的 {@code /v4}、通义的 {@code /compatible-mode/v1}）。
+     * 让人凭记忆拼这一个字符串，拼错的后果是 404，而 404 看起来就像"这家服务不通"。
+     */
+    @GetMapping("/api/identity/provider-presets")
+    public R<java.util.List<Map<String, Object>>> providerPresets() {
+        return R.ok(identityService.providerPresets());
+    }
+
+    /**
+     * 拉取某个接入点支持的模型清单 —— 不需要先保存。
+     *
+     * <p>放在"不写库"的位置是刻意的：用户在弹窗里填了 key 想先看看有哪些模型，
+     * 此时配置还不完整（没显示名、没确认地址）。先存再拉会留下一堆半成品接入点。
+     *
+     * <p>顺带的收益：拉清单要带密钥，所以这一步同时验证了 key 有没有效。
+     * 填错在拉取时就报 401，而不是等到第一次对话。
+     *
+     * <p>{@code apiKey} 为空时，如果这个供应商已经在库里而且有密钥，就用库里的 ——
+     * 「我只想看看这个已有接入点下有哪些模型」是常见操作，不该逼人再输一遍 key。
+     */
+    @PostMapping("/api/identity/providers/discover")
+    public R<Map<String, Object>> discoverModels(@RequestBody Map<String, String> body) {
+        String provider = body.get("provider");
+        String baseUrl = body.get("baseUrl");
+        String apiKey = body.get("apiKey");
+        String prefix = body.get("modelPrefix");
+
+        com.aihub.system.entity.LlmProvider exist =
+                provider == null || provider.isBlank() ? null : providerAdminService.providerByKey(provider);
+        if (exist != null) {
+            if (baseUrl == null || baseUrl.isBlank()) {
+                baseUrl = exist.getBaseUrl();
+            }
+            if (prefix == null || prefix.isBlank()) {
+                prefix = exist.getModelPrefix();
+            }
+            if (apiKey == null || apiKey.isBlank()) {
+                com.aihub.system.llm.ProviderKeys.KeyInfo info =
+                        com.aihub.system.llm.ProviderKeys.resolve(exist);
+                apiKey = info.key();
+            }
+        } else if (provider != null && !provider.isBlank()) {
+            // 选了预设但还没保存过：地址从预设里取。
+            //
+            // 不这么做的话，"选智谱 → 粘 key → 拉模型"这个最自然的顺序会报
+            // "接口地址不能为空" —— 用户会以为自己漏填了什么，其实预设里明明有地址。
+            com.aihub.system.llm.ProviderPreset.Preset p =
+                    com.aihub.system.llm.ProviderPreset.get(provider);
+            if (baseUrl == null || baseUrl.isBlank()) {
+                baseUrl = p == null ? null : p.baseUrl();
+                if (baseUrl == null || baseUrl.isBlank()) {
+                    throw new com.aihub.common.BusinessException(com.aihub.common.ErrorCode.PARAM_INVALID,
+                            "「" + provider + "」是自定义接入点，还没有接口地址。先把地址填上再拉模型。");
+                }
+            }
+        }
+        // 密钥缺失单独说清楚：它是"选好预设只差一步"的场景里唯一真正缺的东西，
+        // 混进"地址不能为空"里会把人引到错误的方向去找问题。
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new com.aihub.common.BusinessException(com.aihub.common.ErrorCode.PARAM_INVALID,
+                    "还没有填 API Key，拉不到模型清单。Key 用来向对方证明你是谁，没它连清单都读不了。");
+        }
+        java.util.List<Map<String, Object>> list = modelCatalog.discover(baseUrl, apiKey, prefix);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("items", list);
+        m.put("count", list.size());
+        return R.ok(m);
+    }
+
+    /** 某个供应商下的全部模型（含已停用的）。 */
+    @GetMapping("/api/identity/providers/{provider}/models")
+    public R<java.util.List<Map<String, Object>>> providerModels(@PathVariable String provider) {
+        return R.ok(identityService.modelsOf(provider));
+    }
+
+    /** 启停一个模型。可逆操作，比删掉再重填更常用。 */
+    @PostMapping("/api/identity/models/enabled")
+    public R<Void> setModelEnabled(@RequestBody Map<String, Object> body) {
+        String provider = body.get("provider") == null ? null : String.valueOf(body.get("provider"));
+        String modelId = body.get("modelId") == null ? null : String.valueOf(body.get("modelId"));
+        boolean enabled = Boolean.TRUE.equals(body.get("enabled"))
+                || "true".equalsIgnoreCase(String.valueOf(body.get("enabled")));
+        identityService.setModelEnabled(provider, modelId, enabled);
+        return R.ok(null, enabled ? "已启用" : "已停用");
+    }
+
+    /**
+     * 用指定的接入点做一次连通性测试，只试不存。
+     *
+     * <p>与 {@code /api/identity/self-test} 的区别：那个测的是"当前身份配的那套"，
+     * 这个测的是"弹窗里刚填的这套"。填完 key 想先确认能用再保存，需要的是后者。
+     */
+    @PostMapping("/api/identity/providers/test")
+    public R<Map<String, Object>> testProvider(@RequestBody Map<String, String> body) {
+        return R.ok(providerAdminService.testConnection(
+                body.get("provider"), body.get("baseUrl"),
+                body.get("apiKey"), body.get("modelId"), body.get("modelPrefix")));
+    }
+
+    /**
+     * 清掉这个接入点在页面上填的 key，回落到 {@code deploy/.env} 那条路。
+     *
+     * <p>单独一个端点：清空密钥是有风险的动作（清完这个接入点就坏了），
+     * 值得一个明确入口和一句明确的回执，而不是混在"保存"里靠传空串表达。
+     */
+    @DeleteMapping("/api/identity/providers/{provider}/key")
+    public R<Void> forgetKey(@PathVariable String provider) {
+        return R.ok(null, providerAdminService.forgetKey(provider));
     }
 
     @DeleteMapping("/api/identity/providers/{provider}")
