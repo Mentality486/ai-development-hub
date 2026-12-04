@@ -77,18 +77,62 @@ public class IdentityService {
      */
     private final ObjectProvider<ProjectDigest> projectDigest;
 
+    /**
+     * 任务清单。
+     *
+     * <p>同样用 {@code ObjectProvider}：hub-task 与 hub-system 之间没有直接依赖，
+     * 单测里也没有这个 bean。硬注入会让所有已有用例起不来。
+     */
+    private final ObjectProvider<com.aihub.common.TaskDigest> taskDigest;
+
+    /**
+     * 执行 Agent 清单。
+     *
+     * <p>同一个理由。注意这个依赖补的是"提示词里那三条写死的 Agent 能力" ——
+     * 那段假话存在了很久，因为没人能从代码里看出它是假的。
+     */
+    private final ObjectProvider<com.aihub.common.AgentDigest> agentDigest;
+
     public IdentityService(HubIdentityMapper identityMapper,
                            LlmModelOptionMapper modelOptionMapper,
                            LlmProviderMapper providerMapper,
                            ObjectProvider<MemoryRecaller> memoryRecaller,
                            ObjectProvider<ProjectDigest> projectDigest,
                            com.aihub.system.mapper.SysUserMapper userMapper) {
+        this(identityMapper, modelOptionMapper, providerMapper, memoryRecaller, projectDigest,
+                userMapper, null, null);
+    }
+
+    /**
+     * 全参数构造器。
+     *
+     * <p><b>必须给它加 {@code @Autowired}</b>：类里出现两个构造器时，
+     * Spring 需要一个明确的注入点。不加的话启动直接报
+     * {@code Failed to instantiate ... No default constructor found} ——
+     * 编译期全绿、单测全绿，只有真正启动才炸。
+     * 这条规矩在本项目里已经踩过一次（V24 系统配置那次）。
+     *
+     * <p>为什么保留 6 参构造器：{@code IdentityServicePathTest} 等已有用例
+     * 按 6 个参数手工 new，加参数会让它们全部编译失败。多一个重载比改十个测试便宜，
+     * 而且新加的两项都是"缺了也能工作"的增强项。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public IdentityService(HubIdentityMapper identityMapper,
+                           LlmModelOptionMapper modelOptionMapper,
+                           LlmProviderMapper providerMapper,
+                           ObjectProvider<MemoryRecaller> memoryRecaller,
+                           ObjectProvider<ProjectDigest> projectDigest,
+                           com.aihub.system.mapper.SysUserMapper userMapper,
+                           ObjectProvider<com.aihub.common.TaskDigest> taskDigest,
+                           ObjectProvider<com.aihub.common.AgentDigest> agentDigest) {
         this.identityMapper = identityMapper;
         this.modelOptionMapper = modelOptionMapper;
         this.providerMapper = providerMapper;
         this.memoryRecaller = memoryRecaller;
         this.projectDigest = projectDigest;
         this.userMapper = userMapper;
+        this.taskDigest = taskDigest;
+        this.agentDigest = agentDigest;
     }
 
     /** 当前在用的身份。库还没初始化时返回 null，调用方要判空。 */
@@ -727,6 +771,12 @@ public class IdentityService {
         if (p == null) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "未知供应商：" + key);
         }
+        // 私有接入点只能由它的主人（和团队长）用。
+        // 不做这个判断的话，A 的身份里只要填上 B 的接入点 key（改库或旧数据），
+        // A 的每一句话就都在花 B 的钱 —— 而且两边都看不到任何异常。
+        if (!canUseProvider(p, id.getUserId())) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "未知供应商：" + key);
+        }
         if (!Integer.valueOf(1).equals(p.getEnabled())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商已停用：" + p.getDisplayName());
         }
@@ -752,7 +802,9 @@ public class IdentityService {
         return identityMapper.selectById(id.getId());
     }
 
-    /** 全部启用的供应商，供设置页下拉。 */
+    /**
+     * 全部启用的供应商，供设置页下拉。
+     */
     public List<Map<String, Object>> providerOptions() {
         return providerOptionsFor(current());
     }
@@ -762,9 +814,24 @@ public class IdentityService {
         return providerOptionsFor(forUser(userId));
     }
 
+    /**
+     * 这个人能看见的接入点：他自己建的、团队公用的，以及（团队长）其他人的。
+     *
+     * <p><b>为什么可见性要从身份反查</b>：接入点是"谁建的"决定的，
+     * 而调用方手里只有一个 {@code HubIdentity}。身份上带着 {@code userId}，
+     * 平台兜底身份（老数据里 {@code user_id} 为 null）就只能看见公用接入点 ——
+     * 这正好是我们要的：没有归属就没有私有特权。
+     *
+     * <p><b>团队长看得见别人的私有接入点，但改不动</b>：看得见是因为他得能回答
+     * 「小李说他昨天还能用，今天 401 了」这类问题 —— 看不见就只能让他去改库。
+     * 改不动由 {@link #requireProviderWritable} 单独把关：能看不等于能改，
+     * 团队长随手改掉别人的 key，当事人第二天只会看到自己莫名不能用了。
+     */
     private List<Map<String, Object>> providerOptionsFor(HubIdentity id) {
         String currentProvider = id == null ? null : id.getLlmProvider();
-        return providerMapper.selectEnabled().stream().map(p -> {
+        Long viewerId = id == null ? null : id.getUserId();
+        boolean teamLead = isTeamLead(viewerId);
+        return providerMapper.selectVisibleForUser(viewerId, teamLead).stream().map(p -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("provider", p.getProviderKey());
             m.put("displayName", p.getDisplayName());
@@ -775,6 +842,16 @@ public class IdentityService {
                     ? com.aihub.system.llm.ProviderPreset.infer(p.getBaseUrl())
                     : p.getPresetKey());
             m.put("current", p.getProviderKey().equals(currentProvider));
+            // 是谁的。ownerUserId 为 null = 团队公用，页面标成"公用"而不是留空，
+            // 否则人分不清"这条是大家的"和"这条没记归属"。
+            m.put("ownerUserId", p.getOwnerUserId());
+            m.put("owned", p.getOwnerUserId() != null
+                    && id != null && p.getOwnerUserId().equals(viewerId));
+            m.put("shared", p.getOwnerUserId() == null);
+            // 能不能拿它说话。与"能不能看见"是两件事：团队长看得见同事的
+            // 私有接入点，但用不了。前端「我用哪个脑子」的下拉必须只列
+            // usable 的那些 —— 列进去点了一定被后端拒。
+            m.put("usable", canUseProvider(p, viewerId));
             // 密钥只回"有没有"和"打码后的样子"，永不回显明文。
             // source 让用户能分清「我填的」和「运维在 .env 里注的」——
             // 不分清的话，页面上填过一个没生效的旧值会一直让人以为已经填好了。
@@ -792,6 +869,128 @@ public class IdentityService {
     }
 
     /**
+     * 这个人能不能用这条接入点（切过去、拿它说话）。
+     *
+     * <p>规则：
+     * <ul>
+     *   <li>公用（{@code owner_user_id IS NULL}）—— 所有人都能用；</li>
+     *   <li>私有的 —— 只有所有者本人能用。</li>
+     * </ul>
+     *
+     * <p><b>团队长不算在内</b>。一开始我让他也能用，理由是"兜底处理人"，
+     * 但那只解释了一半：他既然不能改、不能删别人的私有接入点，
+     * 却能用它说话，结果就是"能花别人的钱、不能帮人修"。特权给反了。
+     * 真需要接手时走删账号那条路（{@code AccountPurgeService} 会把
+     * 归属退回公用），或者让本人自己改成公用。
+     */
+    public boolean canUseProvider(LlmProvider p, Long userId) {
+        if (p == null) {
+            return false;
+        }
+        if (p.getOwnerUserId() == null) {
+            return true;
+        }
+        return userId != null && p.getOwnerUserId().equals(userId);
+    }
+
+    /**
+     * 这个人能不能在列表里看见这条接入点。
+     *
+     * <p>比 {@link #canUseProvider} 宽一条：团队长能看见所有人的私有接入点。
+     * 看得见的用途只有一个 —— 回答「小李说他昨天还能用、今天 401」，
+     * 而不是替他改。看不见就只能去查库。
+     */
+    public boolean canSeeProvider(LlmProvider p, Long userId) {
+        return canUseProvider(p, userId) || (p != null && p.getOwnerUserId() != null && isTeamLead(userId));
+    }
+
+    /**
+     * 当前登录用户 id，取不到返回 null。
+     *
+     * <p>这里读 {@code SecurityContextHolder} 而不是在 hub-web 层传进来，是为了让
+     * 老的"无参"重载（{@code modelsOf(provider)}、{@code saveProvider(body)} 这些）
+     * 在 Web 线程里仍然拿到正确的人。从微信或定时任务进来的线程没有登录态，
+     * 取到的是 null，此时按"只能碰公用接入点"处理 —— 这正好是那些链路该有的语义。
+     *
+     * <p>刻意不抛异常：这个类里有大量调用点并不关心"是谁"（比如启动时预热），
+     * 让它们为了一个可空值去 try/catch 不值得。
+     */
+    private static Long currentUserId() {
+        try {
+            var auth = org.springframework.security.core.context.SecurityContextHolder
+                    .getContext().getAuthentication();
+            if (auth != null && auth.isAuthenticated()
+                    && auth.getPrincipal() instanceof com.aihub.security.JwtAuthenticationFilter.LoginUser u) {
+                return u.id();
+            }
+        } catch (RuntimeException e) {
+            log.debug("读取登录态失败，按未登录处理：{}", e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * 确认某条接入点对这个人可见且可改，不可用就抛业务异常。
+     *
+     * <p>给 hub-web 层那些"只需要过一道门、然后自己调别的 service"的端点用
+     * （比如清 key、测连通性 —— 它们直接找 {@code ProviderAdminService}，
+     * 不经过这里的保存逻辑，但同样得先确认这条记录归不归他）。
+     */
+    public void assertProviderWritable(String providerKey, Long userId) {
+        requireProviderWritable(requireProviderVisible(providerKey, userId), userId);
+    }
+
+    /**
+     * 取一条接入点，取不到或不该给他看就报错。
+     *
+     * <p>可见性判定用 {@link #canSeeProvider}（团队长看得见别人的私有接入点），
+     * 而不是 {@link #canUseProvider}（只有所有者本人能用）。这样"改/删"的拒绝理由
+     * 才能准确：团队长点删除得到"是别人私有的"，普通成员得到"没有这个接入点"。
+     * 用 canUseProvider 的话团队长也会收到"没有这个接入点" —— 而他明明在列表里
+     * 看得见那一条，只会以为页面出了 bug。
+     *
+     * <p><b>为什么对普通成员"看不见"和"不存在"要回同一句话</b>：否则别人能靠
+     * 试错探出「团队里有谁配了什么供应商」。团队长不在此列 —— 他本来就看得见。
+     */
+    private LlmProvider requireProviderVisible(String providerKey, Long userId) {
+        if (providerKey == null || providerKey.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商不能为空");
+        }
+        String key = providerKey.trim();
+        LlmProvider p = providerMapper.selectByKey(key);
+        if (p == null || !canSeeProvider(p, userId)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "没有这个接入点：" + key);
+        }
+        return p;
+    }
+
+    /**
+     * 私有接入点只许所有者改（团队长也不行）。
+     *
+     * <p>与 {@link #canSeeProvider} 分开是因为<b>能看不等于能改</b>：
+     * 团队长要能看见别人的接入点（好排查"他的对话为什么 401"），
+     * 但随手改掉别人填的 key 会让那个人第二天莫名其妙地不能用。
+     * 真要接手，走让本人改、或删账号那条路（{@code AccountPurgeService}
+     * 会把归属退回公用）。
+     */
+    private void requireProviderWritable(LlmProvider p, Long userId) {
+        if (p == null) {
+            return;
+        }
+        if (p.getOwnerUserId() == null) {
+            // 公用接入点是团队资产。谁能改它取决于这个人有没有 identity:manage —— 
+            // 那层由 PermissionInterceptor 管，这里不重复判断。
+            return;
+        }
+        if (userId != null && p.getOwnerUserId().equals(userId)) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.FORBIDDEN,
+                "接入点「" + p.getDisplayName() + "」是别人私有的，改不了。"
+                        + "要用自己的账号，请新建一个属于你的接入点。");
+    }
+
+    /**
      * 全部供应商预设（新建接入点时给用户选）。
      *
      * <p>静态清单，不需要查库 —— 它只是一份"帮你把 base_url 填对"的助手。
@@ -800,20 +999,34 @@ public class IdentityService {
         return com.aihub.system.llm.ProviderPreset.list();
     }
 
-    /** 某个供应商下的全部模型（含已停用的），设置页的表格用。 */
+    /**
+     * 某条接入点下的全部模型（含停用）。<b>不带登录态</b>的调用走这条，
+     * 因此只能看到公用接入点 —— 私有接入点一律报"没有这个接入点"。
+     * Web 入口请用 {@link #modelsOf(String, Long)} 并把登录用户传进来。
+     */
     public List<Map<String, Object>> modelsOf(String provider) {
-        if (provider == null || provider.isBlank()) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商不能为空");
-        }
-        List<Map<String, Object>> list = modelOptionMapper.selectAllByProvider(provider.trim());
+        return modelsOf(provider, null);
+    }
+
+    /**
+     * 某条接入点下的全部模型（含停用）。
+     *
+     * <p>私有接入点只有主人和团队长能看 —— 模型清单本身也在泄露信息：
+     * 看到一个不认识的接入点下挂着 {@code my-private-proxy/xxx}，
+     * 就知道谁在用什么渠道了。
+     */
+    public List<Map<String, Object>> modelsOf(String provider, Long viewerId) {
+        LlmProvider p = requireProviderVisible(provider, viewerId);
+        String key = p.getProviderKey();
+        List<Map<String, Object>> list = modelOptionMapper.selectAllByProvider(key);
         Integer ctxOfCurrent = null;
         HubIdentity id = current();
-        if (id != null && provider.trim().equals(id.getLlmProvider())) {
-            ctxOfCurrent = modelOptionMapper.contextWindow(provider.trim(), id.getLlmModel());
+        if (id != null && key.equals(id.getLlmProvider())) {
+            ctxOfCurrent = modelOptionMapper.contextWindow(key, id.getLlmModel());
         }
         for (Map<String, Object> m : list) {
             Object modelId = m.get("modelId");
-            m.put("current", id != null && provider.trim().equals(id.getLlmProvider())
+            m.put("current", id != null && key.equals(id.getLlmProvider())
                     && modelId != null && String.valueOf(modelId).equals(id.getLlmModel()));
         }
         if (ctxOfCurrent != null) {
@@ -830,20 +1043,33 @@ public class IdentityService {
      * 如果还有人的身份指着它，就会变成一条指向不存在的配置。
      */
     public void setModelEnabled(String provider, String modelId, boolean enabled) {
+        setModelEnabled(provider, modelId, enabled, currentUserId());
+    }
+
+    /**
+     * 启停某条接入点下的一个模型。
+     *
+     * <p>私有接入点只有主人能启停 —— 团队长能看见（排查问题），但不能动，
+     * 理由同 {@link #requireProviderWritable}。
+     */
+    public void setModelEnabled(String provider, String modelId, boolean enabled, Long userId) {
         if (provider == null || provider.isBlank() || modelId == null || modelId.isBlank()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商与模型 ID 不能为空");
         }
+        LlmProvider p = requireProviderVisible(provider, userId);
+        requireProviderWritable(p, userId);
+        String key = p.getProviderKey();
         HubIdentity id = current();
-        if (!enabled && id != null && provider.equals(id.getLlmProvider())
+        if (!enabled && id != null && key.equals(id.getLlmProvider())
                 && modelId.equals(id.getLlmModel())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
                     "这是当前正在用的模型，先切到别的再停用");
         }
-        int n = modelOptionMapper.setModelEnabled(provider, modelId, enabled ? 1 : 0);
+        int n = modelOptionMapper.setModelEnabled(key, modelId, enabled ? 1 : 0);
         if (n == 0) {
-            throw new BusinessException(ErrorCode.NOT_FOUND, "没有这个模型：" + provider + "/" + modelId);
+            throw new BusinessException(ErrorCode.NOT_FOUND, "没有这个模型：" + key + "/" + modelId);
         }
-        log.info("{}模型 {}/{}", enabled ? "启用" : "停用", provider, modelId);
+        log.info("{}模型 {}/{}", enabled ? "启用" : "停用", key, modelId);
     }
 
 
@@ -862,9 +1088,30 @@ public class IdentityService {
      *       传空串是"清掉页面填的 key，回落到环境变量"。</li>
      *   <li>{@code apiKeyEnv} —— 环境变量名，可留空（只靠页面填的 key 也行）。</li>
      *   <li>{@code models} —— 勾选的模型清单，传了就在同一个事务里写入。</li>
+     *   <li>{@code shared} —— 只有团队长传得动：{@code true} 表示建成团队公用，
+     *       {@code false}/不传表示归当前登录的人私有。</li>
      * </ul>
+     *
+     * <p><b>为什么默认私有而不是默认公用</b>：默认公用的话，任何成员新建一个
+     * 带自己 key 的接入点，全团队都能看到并使用——等于把自己的额度公开出去，
+     * 而建的人多半以为"我加的这个只有我能用"。要让别人用是显式动作
+     * （团队长勾"团队共用"），不该是默认结果。
+     *
+     * <p><b>改归属</b>：编辑一条已有的接入点时，归属跟着 {@code shared} 走，
+     * 但只有团队长能把它从私有改成公用、或从公用改成私有，且不能把别人的
+     * 私有接入点改成自己的。
      */
     public void saveProvider(Map<String, Object> body) {
+        saveProvider(body, currentUserId(), isTeamLead(currentUserId()));
+    }
+
+    /**
+     * 保存接入点，显式指定操作人。
+     *
+     * @param userId  当前登录用户，决定新建行的归属
+     * @param teamLead 是不是团队长：只有他能建/改公用接入点
+     */
+    public void saveProvider(Map<String, Object> body, Long userId, boolean teamLead) {
         String key = str(body.get("provider"), "");
         String displayName = str(body.get("displayName"), "");
         String baseUrl = str(body.get("baseUrl"), "");
@@ -905,6 +1152,18 @@ public class IdentityService {
             cipher = plain.isEmpty() ? null : com.aihub.system.llm.KeyCipher.encrypt(plain);
         }
 
+        // shared：要不要建成/改成团队公用。只有团队长传得动 true。
+        // 普通成员一律建成自己私有的 —— 让他能把 true 传上来，等于允许把
+        // 个人 key 变成全团队共用的额度池，且他自己多半没想到这一层。
+        boolean wantShared = Boolean.TRUE.equals(body.get("shared")) || "true".equals(body.get("shared"));
+        if (wantShared && userId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "没有登录态，建不了团队公用接入点");
+        }
+        if (wantShared && !teamLead) {
+            throw new BusinessException(ErrorCode.FORBIDDEN,
+                    "只有团队长能建团队公用的接入点。你自己用的那条会建成私有的，只你可见。");
+        }
+
         LlmProvider exist = providerMapper.selectByKey(key);
         if (exist == null) {
             LlmProvider p = new LlmProvider();
@@ -917,18 +1176,40 @@ public class IdentityService {
             p.setModelPrefix(prefix);
             p.setEnabled(1);
             p.setSortNo(sortNo);
+            p.setOwnerUserId(wantShared ? null : userId);
             providerMapper.insert(p);
-            log.info("新增大模型供应商：{} ({})，{}", key, baseUrl,
-                    cipher == null ? "未在页面填 key" : "已保存加密后的 key");
+            log.info("新增大模型供应商：{} ({})，{}，{}", key, baseUrl,
+                    cipher == null ? "未在页面填 key" : "已保存加密后的 key",
+                    wantShared ? "团队公用" : "私有（owner=" + userId + "）");
         } else {
+            // 已存在的行：先确认这个人动得了它，再谈改归属。
+            requireProviderWritable(exist, userId);
+            // 归属只在"真的要改"时才拦。判据是目标值是否与现值不同 ——
+            // 只看 body 里有没有 shared 这个键是不够的：前端编辑表单会
+            // 把当前值一并回传（shared:false），那样普通成员改自己那条
+            // 接入点的显示名都会被当成"在改归属"而拒掉。
+            Long owner;
+            if (body.containsKey("shared")) {
+                Long target = wantShared ? null : userId;
+                boolean changing = !java.util.Objects.equals(target, exist.getOwnerUserId());
+                if (changing && !teamLead) {
+                    throw new BusinessException(ErrorCode.FORBIDDEN,
+                            "只有团队长能改接入点的归属（公用 / 私有）");
+                }
+                owner = target;
+            } else {
+                owner = exist.getOwnerUserId();
+            }
             providerMapper.updateByKey(key, displayName, baseUrl,
                     apiKeyEnv.isEmpty() ? null : apiKeyEnv, prefix, 1, sortNo,
-                    presetKey == null ? com.aihub.system.llm.ProviderPreset.infer(baseUrl) : presetKey);
+                    presetKey == null ? com.aihub.system.llm.ProviderPreset.infer(baseUrl) : presetKey,
+                    owner);
             if (touchKey) {
                 providerMapper.updateKeyCipher(key, cipher);
             }
-            log.info("更新大模型供应商：{} ({}){}", key, baseUrl,
-                    touchKey ? (cipher == null ? "，已清除页面 key" : "，已更新 key") : "");
+            log.info("更新大模型供应商：{} ({}){}{}", key, baseUrl,
+                    touchKey ? (cipher == null ? "，已清除页面 key" : "，已更新 key") : "",
+                    owner == null ? "，团队公用" : "，私有 owner=" + owner);
         }
 
         // 勾选的模型一并写入。放在这里而不是让前端再发 N 次请求：
@@ -960,7 +1241,26 @@ public class IdentityService {
 
     /** 删除一个供应商，连带删掉它下面的模型。正在用的不允许删。 */
     public void deleteProvider(String providerKey) {
-        HubIdentity id = requireCurrent();
+        deleteProvider(providerKey, currentUserId());
+    }
+
+    /**
+     * 删除一个供应商，连带删掉它下面的模型。
+     *
+     * <p>归属校验先于其余判断：别人私有的接入点连"是否正在使用"
+     * 都不该被探知 —— 报"还有 1 个 AI 总管在用"就等于告诉对方
+     * "这条记录存在、而且有人在用"。
+     */
+    public void deleteProvider(String providerKey, Long userId) {
+        LlmProvider target = requireProviderVisible(providerKey, userId);
+        requireProviderWritable(target, userId);
+        String key = target.getProviderKey();
+        providerKey = key;
+        // 用调用者自己的身份判断"是不是他正在用的"，不能用 current() ——
+        // current() 在没有登录态时退到最早那条 ACTIVE（通常是 admin 的），
+        // 那样 admin 删自己的接入点会被一个别人的身份挡住，而普通成员
+        // 删 admin 正在用的接入点反而放行。
+        HubIdentity id = userId == null ? requireCurrent() : forUser(userId);
         if (providerKey != null && providerKey.equals(id.getLlmProvider())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID,
                     "这是这个 AI 总管当前正在用的供应商，请先切到别的再删");
@@ -988,19 +1288,25 @@ public class IdentityService {
         addModel(provider, modelId, displayName, note, null);
     }
 
+    /** 在某个供应商下加一个模型（显式指定操作人，用于归属校验）。 */
+    public void addModel(String provider, String modelId, String displayName, String note, Integer contextWindow) {
+        addModel(provider, modelId, displayName, note, contextWindow, currentUserId());
+    }
+
     /**
      * 在某个供应商下加一个模型，并记下它的上下文长度。
      *
      * <p>上下文长度是从 {@code /models} 拉回来的，存下来是为了让用量页能画"用了多少 / 上限多少"。
      * 不存的话那个进度条永远画不出来 —— 而"这次对话快把上下文用满了"是用户最需要提前知道的事。
      */
-    public void addModel(String provider, String modelId, String displayName, String note, Integer contextWindow) {
+    public void addModel(String provider, String modelId, String displayName, String note,
+                         Integer contextWindow, Long userId) {
         if (provider == null || provider.isBlank() || modelId == null || modelId.isBlank()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "供应商与模型 ID 不能为空");
         }
-        if (providerMapper.selectByKey(provider) == null) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, "未知供应商：" + provider);
-        }
+        LlmProvider p = requireProviderVisible(provider, userId);
+        requireProviderWritable(p, userId);
+        provider = p.getProviderKey();
         // 用「含停用」的计数：停用的模型仍占着 sort_no 顺序，只数启用的会让
         // 新加的模型排到停用项前面，表格顺序看起来是乱的
         int count = modelOptionMapper.countAnyByProvider(provider);
@@ -1012,7 +1318,20 @@ public class IdentityService {
 
     /** 删掉某个模型。当前在用的不允许删。 */
     public void deleteModel(String provider, String modelId) {
-        HubIdentity id = requireCurrent();
+        deleteModel(provider, modelId, currentUserId());
+    }
+
+    /**
+     * 删掉某个模型。当前在用的不允许删。
+     *
+     * <p>归属校验在"是不是正在用"之前，理由同 {@link #deleteProvider(String, Long)}：
+     * 先报"有 1 个 AI 总管在用"就等于承认这条模型存在。
+     */
+    public void deleteModel(String provider, String modelId, Long userId) {
+        LlmProvider p = requireProviderVisible(provider, userId);
+        requireProviderWritable(p, userId);
+        provider = p.getProviderKey();
+        HubIdentity id = userId == null ? requireCurrent() : forUser(userId);
         if (modelId != null && modelId.equals(id.getLlmModel())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "这是当前正在用的模型，请先切到别的再删");
         }
@@ -1129,11 +1448,40 @@ public class IdentityService {
             sb.append("不要凭空编造项目结构。\n");
         }
 
+        // 任务清单：放在 Agent 清单之前 —— 先知道"派过什么活、跑到哪"，
+        // 再知道"还能派给谁"。
+        //
+        // 这一段曾经完全缺失，造成的是一个很具体的失败：用户问
+        // 「TASK-10018 到底改了哪些文件」，小明答「我这边没有 TASK-10018 的记录，
+        // 看不到它改了哪些文件」。它没说谎 —— 提示词里确实没有任务清单，
+        // 它不可能知道。而那条任务就在 hub_task 里躺着，连失败原因都写好了。
+        //
+        // 提示词里带的是"进行中 + 最近结束"两段，不是全部历史：
+        // 全量会把上下文吃光，而用户真正会问的只是"现在"和"刚才"。
+        String tasks = taskDigestText(id == null ? null : id.getUserId());
+        if (!tasks.isBlank()) {
+            sb.append("\n【你派的活】\n");
+            sb.append("这些任务都是你派给下面那些 Agent 的。");
+            sb.append("用户提到任务号或「刚才那个」时，用这里的真实状态与原因回答，");
+            sb.append("不要说你不知道 —— 你派过的活你要认账。\n");
+            sb.append(tasks);
+        }
+
+        // Agent 清单必须是真实数据。这里曾经是三条写死的字符串
+        // （"Claude Code：Java / Spring Boot 开发…"），后果是：
+        // Agent 离线了提示词里照样说可用；用户在能力页把权重从 95 调到 20
+        // 提示词一个字都不变；以后接入第四个 Agent 也根本不会出现。
+        // 一句话 —— 写死的清单会随着系统演进而变成假话，而假话是这套系统最不能有的东西。
+        String agents = agentDigestText();
         sb.append("\n【当前可用的执行 Agent】\n");
-        sb.append("你可以把活派给下面的执行 Agent，它们的真实能力以系统给出的状态为准：\n");
-        sb.append("- Claude Code：Java / Spring Boot 开发、复杂重构、代码阅读、架构分析\n");
-        sb.append("- Codex CLI：代码实现、Bug 修复、代码审查、自动化测试、逻辑验证\n");
-        sb.append("- OpenCode：辅助开发、多模型代码任务、代码分析\n");
+        if (agents.isBlank()) {
+            // 读不到就说读不到，不退回一份编好的清单
+            sb.append("现在读不到 Agent 清单（可能是 Agent 模块还没就绪）。");
+            sb.append("涉及派活时，先如实说「拿不到 Agent 状态」，不要凭空承诺某个 Agent 能接。\n");
+        } else {
+            sb.append("你可以把活派给下面的执行 Agent。这是系统实时状态，不是固定说法：\n");
+            sb.append(agents);
+        }
 
         sb.append("\n【几条不允许违反的底线】\n");
         sb.append("1. 不许假装任务成功。没真跑、没编译通过，就必须说没成功，并说清卡在哪。\n");
@@ -1191,6 +1539,55 @@ public class IdentityService {
             return s == null ? "" : s;
         } catch (Exception e) {
             log.warn("拼装项目清单失败，本次提示词不带项目列表：{}", e.getMessage());
+            return "";
+        }
+    }
+
+    /**
+     * 取任务清单文本。
+     *
+     * <p>失败时返回空串，这段就整体不出现 —— 与项目清单同一个取舍：
+     * 读失败时最坏结果是小明说"不记得派过什么"，比让它编一条任务安全。
+     *
+     * @param userId 身份归属的用户；null 表示系统级兜底身份，取全量清单
+     */
+    private String taskDigestText(Long userId) {
+        if (taskDigest == null) {
+            return "";
+        }
+        try {
+            com.aihub.common.TaskDigest d = taskDigest.getIfAvailable();
+            if (d == null) {
+                return "";
+            }
+            String s = d.digest(userId);
+            return s == null ? "" : s;
+        } catch (Exception e) {
+            log.warn("拼装任务清单失败，本次提示词不带任务列表：{}", e.getMessage());
+            return "";
+        }
+    }
+
+    /**
+     * 取 Agent 清单文本。
+     *
+     * <p>这个方法存在的意义就是<b>不再返回一份写死的清单</b>。
+     * 读不到就返回空串，由调用方说明"拿不到状态" —— 见
+     * {@code assemblePrompt} 里那段"读不到就说读不到"的措辞。
+     */
+    private String agentDigestText() {
+        if (agentDigest == null) {
+            return "";
+        }
+        try {
+            com.aihub.common.AgentDigest d = agentDigest.getIfAvailable();
+            if (d == null) {
+                return "";
+            }
+            String s = d.digest();
+            return s == null ? "" : s;
+        } catch (Exception e) {
+            log.warn("拼装 Agent 清单失败，本次提示词不带 Agent 列表：{}", e.getMessage());
             return "";
         }
     }

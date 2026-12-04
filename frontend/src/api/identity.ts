@@ -85,6 +85,19 @@ export interface ProviderItem {
   keySource?: 'PAGE' | 'ENV' | 'NONE'
   keySourceLabel?: string
   hasOwnKey?: boolean
+  /** 归属：null = 团队公用，所有成员都能看见和使用。 */
+  ownerUserId?: number | null
+  /** 这条是不是当前登录的人建的。 */
+  owned?: boolean
+  /** 是不是团队公用（ownerUserId 为 null 的另一种说法，模板里判断更顺手）。 */
+  shared?: boolean
+  /**
+   * 能不能拿它说话（切过去、用它回话）。
+   *
+   * 与"能看见"是两件事：团队长看得见同事的私有接入点（好排查问题），
+   * 但用不了 —— 用它说话就是花同事的钱。「我用哪个脑子」的下拉只列 usable 的。
+   */
+  usable?: boolean
   modelCount: number
 }
 
@@ -242,6 +255,8 @@ export const saveProvider = (body: {
   modelPrefix?: string | null
   presetKey?: string | null
   apiKey?: string
+  /** 只在团队长勾了「团队共用」时传 true。不传 = 建成自己私有的。 */
+  shared?: boolean
   models?: Array<{
     modelId: string
     displayName?: string

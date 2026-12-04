@@ -20,6 +20,8 @@ interface MeResult {
   mustChangePassword?: boolean
   /** 我那个 AI 总管的名字。取不到时前端用中性文案，不写死「小明」。 */
   aiName?: string | null
+  /** 是不是团队长：能看到全团队的项目、成员与接入点。 */
+  teamLead?: boolean
 }
 
 export const useAuthStore = defineStore('auth', () => {
@@ -32,6 +34,13 @@ export const useAuthStore = defineStore('auth', () => {
   const mustChangePassword = ref(false)
   /** 我那个 AI 总管的名字。'' 表示还没拉到或没有。 */
   const aiName = ref('')
+  /**
+   * 是不是团队长。
+   *
+   * <p>用它来控制"团队共用接入点"这个开关是否显示。这只是界面便利，
+   * 真正拦人的是后端 —— 前端藏起来不等于后端不校验。
+   */
+  const teamLead = ref(false)
   /** 拉过一次 /users/me 没有 —— 页面别在拿到结果前就判定"没权限"而闪一下。 */
   const meLoaded = ref(false)
 
@@ -64,6 +73,7 @@ export const useAuthStore = defineStore('auth', () => {
       admin.value = !!me.admin
       mustChangePassword.value = !!me.mustChangePassword
       aiName.value = me.aiName || ''
+      teamLead.value = !!me.teamLead
       if (me.displayName) {
         username.value = me.displayName
         localStorage.setItem('aihub_user', me.displayName)
@@ -95,6 +105,7 @@ export const useAuthStore = defineStore('auth', () => {
     admin.value = false
     mustChangePassword.value = false
     aiName.value = ''
+    teamLead.value = false
     meLoaded.value = false
     localStorage.removeItem('aihub_token')
     localStorage.removeItem('aihub_user')
@@ -103,6 +114,6 @@ export const useAuthStore = defineStore('auth', () => {
 
   return {
     token, username, userId, roleCodes, permissions, admin, isAdmin,
-    mustChangePassword, aiName, aiLabel, meLoaded, can, loadMe, login, logout
+    mustChangePassword, aiName, aiLabel, meLoaded, teamLead, can, loadMe, login, logout
   }
 })

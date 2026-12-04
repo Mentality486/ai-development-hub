@@ -11,6 +11,11 @@ import {
   type IdentityView, type ModelItem, type ProviderItem, type SelfTestResult,
   type ProviderPreset, type DiscoveredModel, type ProviderModel, type ProviderTestResult
 } from '@/api/identity'
+import { useAuthStore } from '@/stores/auth'
+
+const auth = useAuthStore()
+/** 只有团队长能建/改「团队共用」的接入点。前端藏开关只是少一次白跑，后端照样拦。 */
+const canToggleShared = computed(() => auth.teamLead)
 
 const identity = ref<IdentityView | null>(null)
 const modelList = ref<ModelItem[]>([])
@@ -56,7 +61,15 @@ const pForm = reactive({
   apiKeyEnv: '',
   modelPrefix: '',
   presetKey: '',
-  apiKey: ''
+  apiKey: '',
+  /**
+   * 团队共用。默认 false —— 新建的接入点归自己私有。
+   *
+   * 默认值必须是 false 而不是 true：勾上的话，一个人把自己付钱的 key
+   * 建成全团队共用，别人用掉的额度会算在他头上，而他根本没打算这样。
+   * 要让别人用是显式动作。
+   */
+  shared: false
 })
 const mForm = reactive({ provider: '', modelId: '', displayName: '', note: '' })
 
@@ -300,7 +313,7 @@ function resetProviderForm() {
   providerTest.value = null
   Object.assign(pForm, {
     provider: '', displayName: '', baseUrl: '', apiKeyEnv: '', modelPrefix: '',
-    presetKey: '', apiKey: ''
+    presetKey: '', apiKey: '', shared: false
   })
 }
 
@@ -315,7 +328,8 @@ function onEditProvider(row: ProviderItem) {
     apiKeyEnv: row.apiKeyEnv ?? '',
     modelPrefix: row.modelPrefix ?? '',
     presetKey: row.presetKey ?? '',
-    apiKey: ''
+    apiKey: '',
+    shared: row.shared === true
   })
 }
 
@@ -457,6 +471,9 @@ async function onSaveProvider() {
       apiKeyEnv: pForm.apiKeyEnv.trim() || null,
       modelPrefix: pForm.modelPrefix.trim() || null,
       presetKey: pForm.presetKey || null,
+      // 归属：只有团队长勾得动这个开关（表单里对非团队长隐藏）。
+      // 传 false 而不是省略：编辑时省略表示"别动归属"，新增时后端按私有处理。
+      ...(canToggleShared.value || editingProvider.value ? { shared: pForm.shared } : {}),
       ...(pForm.apiKey.trim() ? { apiKey: pForm.apiKey.trim() } : {})
     })
     ElMessage.success(editingProvider.value ? `已更新 ${key}` : `已保存 ${key}，点「拉取模型」把它的模型加进来`)
@@ -683,12 +700,13 @@ async function onDeleteModel(m: ModelItem) {
                   :key="p.provider"
                   :value="p.provider"
                   :label="p.displayName"
-                  :disabled="!p.keyPresent || p.modelCount === 0"
+                  :disabled="!p.usable || !p.keyPresent || p.modelCount === 0"
                 >
                   <div class="opt">
                     <span>{{ p.displayName }}</span>
                     <span class="opt__note">
-                      <template v-if="!p.keyPresent">缺密钥</template>
+                      <template v-if="!p.usable">同事的，用不了</template>
+                      <template v-else-if="!p.keyPresent">缺密钥</template>
                       <template v-else-if="p.modelCount === 0">无模型</template>
                       <template v-else>{{ p.modelCount }} 个模型</template>
                     </span>
@@ -838,7 +856,7 @@ async function onDeleteModel(m: ModelItem) {
     </template>
 
     <!-- 接入点弹窗 -->
-    <el-dialog v-model="providerDlg" title="大模型接入点" width="820px" @closed="resetProviderForm">
+    <el-dialog v-model="providerDlg" title="大模型接入点" width="1040px" @closed="resetProviderForm">
       <p class="dlg-tip">
         任何 OpenAI 兼容的接口都能接。选一家预设、把它的 API Key 粘进来、点「拉取模型」勾几个，
         就能用 —— 不用改 <code>deploy/.env</code>，也不用重启。Key 在库里是加密存的，
@@ -846,9 +864,16 @@ async function onDeleteModel(m: ModelItem) {
       </p>
 
       <el-table :data="providers" size="small" empty-text="还没有接入点">
-        <el-table-column prop="displayName" label="名称" width="126" />
-        <el-table-column prop="baseUrl" label="接口地址" min-width="180" show-overflow-tooltip />
-        <el-table-column label="密钥" width="152">
+        <el-table-column prop="displayName" label="名称" width="120" show-overflow-tooltip />
+        <el-table-column label="归属" width="82">
+          <template #default="{ row }">
+            <span v-if="row.shared" class="pill pill--sm">公用</span>
+            <span v-else-if="row.owned" class="pill pill--sm pill--ok">我的</span>
+            <span v-else class="pill pill--sm">同事的</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="baseUrl" label="接口地址" min-width="150" show-overflow-tooltip />
+        <el-table-column label="密钥" width="150">
           <template #default="{ row }">
             <template v-if="row.keyPresent">
               <span class="mono">{{ row.keyMasked }}</span>
@@ -857,7 +882,7 @@ async function onDeleteModel(m: ModelItem) {
             <span v-else class="bad">未配置</span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="86">
+        <el-table-column label="状态" width="78">
           <template #default="{ row }">
             <span v-if="row.current" class="pill pill--ok">在用</span>
             <span v-else-if="!row.keyPresent" class="pill pill--bad">缺密钥</span>
@@ -865,19 +890,38 @@ async function onDeleteModel(m: ModelItem) {
             <span v-else class="pill">可用</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="196" align="right">
+        <el-table-column label="操作" width="212" align="right">
           <template #default="{ row }">
-            <el-button link size="small" @click="onEditProvider(row)">编辑</el-button>
-            <el-button link size="small" @click="onOpenModels(row)">模型</el-button>
+            <!--
+              同事私有的接入点：团队长看得见（排查"他的对话为什么 401"），
+              但改不了 —— 后端也会拒。这里禁用是为了不让人白点一次再被拒。
+
+              宽度：编辑(28) 模型(28) 清key(40) 删除(28) + 三个 el-button 之间的
+              默认 12px 间距，实际需要 200 出头。给 212 是让"清 key"不换行 ——
+              换行会把整行撑高一倍，表格看上去像坏了。
+            -->
+            <el-button link size="small" :disabled="!row.shared && !row.owned" @click="onEditProvider(row)">
+              编辑
+            </el-button>
+            <el-button link size="small" :disabled="!row.shared && !row.owned" @click="onOpenModels(row)">
+              模型
+            </el-button>
             <el-button
               v-if="row.hasOwnKey"
               link
               size="small"
+              :disabled="!row.shared && !row.owned"
               @click="onForgetKey(row)"
             >
               清 key
             </el-button>
-            <el-button link type="danger" size="small" :disabled="row.current" @click="onDeleteProvider(row)">
+            <el-button
+              link
+              type="danger"
+              size="small"
+              :disabled="row.current || (!row.shared && !row.owned)"
+              @click="onDeleteProvider(row)"
+            >
               删除
             </el-button>
           </template>
@@ -943,6 +987,20 @@ async function onDeleteModel(m: ModelItem) {
         </el-form-item>
         <el-form-item label="密钥变量名">
           <el-input v-model="pForm.apiKeyEnv" placeholder="可留空。填了则页面没 Key 时回落到这个环境变量" />
+        </el-form-item>
+        <!--
+          归属。只有团队长看得到这个开关 —— 普通成员建的接入点一律私有。
+          不给他这个开关，是因为"把自己的 key 变成全团队公用"是个不可撤销
+          的决定（用掉的额度回不来），不该出现在一个顺手就能点到的位置。
+        -->
+        <el-form-item v-if="canToggleShared" label="归属">
+          <el-switch v-model="pForm.shared" active-text="团队共用" inactive-text="只有我用" />
+          <div class="field-hint">
+            <template v-if="pForm.shared">
+              所有成员都能看到、都能切过去用。<b>用掉的额度会算在这把 Key 上。</b>
+            </template>
+            <template v-else>私有的：只有你能看见和使用，团队长能看见（排查问题）但改不了。</template>
+          </div>
         </el-form-item>
       </el-form>
 
@@ -1056,7 +1114,7 @@ async function onDeleteModel(m: ModelItem) {
       <el-form :model="mForm" label-width="88px" size="small">
         <el-form-item label="接入点">
           <el-select v-model="mForm.provider" style="width: 100%">
-            <el-option v-for="p in providers" :key="p.provider" :value="p.provider" :label="p.displayName" />
+            <el-option v-for="p in providers.filter((x) => x.usable)" :key="p.provider" :value="p.provider" :label="p.displayName" />
           </el-select>
         </el-form-item>
         <el-form-item label="模型 ID">

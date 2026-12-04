@@ -305,6 +305,7 @@ public class UserController {
         appendIf(detail, purged, "conversations", "删除对话 %d 段");
         appendIf(detail, purged, "memories", "删除个人记忆 %d 条");
         appendIf(detail, purged, "identities", "删除 AI 身份 %d 个");
+        appendIf(detail, purged, "providers", "接入点退回公用 %d 个");
         audit.ok(AuditLog.ACTION_DELETE, AuditLog.TARGET_USER, String.valueOf(name),
                 detail.toString(), "操作人 " + me.username());
         return R.ok();

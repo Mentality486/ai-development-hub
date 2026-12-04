@@ -240,7 +240,10 @@ public class ChatController {
     /** 新增或修改一个供应商接入点。密钥可以在这里传（加密入库），也可以只传环境变量名。 */
     @PostMapping("/api/identity/providers")
     public R<Void> saveProvider(@RequestBody Map<String, Object> body) {
-        identityService.saveProvider(body);
+        // 带上登录用户与团队长身份：接入点默认建成这个人私有的，
+        // 只有团队长能把它建成/改成团队公用（见 IdentityService.saveProvider 的 javadoc）。
+        Long uid = WhoAmI.userId();
+        identityService.saveProvider(body, uid, identityService.isTeamLead(uid));
         return R.ok(null, "已保存");
     }
 
@@ -277,6 +280,12 @@ public class ChatController {
 
         com.aihub.system.entity.LlmProvider exist =
                 provider == null || provider.isBlank() ? null : providerAdminService.providerByKey(provider);
+        if (exist != null && !identityService.canUseProvider(exist, WhoAmI.userId())) {
+            // 别人的私有接入点：当作不存在，而且不能借"从库里补 key"这条路
+            // 把别人的密钥拿去发请求 —— 那就是替人花钱。
+            throw new com.aihub.common.BusinessException(com.aihub.common.ErrorCode.NOT_FOUND,
+                    "没有这个接入点：" + provider);
+        }
         if (exist != null) {
             if (baseUrl == null || baseUrl.isBlank()) {
                 baseUrl = exist.getBaseUrl();
@@ -317,10 +326,10 @@ public class ChatController {
         return R.ok(m);
     }
 
-    /** 某个供应商下的全部模型（含已停用的）。 */
+    /** 某个供应商下的全部模型（含已停用的）。私有接入点只有主人与团队长看得到。 */
     @GetMapping("/api/identity/providers/{provider}/models")
     public R<java.util.List<Map<String, Object>>> providerModels(@PathVariable String provider) {
-        return R.ok(identityService.modelsOf(provider));
+        return R.ok(identityService.modelsOf(provider, WhoAmI.userId()));
     }
 
     /** 启停一个模型。可逆操作，比删掉再重填更常用。 */
@@ -330,7 +339,7 @@ public class ChatController {
         String modelId = body.get("modelId") == null ? null : String.valueOf(body.get("modelId"));
         boolean enabled = Boolean.TRUE.equals(body.get("enabled"))
                 || "true".equalsIgnoreCase(String.valueOf(body.get("enabled")));
-        identityService.setModelEnabled(provider, modelId, enabled);
+        identityService.setModelEnabled(provider, modelId, enabled, WhoAmI.userId());
         return R.ok(null, enabled ? "已启用" : "已停用");
     }
 
@@ -342,8 +351,18 @@ public class ChatController {
      */
     @PostMapping("/api/identity/providers/test")
     public R<Map<String, Object>> testProvider(@RequestBody Map<String, String> body) {
+        String provider = body.get("provider");
+        // 只传 provider（不传地址/key）时，后端会拿库里的配置去测 —— 那条路径
+        // 等于"用别人的 key 发一次真实请求"，必须先确认这条接入点他看得到。
+        if (provider != null && !provider.isBlank()) {
+            com.aihub.system.entity.LlmProvider p = providerAdminService.providerByKey(provider);
+            if (p != null && !identityService.canUseProvider(p, WhoAmI.userId())) {
+                throw new com.aihub.common.BusinessException(com.aihub.common.ErrorCode.NOT_FOUND,
+                        "没有这个接入点：" + provider);
+            }
+        }
         return R.ok(providerAdminService.testConnection(
-                body.get("provider"), body.get("baseUrl"),
+                provider, body.get("baseUrl"),
                 body.get("apiKey"), body.get("modelId"), body.get("modelPrefix")));
     }
 
@@ -355,12 +374,14 @@ public class ChatController {
      */
     @DeleteMapping("/api/identity/providers/{provider}/key")
     public R<Void> forgetKey(@PathVariable String provider) {
+        // 清 key 不改其余字段，但它照样是"改这条接入点"，归属校验不能省。
+        identityService.assertProviderWritable(provider, WhoAmI.userId());
         return R.ok(null, providerAdminService.forgetKey(provider));
     }
 
     @DeleteMapping("/api/identity/providers/{provider}")
     public R<Void> deleteProvider(@PathVariable String provider) {
-        identityService.deleteProvider(provider);
+        identityService.deleteProvider(provider, WhoAmI.userId());
         return R.ok(null, "已删除");
     }
 
@@ -368,13 +389,13 @@ public class ChatController {
     @PostMapping("/api/identity/models")
     public R<Void> addModel(@RequestBody Map<String, String> body) {
         identityService.addModel(body.get("provider"), body.get("modelId"),
-                body.get("displayName"), body.get("note"));
+                body.get("displayName"), body.get("note"), null, WhoAmI.userId());
         return R.ok(null, "已添加");
     }
 
     @DeleteMapping("/api/identity/models")
     public R<Void> deleteModel(@RequestParam String provider, @RequestParam String modelId) {
-        identityService.deleteModel(provider, modelId);
+        identityService.deleteModel(provider, modelId, WhoAmI.userId());
         return R.ok(null, "已删除");
     }
 

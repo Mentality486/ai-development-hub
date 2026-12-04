@@ -7,6 +7,7 @@ import com.aihub.memory.mapper.MemoryMapper;
 import com.aihub.project.mapper.HubProjectMapper;
 import com.aihub.system.identity.IdentityService;
 import com.aihub.system.mapper.ConversationMapper;
+import com.aihub.system.mapper.LlmProviderMapper;
 import com.aihub.system.user.UserService;
 import com.aihub.task.mapper.HubTaskMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -61,6 +62,7 @@ public class AccountPurgeService {
     private final HubTaskMapper taskMapper;
     private final ConversationMapper conversationMapper;
     private final MemoryMapper memoryMapper;
+    private final LlmProviderMapper providerMapper;
 
     public AccountPurgeService(UserService userService,
                                IdentityService identityService,
@@ -70,7 +72,8 @@ public class AccountPurgeService {
                                HubProjectMapper projectMapper,
                                HubTaskMapper taskMapper,
                                ConversationMapper conversationMapper,
-                               MemoryMapper memoryMapper) {
+                               MemoryMapper memoryMapper,
+                               LlmProviderMapper providerMapper) {
         this.userService = userService;
         this.identityService = identityService;
         this.channelUserMapper = channelUserMapper;
@@ -80,6 +83,7 @@ public class AccountPurgeService {
         this.taskMapper = taskMapper;
         this.conversationMapper = conversationMapper;
         this.memoryMapper = memoryMapper;
+        this.providerMapper = providerMapper;
     }
 
     /**
@@ -127,8 +131,12 @@ public class AccountPurgeService {
         }
         // ⑧ AI 身份：删库记录（文件在事务外删）
         r.put("identities", identityService.deleteIdentityRecord(userId));
+        // ⑨ 接入点：退回团队公用。不删 —— 那行可能还挂着别人在用的模型配置，
+        //    删掉会让正在用它的 AI 总管下次说话直接失败；退回公用至少还能用，
+        //    团队长在页面上看得见、能接手或删掉。
+        r.put("providers", providerMapper.detachOwner(userId));
 
-        // ⑨ 账号本身（含"不能删自己""不能删最后一个管理员"的保护）
+        // ⑩ 账号本身（含"不能删自己""不能删最后一个管理员"的保护）
         userService.delete(userId, operator);
 
         log.info("已清理账号关联数据：用户={}（id={}）{}", username, userId, r);
