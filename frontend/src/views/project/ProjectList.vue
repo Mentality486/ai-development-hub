@@ -744,13 +744,15 @@ async function onTogglePolicy(key: string, value: boolean) {
 }
 
 function riskClass(key: string) {
-  return key === 'allowPush' || key === 'allowMergeMain' || key === 'allowDeploy' ? 'is-high' : 'is-ok'
+  // allowMergeMain 不算高危：它默认开着、只做快进、合不进时一个字都不改。
+  // 标成红色会让人以为打开它很危险，反而去关掉 —— 那才是真正的坏结果。
+  return key === 'allowPush' || key === 'allowDeploy' ? 'is-high' : 'is-ok'
 }
 function riskHint(key: string) {
   if (key === 'allowPush') return '默认关闭：需求禁止未经确认自动 push'
   if (key === 'allowMergeMain') {
     // 说清"合并到哪里"：目标取下面填的默认分支，不是写死的 master/main
-    return '默认关闭：关着时任务改完不自动合，你可以在任务详情里手动点「现在合并」'
+    return '默认开启：只做快进，合不进时不动任何文件；关掉后可在任务详情里手动点「现在合并」'
   }
   if (key === 'allowDeploy') return '默认关闭：需求禁止自动部署生产'
   return ''
