@@ -127,6 +127,20 @@ public class TaskDispatcher {
     private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.ApprovalDesk>
             approvalDeskProvider;
 
+    /**
+     * 记忆写入（任务层与 Agent 层）。
+     *
+     * <p>用 {@code ObjectProvider}：记忆实现住在 hub-memory，而 hub-memory 只依赖
+     * hub-common —— 让 hub-task 直接依赖 hub-memory 会把依赖图连成环。单测里拿不到
+     * 实现时这两层就不写，任务的终态判定完全不受影响。
+     *
+     * <p><b>为什么任务也要写记忆</b>：修复前 {@code hub_memory} 里五层只有用户层有写入方，
+     * 任务层恒为 0 条。可"这个任务是怎么做的、改了哪些文件、复核怎么看"恰恰是最该被
+     * 下一次任务参考的东西 —— 没有它，每个任务都是从零开始，重复踩同一个坑。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter>
+            memoryWriterProvider;
+
     @org.springframework.beans.factory.annotation.Autowired
     public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
                           TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
@@ -140,7 +154,9 @@ public class TaskDispatcher {
                           org.springframework.beans.factory.ObjectProvider<com.aihub.common.ApprovalDesk>
                                   approvalDeskProvider,
                           org.springframework.beans.factory.ObjectProvider<TaskDeliveryService>
-                                  deliveryServiceProvider) {
+                                  deliveryServiceProvider,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter>
+                                  memoryWriterProvider) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -154,6 +170,28 @@ public class TaskDispatcher {
         this.workflowRegistryProvider = workflowRegistryProvider;
         this.approvalDeskProvider = approvalDeskProvider;
         this.deliveryServiceProvider = deliveryServiceProvider;
+        this.memoryWriterProvider = memoryWriterProvider;
+    }
+
+    /**
+     * 兼容构造器：不带记忆写入（老单测用）。
+     */
+    public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
+                          TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
+                          AgentRunMapper runMapper, AgentExecutionService executionService,
+                          TaskService taskService, HubProjectMapper projectMapper,
+                          ApplicationEventPublisher events,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
+                                  settingReaderProvider,
+                          org.springframework.beans.factory.ObjectProvider<WorkflowRegistry>
+                                  workflowRegistryProvider,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.ApprovalDesk>
+                                  approvalDeskProvider,
+                          org.springframework.beans.factory.ObjectProvider<TaskDeliveryService>
+                                  deliveryServiceProvider) {
+        this(taskMapper, stepMapper, taskAgentMapper, agentMapper, runMapper, executionService,
+                taskService, projectMapper, events, settingReaderProvider, workflowRegistryProvider,
+                approvalDeskProvider, deliveryServiceProvider, null);
     }
 
     /**
@@ -421,7 +459,24 @@ public class TaskDispatcher {
             // "写 hub_task_agent 记录"这一半，执行路径从没派过它 ——
             // 库里三条复核记录停在 ASSIGNED，界面写着"复核者：X"实际没跑。
             // 复核在编译测试通过之后、判 SUCCESS 之前做，结论并入执行报告。
-            String review = runReview(task, cwd, bo);
+            ReviewPlanner.Outcome review = runReview(task, cwd, bo);
+
+            // 复核结论参与判定，但只有一种情况会改变终态：复核者在最后一行
+            // 明确写了「结论：有问题」。
+            //
+            // 为什么只认这一种：正文里几乎必然出现"这段有问题的地方在于"这类词，
+            // 全文匹配会把一篇"整体可以接受，只一处变量名有问题"的复核判成否决，
+            // 复核就变成了随机否决器。只看结论行，含义是明确的。
+            //
+            // 为什么敢让模型否掉一个编译测试都通过的任务：这里判的是"改动有没有
+            // 真的实现需求"，编译通过回答不了这个问题（改错文件也能编译通过）。
+            // 而且理由里带「复核未通过」四个字，AutoRetryPolicy 认得出它是可重试的 ——
+            // 换一个 Agent 再做一遍，比把一次跑偏的改动记成成功更划算。
+            if (review.verdict().blocking()) {
+                failTask(task, "复核未通过（" + review.verdict().label() + "）："
+                        + truncate(review.text(), 1500));
+                return;
+            }
 
             // 抓交付物：改动清单 + diff 全文 + （按项目配置）本地提交。
             //
@@ -465,6 +520,8 @@ public class TaskDispatcher {
             taskService.log(task.getId(), TaskLog.TYPE_STATE, "任务成功：" + bo.summary());
             updateAgentStats(agent, true);
             publishOutcome(task, TaskStatus.SUCCESS, task.getResultSummary(), null, agent);
+            rememberOutcome(task, agent, TaskStatus.SUCCESS, bo.summary(), review,
+                    capt == null ? null : capt.diffStat());
 
         } catch (RuntimeException e) {
             log.error("任务 {} 执行异常", task.getTaskNo(), e);
@@ -863,10 +920,32 @@ public class TaskDispatcher {
             return;
         }
 
-        // 驳回 / 过期 / 取消：三种都不该自动重试，原因文案要让 AutoRetryPolicy 认出来
+        // 过期单独处理：它不是"被驳回"，是"没人看见"。
+        //
+        // 修复前这里和驳回走同一条路 —— 直接把任务判失败。而库里 19 张单里 11 张是
+        // 过期：审批默认 30 分钟失效，半夜跑的任务几乎必然过期，于是"没人及时点一下"
+        // 被记成了"任务失败"。用户第二天看到的是一个失败任务，里面的改动、
+        // 已完成的步骤、待确认的成果全被判死 —— 而这些明明都还在。
+        //
+        // 改成暂停：状态可续、进度保留、点「继续」就能接着跑。
+        // 不改成自动重排，是因为重排会立刻再撞同一道门、再建一张新单，
+        // 变成"每 30 分钟生成一张过期单"的机器。
+        if ("EXPIRED".equals(status)) {
+            try {
+                taskService.transition(task, TaskStatus.PAUSED);
+                taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                        "审批单 " + approvalNo + " 已过期（有效期内没有人处理），任务已暂停。"
+                                + "进度和改动都还在，确认后点「继续」即可接着跑");
+            } catch (RuntimeException e) {
+                log.warn("审批过期后暂停任务 {} 失败：{}", task.getTaskNo(), e.getMessage());
+                failTask(task, "审批过期（" + approvalNo + "），且无法转为暂停：" + e.getMessage());
+            }
+            return;
+        }
+
+        // 驳回 / 取消：两种都不该自动重试，原因文案要让 AutoRetryPolicy 认出来
         String reason = switch (status == null ? "" : status) {
             case "REJECTED" -> "审批被驳回（" + approvalNo + "），需要人工确认后再处理";
-            case "EXPIRED" -> "审批过期（" + approvalNo + "），有效期内没有人处理";
             default -> "审批已取消（" + approvalNo + "）";
         };
         failTask(task, reason);
@@ -954,6 +1033,10 @@ public class TaskDispatcher {
                     return;
                 }
                 publishOutcome(fresh, TaskStatus.FAILED, null, reason, a);
+                // 失败也要写记忆：下次同一个 Agent 被派到同类活之前，
+                // "它上次在这类任务上是怎么挂的"是最有用的一句话。
+                // 自动重试的分支上面已经 return 了，所以这里记的是"最终失败"。
+                rememberOutcome(fresh, a, TaskStatus.FAILED, reason, null, null);
             }
         } catch (RuntimeException e) {
             log.warn("标记任务失败时出错：{}", e.getMessage());
@@ -1037,6 +1120,56 @@ public class TaskDispatcher {
         }
     }
 
+    /**
+     * 把"这次干了什么"写进记忆的任务层 / Agent 层 / 项目层 / 系统层（S10）。
+     *
+     * <p><b>为什么必须挂在这里</b>：{@code hub_memory} 有五层，读取路径（拼系统提示词时
+     * {@code MemoryService.recall}）对另外四层一直是有代码的，但修复前只有用户层有写入方 ——
+     * 那四层在库里恒为 0 条，读得到、没人写，等于从来没生效过。用户看到的症状是
+     * "它每次都不记得这个项目怎么构建、上次那个坑踩过"。
+     *
+     * <p>整体吞异常：记忆是锦上添花，写不进去必须只留一条 warn ——
+     * 绝不能因为"没记住"把一个真干成了活的任务判成失败。
+     */
+    private void rememberOutcome(HubTask task, AgentRegistry agent, String outcome,
+                                 String detail, ReviewPlanner.Outcome review, String diffStat) {
+        com.aihub.common.MemoryWriter writer = memoryWriterProvider == null
+                ? null : memoryWriterProvider.getIfAvailable();
+        if (writer == null || !writer.available()) {
+            return;
+        }
+        try {
+            // 任务层写全文摘要：下次同一个任务被重试或追问时，"上一轮发生了什么"直接可读
+            TaskMemoryRecorder.recordTask(writer, task, outcome, detail, review, diffStat);
+            // Agent 层只写一句战绩：调度打分之外还要有"这个 Agent 在这类活上什么表现"
+            TaskMemoryRecorder.recordAgent(writer, task,
+                    agent == null ? null : agent.getAgentKey(),
+                    agent == null ? null : agent.getDisplayName(),
+                    outcome, detail, diffStat);
+            // 项目层写"最近交付"：换一个任务来的时候，能知道这个项目上次改到哪
+            TaskMemoryRecorder.recordProject(writer, task, projectNameOf(task), outcome, diffStat);
+            // 系统层写"最近一次收尾"：它进每一次系统提示词，所以是摘要不是流水
+            TaskMemoryRecorder.recordSystem(writer, task, outcome,
+                    TaskStatus.SUCCESS.equals(outcome) ? null : detail);
+        } catch (RuntimeException e) {
+            log.warn("写任务记忆失败（不影响任务状态）：{}", e.getMessage());
+        }
+    }
+
+    /** 项目名只在写记忆时用，查不到就算了 —— 名字缺失不该让这次写入失败。 */
+    private String projectNameOf(HubTask task) {
+        if (task == null || task.getProjectId() == null) {
+            return null;
+        }
+        try {
+            var p = projectMapper.selectById(task.getProjectId());
+            return p == null ? null : p.getName();
+        } catch (RuntimeException e) {
+            log.debug("查项目名失败（写记忆用）：{}", e.getMessage());
+            return null;
+        }
+    }
+
     /** 更新 Agent 累计成功率，供下次调度打分使用。 */
     private void updateAgentStats(AgentRegistry agent, boolean success) {
         if (agent == null) {
@@ -1059,36 +1192,48 @@ public class TaskDispatcher {
      * 让派发阶段挑出的复核者独立看一遍改动。
      *
      * <p>刻意做成"尽力而为"：复核者起不来、跑挂、超时，都只记日志并把原因写进报告，
-     * 不让任务因此失败。理由是主任务的成败已经由编译与测试这类客观判据决定了，
-     * 复核者是补充视角；它的结论是模型输出，没有可复核的证据链，
-     * 拿它去否掉一次编译测试都通过的任务，比不复核更糟。
+     * 不让任务因此失败。
      *
-     * @return 复核结论（含失败原因）；无需复核或没派成功时返回 null
+     * <p><b>但"复核者明确说有问题"例外</b>：那种情况返回
+     * {@link ReviewPlanner.Verdict#REJECT}，由调用方决定是否把任务判成失败。
+     * 两者的区别是"复核没做成"与"复核做成了且结论是否决"—— 前者是我们这侧的问题，
+     * 不该让用户的任务背锅；后者是复核的结论，必须算数，否则复核就只是装饰。
+     *
+     * @return 复核结论（含失败原因）；无需复核或没派成功时返回
+     *         {@link ReviewPlanner.Outcome#none(String)}
      */
-    private String runReview(HubTask task, String cwd, BuildOutcome bo) {
+    private ReviewPlanner.Outcome runReview(HubTask task, String cwd, BuildOutcome bo) {
         ReviewPlanner.Plan plan;
         try {
-            plan = ReviewPlanner.plan(task, taskAgentMapper.selectByTask(task.getId()),
-                    bo.result(), bo.testResult());
+            List<TaskAgent> participants = taskAgentMapper.selectByTask(task.getId());
+            plan = ReviewPlanner.plan(task, participants, bo.result(), bo.testResult());
+            if (plan == null) {
+                // 跳过也要留痕。实测 TASK-10106 是 MEDIUM 任务、也成功了，
+                // 却一条复核记录都没有 —— 原因是只有一个候选 Agent，挑不出第二个人。
+                // 当时页面上看不出任何异常，事后也无从得知"这次为什么没复核"。
+                String why = ReviewPlanner.explainSkip(task, participants);
+                if (why != null) {
+                    taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN, why);
+                }
+                return ReviewPlanner.Outcome.none(null);
+            }
         } catch (RuntimeException e) {
             log.warn("任务 {} 准备复核时出错，跳过复核：{}", task.getTaskNo(), e.toString());
-            return null;
-        }
-        if (plan == null) {
-            return null;
+            return ReviewPlanner.Outcome.none("（准备复核时出错：" + e.getMessage() + "）");
         }
         AgentRegistry reviewer = agentMapper.selectById(plan.agentId());
         if (reviewer == null) {
             taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
                     "复核者已被删除，跳过复核");
-            return null;
+            return ReviewPlanner.Outcome.none("（复核者已被删除，跳过复核）");
         }
         if (!AgentStatus.dispatchable(reviewer.getStatus())) {
             // 复核者忙着别的任务时不排队等它——那会把已经做完的任务卡在这里。
             taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
                     "复核者 " + reviewer.getDisplayName() + " 当前为"
                             + AgentStatus.label(reviewer.getStatus()) + "，本次跳过复核");
-            return null;
+            return ReviewPlanner.Outcome.none("（复核者 " + reviewer.getDisplayName()
+                    + " 当前为" + AgentStatus.label(reviewer.getStatus()) + "，本次跳过复核）");
         }
 
         TaskAgent record = taskAgentMapper.selectByTaskAndRole(task.getId(), TaskAgent.ROLE_REVIEWER)
@@ -1102,7 +1247,8 @@ public class TaskDispatcher {
                 taskAgentMapper.updateSession(record.getId(), session.getId());
                 taskAgentMapper.updateStatus(record.getId(), TaskAgent.STATUS_RUNNING);
             }
-            AgentRun run = executionService.startRun(session.getSessionKey(), plan.prompt());
+            AgentRun run = executionService.startRun(session.getSessionKey(), plan.prompt(),
+                    task.getId(), task.getTaskNo());
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已下发复核：" + run.getRunNo());
             AgentRun finished = awaitRun(run.getId(), stepTimeoutMs());
 
@@ -1116,12 +1262,22 @@ public class TaskDispatcher {
                         : safe(finished.getError(), safe(finished.getStopReason(), "复核未成功"));
                 taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
                         "复核未完成：" + why);
-                return "（复核未完成：" + why + "）";
+                return ReviewPlanner.Outcome.none("（复核未完成：" + why + "）");
             }
             String text = safe(finished.getOutput(), "").trim();
-            taskService.log(task.getId(), TaskLog.TYPE_AGENT,
-                    "复核完成，结论 " + text.length() + " 字");
-            return text.isBlank() ? "（复核者没有给出结论）" : text;
+            if (text.isBlank()) {
+                taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                        "复核者没有给出结论，按未给出结论处理");
+                return ReviewPlanner.Outcome.none("（复核者没有给出结论）");
+            }
+            ReviewPlanner.Verdict verdict = ReviewPlanner.parse(text);
+            // 判定写进日志：报告里有一段自由文本，但"算不算通过"必须是一句话，
+            // 否则事后翻报告只能靠人重新读一遍模型输出。
+            taskService.log(task.getId(),
+                    verdict.blocking() ? TaskLog.TYPE_STATE : TaskLog.TYPE_AGENT,
+                    verdict.blocking() ? TaskLog.LEVEL_WARN : TaskLog.LEVEL_INFO,
+                    "复核完成，判定 " + verdict.label() + "（结论 " + text.length() + " 字）");
+            return new ReviewPlanner.Outcome(text, verdict);
         } catch (RuntimeException e) {
             if (record != null) {
                 taskAgentMapper.updateStatus(record.getId(), TaskAgent.STATUS_FAILED);
@@ -1129,12 +1285,12 @@ public class TaskDispatcher {
             log.warn("任务 {} 复核失败：{}", task.getTaskNo(), e.toString());
             taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
                     "复核异常，已跳过：" + e.getMessage());
-            return "（复核异常，已跳过：" + e.getMessage() + "）";
+            return ReviewPlanner.Outcome.none("（复核异常，已跳过：" + e.getMessage() + "）");
         }
     }
 
     private String buildResultSummary(HubTask task, AgentRegistry agent, AgentRun lastRun, BuildOutcome bo,
-                                      String review, Capture capt) {
+                                      ReviewPlanner.Outcome review, Capture capt) {
         StringBuilder sb = new StringBuilder();
         sb.append("任务 ").append(task.getTaskNo()).append(" 由 ").append(agent.getDisplayName())
                 .append("（").append(agent.getAgentKey()).append("）执行完成。\n");
@@ -1167,8 +1323,11 @@ public class TaskDispatcher {
         if (lastRun != null && lastRun.getOutput() != null && !lastRun.getOutput().isBlank()) {
             sb.append("\nAgent 结论：").append(truncate(lastRun.getOutput().trim(), 1500));
         }
-        if (review != null && !review.isBlank()) {
-            sb.append("\n\n独立复核：").append(truncate(review.trim(), 1500));
+        if (review != null && review.text() != null && !review.text().isBlank()) {
+            // 印判定而不是只印原文：报告里那段自由文本要读一遍才知道结论，
+            // 而"这次复核算不算过"应该一眼能看到。
+            sb.append("\n\n独立复核（").append(review.verdict().label()).append("）：")
+                    .append(truncate(review.text().trim(), 1500));
         }
         return sb.toString();
     }

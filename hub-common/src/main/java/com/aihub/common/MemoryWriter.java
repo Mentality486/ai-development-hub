@@ -46,6 +46,72 @@ public interface MemoryWriter {
         return remember(userKey, content, "AUTO") == null;
     }
 
+    /**
+     * 往<b>指定层</b>写一条记忆。
+     *
+     * <p><b>为什么需要它</b>：需求里的记忆分五层（用户/项目/Agent/任务/系统），
+     * 但很长一段时间这张表只有 {@code scope = USER} 一个值 —— 库里其余四层恒定 0 条。
+     * 原因不是读取路径缺了（{@code MemoryService#recall} 五层都在读），而是
+     * <b>写入方只有「写用户层」这一个方法</b>：谁想记点项目层的经验、任务层的复盘，
+     * 都没有地方可写。于是"五层记忆"实际退化成"用户偏好"一层。
+     *
+     * <p>层级语义见 {@link MemoryScope}。归属键的约束也由它定义：
+     * 系统层恒为 {@code global}，其余四层必须给出归属键（留空会把一条
+     * 只对某个项目/某个人成立的经验，变成对所有人和所有项目都生效的"常识"）。
+     *
+     * <p>默认实现<b>只支持用户层</b>，其余层返回一句明确的拒绝原因 ——
+     * 这样第三方实现（测试桩）与 {@link #NONE} 不必为五层都写一遍；
+     * 真实现若也走这个默认值，就会被"该层没有写入方"这句话直接暴露出来，
+     * 而不是静默写进用户层造成归属错乱。
+     *
+     * @param scope    层级，取值见 {@link MemoryScope}
+     * @param scopeKey 归属键（系统层传 {@link MemoryScope#GLOBAL_KEY} 或不传）
+     * @param content  记忆正文，调用方负责去掉「记住：」这类指令词
+     * @param source   来源标记，见 {@code Memory.SOURCE_*} 与 {@code AUTO}
+     * @return null 表示成功；非 null 是给人看的失败原因
+     */
+    default String rememberIn(String scope, String scopeKey, String content, String source) {
+        String s = MemoryScope.normalize(scope);
+        if (s == null || MemoryScope.USER.equals(s)) {
+            return remember(scopeKey, content, source);
+        }
+        return "记忆实现不支持写「" + MemoryScope.label(s) + "」层。";
+    }
+
+    /**
+     * 往指定层自动沉淀一条（失败只记日志，不打扰用户）。
+     *
+     * <p>与 {@link #rememberAuto} 的关系同 {@link #rememberIn} 与 {@link #remember}：
+     * 一个是"用户要求的"、一个是"系统自己总结的"，失败处理方式不同。
+     */
+    default boolean rememberAutoIn(String scope, String scopeKey, String content) {
+        return rememberIn(scope, scopeKey, content, "AUTO") == null;
+    }
+
+    /**
+     * 往指定层写一条<b>固定标题</b>的记忆：同一层、同一归属键、同一标题只保留一条。
+     *
+     * <p><b>为什么需要"固定标题"这种写法</b>：系统自己产出的记忆（任务复盘、Agent 战绩、
+     * 项目最近交付、中枢运行概况）如果每次都追加一条，跑几百个任务之后就会把召回窗口占满 ——
+     * 每层只取 {@code memory.recall.per-scope} 条（默认 8），用户自己的偏好会被系统流水
+     * 挤出去，列表页也会变成一屏又一屏「任务复盘」。
+     *
+     * <p>语义是"这条摘要现在是什么"，不是"历史上发生过什么"。历史本来就在
+     * {@code hub_task} / {@code hub_task_log} 里，记忆要存的是<b>下次能直接用的那句结论</b>。
+     *
+     * <p>默认实现退回 {@link #rememberIn}（只会追加，不会覆盖）：对测试桩够用；
+     * 真实现若不覆写，症状是记忆条数缓慢增长而不是数据错乱，可以接受。
+     *
+     * @param title  固定标题，也是"覆盖哪一条"的键
+     * @param source 来源标记；传 null 时按自动沉淀处理
+     * @return null 表示成功；非 null 是给人看的失败原因
+     */
+    default String rememberTitled(String scope, String scopeKey, String title, String content,
+                                  String source) {
+        String body = title == null || title.isBlank() ? content : title + "：" + content;
+        return rememberIn(scope, scopeKey, body, source);
+    }
+
     /** 实现方是否可用，让调用方能区分"没记住"与"记忆模块没装"。 */
     default boolean available() {
         return true;

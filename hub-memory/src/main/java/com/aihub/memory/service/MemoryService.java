@@ -258,6 +258,47 @@ public class MemoryService {
         return m;
     }
 
+    /**
+     * 按标题覆盖写：同一层、同一归属键、同一标题只保留一条，内容永远是最新那次。
+     *
+     * <p><b>为什么需要它</b>：系统自己产出的记忆（任务复盘、Agent 战绩、项目最近交付、
+     * 中枢运行概况）如果每次都追加一条，跑几百个任务之后就会把召回窗口占满 ——
+     * 每层只取 {@code memory.recall.per-scope} 条（默认 8），用户自己的偏好会被
+     * 系统流水挤出去，而且列表页会变成一屏又一屏"任务复盘"。
+     *
+     * <p>固定标题 + 覆盖写保证每种摘要恒为一条。用户仍然可以在「记忆」页改它或删它 ——
+     * 删了下次任务会重新建一条，这正是期望行为。
+     *
+     * @return 落库后的记忆；内容为空或写库失败时返回 null
+     */
+    @Transactional
+    public Memory upsertByTitle(Memory m, String operator) {
+        if (m == null || m.getTitle() == null || m.getTitle().isBlank()) {
+            return null;
+        }
+        m.setId(null);
+        m.setScope(normalizeScope(m.getScope()));
+        m.setScopeKey(m.getScopeKey() == null ? "" : m.getScopeKey().trim());
+        if (Memory.SCOPE_USER.equals(m.getScope()) && m.getScopeKey().isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "用户记忆要指明是谁的：填登录名（如 admin）。");
+        }
+        Memory old = mapper.selectByTitle(m.getScope(), m.getScopeKey(), m.getTitle());
+        if (old == null) {
+            return create(m, operator);
+        }
+        old.setContent(m.getContent());
+        if (m.getSource() != null) {
+            old.setSource(m.getSource());
+        }
+        if (m.getImportance() != null) {
+            old.setImportance(clampImportance(m.getImportance()));
+        }
+        old.setTags(m.getTags());
+        old.setStatus(Memory.STATUS_ACTIVE);
+        return update(old.getId(), old, operator);
+    }
+
     @Transactional
     public Memory update(Long id, Memory patch, String operator) {
         Memory old = get(id);

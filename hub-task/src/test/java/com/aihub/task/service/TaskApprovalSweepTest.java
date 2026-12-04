@@ -224,8 +224,8 @@ class TaskApprovalSweepTest {
     }
 
     @Test
-    @DisplayName("过期时任务失败，原因里带「审批过期」")
-    void expiredFailsTask() {
+    @DisplayName("过期时任务转暂停而不是失败 —— 活还在，点继续就能接着跑")
+    void expiredPausesTask() {
         TaskDispatcher d = dispatcher(ApprovalDesk.NONE);
         HubTask t = waitingTask("APR-10009");
         when(taskMapper.selectAwaitingApproval()).thenReturn(List.of(t));
@@ -233,8 +233,14 @@ class TaskApprovalSweepTest {
 
         d.onApprovalDecided("APR-10009", "EXPIRED");
 
+        // 过期不等于失败。库里 19 张单里 11 张是过期：审批默认 30 分钟失效，
+        // 半夜跑的任务几乎必然过期，于是"没人及时点一下"被记成了"任务失败" ——
+        // 而里面的改动、已完成的步骤、待确认的成果明明都还在。
+        // 所以这里钉的是 PAUSED，并且明确不许落到 FAILED。
+        verify(taskService).transition(t, TaskStatus.PAUSED);
+        verify(taskMapper, never()).transition(anyLong(), anyString(), eq(TaskStatus.FAILED));
         verify(taskService).log(eq(41L), anyString(), anyString(),
-                argThatContains("审批过期"));
+                argThatContains("已过期"));
     }
 
     @Test

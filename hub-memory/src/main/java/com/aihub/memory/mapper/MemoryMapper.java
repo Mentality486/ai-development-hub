@@ -43,6 +43,27 @@ public interface MemoryMapper extends BaseMapper<Memory> {
             """)
     List<Memory> selectGeneric(@Param("scope") String scope, @Param("limit") int limit);
 
+    /**
+     * 按「层 + 归属键 + 标题」找唯一那条，供"固定标题覆盖写"用。
+     *
+     * <p>为什么不给 (scope, scope_key, title) 加唯一索引：标题是用户可编辑的，
+     * 加唯一约束会让「两个人各自建一条同名记忆」直接报数据库错误，
+     * 而那是完全合理的操作。这里的覆盖写只服务系统自己产出的那几条固定标题
+     * （任务复盘、任务战绩、最近交付、中枢运行概况），宁可多查一次也不动表结构。
+     *
+     * <p>取 {@code id} 最小的那条：万一历史上已经因为并发插入留下了重复，
+     * 每次都写同一条才不会出现"越写越多"。
+     */
+    @Select("""
+            SELECT * FROM hub_memory
+            WHERE scope = #{scope} AND scope_key = #{scopeKey} AND title = #{title}
+            ORDER BY id ASC
+            LIMIT 1
+            """)
+    Memory selectByTitle(@Param("scope") String scope,
+                         @Param("scopeKey") String scopeKey,
+                         @Param("title") String title);
+
     /** 列表页：可按层/状态/关键词过滤。keyword 为 null 时不过滤。 */
     @Select("""
             <script>
