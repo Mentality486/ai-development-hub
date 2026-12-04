@@ -717,6 +717,14 @@ public class TaskService {
         // 只能走显式 SQL。
         taskMapper.clearError(t.getId());
         t.setErrorMessage(null);
+        // 上一轮的合并结果同理必须清掉：合并记的是"这次交付合到哪了"，
+        // 而重试会产生一份新的提交、走一次新的合并。留着旧值会让人看到
+        // 一个"合并失败"的红字停在一个其实已经成功合进去的任务上。
+        taskMapper.clearMergeResult(t.getId());
+        t.setMergeStatus(null);
+        t.setMergeSha(null);
+        t.setMergeNote(null);
+        t.setMergedAt(null);
         transition(t, TaskStatus.QUEUED);
         log(t.getId(), TaskLog.TYPE_STATE, "任务已重新入队（第 " + t.getRetryCount() + " 次尝试）"
                 + (redoAll ? "；上次卡在验收阶段，本次所有步骤重做" : "")

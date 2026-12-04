@@ -160,6 +160,17 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
                        @Param("at") java.time.LocalDateTime at);
 
     /**
+     * 清掉合并结果（重试时用）。
+     *
+     * <p>不能用 {@code setMergeResult(id, null, ...)} 代替：那样合并失败与
+     * "从没合过"会写成同一行数据。重试要的正是后者 —— 上一轮的合并结论
+     * 对这一轮的新提交没有任何意义。
+     */
+    @Update("UPDATE hub_task SET merge_status = NULL, merge_sha = NULL, merge_note = NULL, "
+            + "merged_at = NULL, updated_at = NOW(3) WHERE id = #{id}")
+    int clearMergeResult(@Param("id") Long id);
+
+    /**
      * 记下"这个任务的工作区已经被回收"。
      *
      * <p>显式 SQL 是因为 {@code updateById} 跳过 null，而"回收过了"这个动作

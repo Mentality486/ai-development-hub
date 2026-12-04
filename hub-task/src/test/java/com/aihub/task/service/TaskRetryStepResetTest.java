@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -134,6 +135,22 @@ class TaskRetryStepResetTest {
 
         assertEquals(2, r.getRetryCount());
         verify(taskMapper).bumpRetry(11L);
+    }
+
+    @Test
+    @DisplayName("重试要清掉上一轮的合并结果，否则成功任务上还挂着上一次的'合并失败'")
+    void clearsPreviousMergeResult() {
+        task.setMergeStatus("FAILED");
+        task.setMergeSha(null);
+        task.setMergeNote("主工作副本在别的分支上");
+        when(stepMapper.selectByTask(11L)).thenReturn(
+                new ArrayList<>(List.of(step(1, TaskStep.FAILED))));
+
+        HubTask r = service.retry("TASK-20001");
+
+        verify(taskMapper).clearMergeResult(11L);
+        assertNull(r.getMergeStatus(), "重试后内存对象也要清干净，否则同一轮日志里还带着旧结论");
+        assertNull(r.getMergeNote());
     }
 
     @Test

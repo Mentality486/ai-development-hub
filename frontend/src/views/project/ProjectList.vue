@@ -376,7 +376,7 @@ const policyLabels: Record<string, string> = {
   useWorktree: '每个任务使用独立 Git Worktree',
   allowLocalCommit: '允许 Agent 创建本地提交',
   allowPush: '允许自动 push 到远端',
-  allowMergeMain: '允许合并到主分支',
+  allowMergeMain: '允许自动合并回默认分支',
   allowDeploy: '允许自动部署'
 }
 
@@ -715,9 +715,15 @@ async function onTogglePolicy(key: string, value: boolean) {
   if (!editing.value) return
   // 高危开关要二次确认：误开 allowPush 后果比误开别的都严重
   if (value && (key === 'allowPush' || key === 'allowMergeMain' || key === 'allowDeploy')) {
+    // 合并这一项要把"合到哪条分支"说清楚 —— 否则人以为合的是 master，实际是这里填的那条
+    const where = form.defaultBranch ? `「${form.defaultBranch}」` : '（还没填默认分支，开了也合不了）'
+    const what = key === 'allowMergeMain'
+      ? `Agent 每完成一个任务，就会把改动快进合并到本项目的默认分支 ${where}。`
+        + '只做快进：目标分支上有别人的新提交时它会拒绝并留一句说明，不会替你做合并提交。'
+      : 'Agent 可能在你没看过改动的情况下把代码推到远端/合并/部署。'
     try {
       await ElMessageBox.confirm(
-        `开启「${policyLabels[key]}」后，Agent 可能在你没看过改动的情况下把代码推到远端/合并/部署。\n\n确认开启？`,
+        `开启「${policyLabels[key]}」后，${what}\n\n确认开启？`,
         '高危操作',
         { type: 'warning', confirmButtonText: '确认开启', cancelButtonText: '取消' }
       )
@@ -742,7 +748,10 @@ function riskClass(key: string) {
 }
 function riskHint(key: string) {
   if (key === 'allowPush') return '默认关闭：需求禁止未经确认自动 push'
-  if (key === 'allowMergeMain') return '默认关闭：需求禁止自动合并主分支'
+  if (key === 'allowMergeMain') {
+    // 说清"合并到哪里"：目标取下面填的默认分支，不是写死的 master/main
+    return '默认关闭：关着时任务改完不自动合，你可以在任务详情里手动点「现在合并」'
+  }
   if (key === 'allowDeploy') return '默认关闭：需求禁止自动部署生产'
   return ''
 }
