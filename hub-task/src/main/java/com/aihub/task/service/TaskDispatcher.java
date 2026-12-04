@@ -943,10 +943,12 @@ public class TaskDispatcher {
         try {
             HubTask fresh = taskMapper.selectById(task.getId());
             Long conversationId = fresh == null ? task.getConversationId() : fresh.getConversationId();
-            if (conversationId == null) {
-                // 不是从渠道发起的任务（Web 端），没有"回报给谁"这回事
-                return;
-            }
+            // 这里过去是 conversationId == null 就直接 return，即"Web 端建的任务不回报"。
+            // 现在网页对话里小明自己派的活也要把结果收回去（那条关联记在
+            // hub-channel 的 WebTaskLink 里，不在这个字段上），所以必须让它照发。
+            // 真正该不该发由监听者判断：TaskOutcomeNotifier 拿到事件后，
+            // 渠道任务按 conversationId 找会话，Web 任务去 WebTaskLink 里找，
+            // 两边都没有就什么都不做。
             events.publishEvent(new TaskOutcomeEvent(
                     task.getId(),
                     fresh == null ? task.getTaskNo() : fresh.getTaskNo(),
