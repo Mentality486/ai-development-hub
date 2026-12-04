@@ -55,6 +55,14 @@ public class ChatController {
     /** 接入点的"试一试"与密钥清除。 */
     private final com.aihub.system.llm.ProviderAdminService providerAdminService;
 
+    /**
+     * 网关口令代表谁。
+     *
+     * <p>{@code /v1/chat/completions} 走共享口令、没有登录态，身份只能来自
+     * 部署配置 {@code HUB_GATEWAY_USER}，不能来自请求体 —— 详见该类注释。
+     */
+    private final GatewayIdentity gatewayIdentity;
+
     /** 流式对话用独立线程池：不能占用 Tomcat 的工作线程，否则并发几个对话就把容器打满。 */
     private final ExecutorService streamExecutor = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "llm-stream");
@@ -68,7 +76,8 @@ public class ChatController {
                           com.aihub.system.llm.LlmUsageRecorder usageRecorder,
                           com.aihub.system.conversation.ConversationService conversationService,
                           com.aihub.system.llm.ModelCatalog modelCatalog,
-                          com.aihub.system.llm.ProviderAdminService providerAdminService) {
+                          com.aihub.system.llm.ProviderAdminService providerAdminService,
+                          GatewayIdentity gatewayIdentity) {
         this.commandService = commandService;
         this.identityService = identityService;
         this.channelIdentityService = channelIdentityService;
@@ -77,6 +86,7 @@ public class ChatController {
         this.conversationService = conversationService;
         this.modelCatalog = modelCatalog;
         this.providerAdminService = providerAdminService;
+        this.gatewayIdentity = gatewayIdentity;
     }
 
     /**
@@ -589,7 +599,21 @@ public class ChatController {
         // 真正的会话隔离与身份推断由 ChannelIdentityService 负责，它会把
         // "身份是推断出来的"这个事实记录到 hub_channel_session.identity_source。
         // 详见 docs/WeClaw协议核实报告.md。
-        String user = str(body.get("user"), "anonymous");
+        //
+        // 【2026-12-04 修改】body.user 不再参与身份判定。
+        //
+        // 原来它被直接当成记忆的 userKey 用。这条接口走的是共享口令，没有登录态，
+        // 于是"我是谁"完全由调用方自己填 —— 实测填 {"user":"admin"} 就能让 admin
+        // 名下 13 条私有记忆全部进提示词（prompt_tokens 3468，命中数逐条 +1），
+        // 而且自动记忆还会把调用方说的话写进 admin 的 scope_key。读得到、也写得进，
+        // 事后在记忆列表里完全分不清哪条是自己说的。
+        //
+        // 现在身份只能来自部署时的配置 HUB_GATEWAY_USER（见 GatewayIdentity）：
+        // 配了，这把令牌就代表那个人；没配，这把令牌没有个人记忆。
+        String claimedUser = str(body.get("user"), "anonymous");
+        var boundUser = gatewayIdentity.boundUser();
+        Long gatewayUserId = boundUser == null ? null : boundUser.getId();
+        String gatewayUserKey = boundUser == null ? null : boundUser.getUsername();
         List<Map<String, Object>> rawMessages = castMessages(body.get("messages"));
 
         // 取最后一条 user 消息作为本轮输入；历史我们自己在 CommandService 里维护，
@@ -614,10 +638,14 @@ public class ChatController {
         // 会共用一个上下文 —— 一旦有第二个人接入，两个人的对话会串在一起，
         // 而页面上看起来一切正常。走渠道服务之后，会话键由渠道+用户派生，
         // 并且身份来源（IDENTIFIED / INFERRED）会被如实记录。
-        boolean viaChannel = "anonymous".equals(user);
+        // 会话键仍然用 body.user —— 它只决定"我们这边的对话存在哪个桶里"，
+        // 不参与身份判定，也不影响记忆。故意不改成绑定身份：改了会让所有
+        // 未绑定的调用方挤进同一个桶，而它们互相之间本来就分不开（共用一把令牌），
+        // 强行合并只会把原本分开的两段上下文搅在一起。
+        boolean viaChannel = "anonymous".equals(claimedUser);
         String sessionKey;
         if (!viaChannel) {
-            sessionKey = "openai:" + user;
+            sessionKey = "openai:" + claimedUser;
         } else {
             sessionKey = channelIdentityService.resolve(wechatChannelKey(), null).session().getSessionKey();
         }
@@ -637,7 +665,7 @@ public class ChatController {
                     var handled = weChatInboundService.handle(wechatChannelKey(), null, null, userText);
                     reply = handled.reply();
                 } else {
-                    reply = commandService.chatOnceFor(WhoAmI.userId(), sessionKey, user, null, null, userText);
+                    reply = commandService.chatOnceFor(gatewayUserId, sessionKey, gatewayUserKey, null, null, userText);
                 }
             } catch (RuntimeException e) {
                 log.warn("OpenAI 兼容接口调用失败：{}", e.getMessage());
@@ -662,11 +690,15 @@ public class ChatController {
 
         // 流式：必须返回 text/event-stream，且 chunk 格式严格符合 OpenAI 规范，
         // 否则 WeClaw 那边解析不出内容，表现是"消息发出去了但没回复"。
-        final Long streamUserId = WhoAmI.userId();
+        // 流式同理：身份来自令牌绑定，不来自 body.user。
+        // 绑定为空时 userKey 为 null，CommandService 那边会自动跳过"沉淀记忆"，
+        // 所以这条路径不会写进任何人的个人记忆 —— 正是 B 方案要的效果。
+        final Long streamUserId = gatewayUserId;
+        final String streamUserKey = gatewayUserKey;
         SseEmitter emitter = new SseEmitter(0L);
         streamExecutor.submit(() -> {
             try {
-                commandService.chatFor(streamUserId, sessionKey, user, null, null, userText, delta -> {
+                commandService.chatFor(streamUserId, sessionKey, streamUserKey, null, null, userText, delta -> {
                     Map<String, Object> chunk = new LinkedHashMap<>();
                     chunk.put("id", id);
                     chunk.put("object", "chat.completion.chunk");
