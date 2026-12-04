@@ -713,14 +713,32 @@ async function onRemoveWorktree(row: WorktreeInfo) {
 
 async function onTogglePolicy(key: string, value: boolean) {
   if (!editing.value) return
+  // 合并单独一档：它默认就是开的、只做快进、合不进时一个字都不改。
+  // 把它和 push/deploy 一起标成「高危操作」，会让人以为打开它很危险，
+  // 于是去关掉 —— 而关掉的真实后果是"任务改完了但代码永远进不了主分支"，
+  // 那才是真正该避免的结果。
+  if (key === 'allowMergeMain') {
+    if (!value) return
+    const where = form.defaultBranch
+      ? `「${form.defaultBranch}」`
+      : '（还没填默认分支，开了也合不了）'
+    try {
+      await ElMessageBox.confirm(
+        `开启后，每个成功的任务都会把改动快进合并到本项目的默认分支 ${where}。`
+          + '只做快进：目标分支上有别人的新提交时它会拒绝并留一句说明，'
+          + '不会替你做合并提交，也不会动你未提交的改动。\n\n确认开启？',
+        '开启自动合并',
+        { type: 'info', confirmButtonText: '确认开启', cancelButtonText: '取消' }
+      )
+    } catch {
+      return
+    }
+    await applyPolicy(key, value)
+    return
+  }
   // 高危开关要二次确认：误开 allowPush 后果比误开别的都严重
-  if (value && (key === 'allowPush' || key === 'allowMergeMain' || key === 'allowDeploy')) {
-    // 合并这一项要把"合到哪条分支"说清楚 —— 否则人以为合的是 master，实际是这里填的那条
-    const where = form.defaultBranch ? `「${form.defaultBranch}」` : '（还没填默认分支，开了也合不了）'
-    const what = key === 'allowMergeMain'
-      ? `Agent 每完成一个任务，就会把改动快进合并到本项目的默认分支 ${where}。`
-        + '只做快进：目标分支上有别人的新提交时它会拒绝并留一句说明，不会替你做合并提交。'
-      : 'Agent 可能在你没看过改动的情况下把代码推到远端/合并/部署。'
+  if (value && (key === 'allowPush' || key === 'allowDeploy')) {
+    const what = 'Agent 可能在你没看过改动的情况下把代码推到远端/合并/部署。'
     try {
       await ElMessageBox.confirm(
         `开启「${policyLabels[key]}」后，${what}\n\n确认开启？`,
@@ -731,8 +749,13 @@ async function onTogglePolicy(key: string, value: boolean) {
       return
     }
   }
+  await applyPolicy(key, value)
+}
+
+/** 落库并同步本地状态。从两个分支汇到一处，免得同一段代码抄两遍抄出差异。 */
+async function applyPolicy(key: string, value: boolean) {
   try {
-    await saveProjectConfig(editing.value.id, {
+    await saveProjectConfig(editing.value!.id, {
       key, value: String(value), type: 'BOOLEAN',
       description: policyLabels[key]
     })
