@@ -673,6 +673,13 @@ const qrContent = ref('')
 const qrStatus = ref('wait')
 const qrError = ref<string | null>(null)
 let loginId = ''
+/**
+ * 当前这轮扫码的代号。
+ *
+ * 每次点「扫码登录 / 重新获取」都换一个。上一轮发出去的请求迟到了，
+ * 靠它认出来并丢掉 —— 只 clearTimeout 是挡不住**已经发出去**的那一次请求的。
+ */
+let pollToken = 0
 let pollTimer: number | null = null
 
 const qrLabel = computed(() => {
@@ -708,15 +715,69 @@ async function loadLogin() {
 }
 
 function stopPoll() {
+  // 换代号，让已经在路上那一次请求的结果作废
+  pollToken++
   if (pollTimer !== null) {
-    window.clearInterval(pollTimer)
+    window.clearTimeout(pollTimer)
     pollTimer = null
+  }
+}
+
+/**
+ * 轮询扫码状态。
+ *
+ * <p><b>为什么是 setTimeout 链而不是 setInterval</b>：微信侧的
+ * `get_qrcode_status` 是长轮询，服务端会把请求挂住约 30 秒才返回
+ * （实测单次 30.1 秒）。以前这里用 `setInterval(…, 2000)`，2 秒发一次、
+ * 每次 30 秒才回，30 秒内会叠出十几个在途请求。用户扫码确认后这些请求
+ * 几乎同时带着 `confirmed` 返回，于是页面弹出好几个「登录成功」。
+ *
+ * <p>改成「上一次回来之后，歇 INTERVAL 再发下一次」，任一时刻只有一个在途，
+ * 终态只可能被处理一次。这也顺带省掉了那十几个白跑的请求。
+ */
+const POLL_INTERVAL_MS = 1000
+
+function schedulePoll(token: number) {
+  pollTimer = window.setTimeout(() => void pollOnce(token), POLL_INTERVAL_MS)
+}
+
+async function pollOnce(token: number): Promise<void> {
+  if (token !== pollToken) return
+  try {
+    const p = await pollLogin(loginId)
+    // 等结果的这段时间里用户可能又点了一次「重新获取」，这次的结果已经过期
+    if (token !== pollToken) return
+    qrStatus.value = p.status
+    if (p.error) qrError.value = p.error
+    if (p.status === 'confirmed') {
+      // 先停轮询再弹提示：stopPoll 会换代号，后续迟到的响应不再走到这里
+      stopPoll()
+      ElMessage.success('登录成功')
+      await loadLogin()
+      await load()
+      qrcode.value = ''
+      qrImage.value = null
+      qrContent.value = ''
+      return
+    }
+    if (p.status === 'expired' || p.status === 'error') {
+      stopPoll()
+      return
+    }
+    schedulePoll(token)
+  } catch (e) {
+    if (token !== pollToken) return
+    qrError.value = (e as Error).message
+    stopPoll()
   }
 }
 
 async function onStartLogin() {
   loginStarting.value = true
   qrError.value = null
+  // 先停掉可能还在跑的上一次轮询，再换新代号
+  stopPoll()
+  const token = pollToken
   try {
     const r = await startLogin(currentKey.value || undefined)
     loginId = r.loginId
@@ -724,29 +785,7 @@ async function onStartLogin() {
     qrImage.value = r.qrcodeImage
     qrContent.value = r.qrcodeContent || ''
     qrStatus.value = r.status || 'wait'
-    // 每 2 秒查一次。服务端做的是单次查询，不用长轮询堆连接。
-    stopPoll()
-    pollTimer = window.setInterval(async () => {
-      try {
-        const p = await pollLogin(loginId)
-        qrStatus.value = p.status
-        if (p.error) qrError.value = p.error
-        if (p.status === 'confirmed') {
-          stopPoll()
-          ElMessage.success('登录成功')
-          await loadLogin()
-          await load()
-          qrcode.value = ''
-          qrImage.value = null
-          qrContent.value = ''
-        } else if (p.status === 'expired') {
-          stopPoll()
-        }
-      } catch (e) {
-        qrError.value = (e as Error).message
-        stopPoll()
-      }
-    }, 2000)
+    schedulePoll(token)
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -805,12 +844,36 @@ function sendText(status: string) {
 const messages = ref<ChannelMessage[]>([])
 const currentSession = ref<ChannelSession | null>(null)
 /**
- * 回放按"最新在上"展示。
+ * 回放按"最新的一轮在上"展示。
  *
- * 后端给的是正序（早 → 晚），这里反一份新数组 —— 不能就地 reverse，
- * 那会改到 messages 本身，关掉抽屉再打开同一个会话时顺序就翻回去了。
+ * <p><b>为什么不是整个数组反一下</b>：那样会把每一组问答内部也倒过来 ——
+ * AI 的回复跑到用户的提问上面。截图里就是「AI 10:23:32」压在「用户 10:23:28」之上，
+ * 逻辑上讲不通（回话的轮次不可能早于问话）。用户看到的第一反应是"时间标错了"。
+ *
+ * <p>所以按"轮"反转：一轮 = 一条用户消息 + 它后面紧邻的 AI 回复（可能有好几条）。
+ * 组与组之间最新的在前，组内仍然是用户先说、AI 后答。
+ *
+ * <p>不能就地 reverse：那会改到 messages 本身，关掉抽屉再打开同一个会话顺序就翻回去了。
  */
-const newestFirst = computed(() => [...messages.value].reverse())
+const newestFirst = computed(() => {
+  const list = messages.value
+  if (list.length === 0) return [] as ChannelMessage[]
+  // 先按"用户消息"切段。开头若有不属于任何一轮的消息（比如只回了没问的
+  // 历史脏数据），自成一段放在最后 —— 它没有对应的提问，不该被顶到最上面冒充最新一轮。
+  const rounds: ChannelMessage[][] = []
+  let cur: ChannelMessage[] | null = null
+  for (const m of list) {
+    if (m.direction === 'IN') {
+      cur = [m]
+      rounds.push(cur)
+    } else if (cur) {
+      cur.push(m)
+    } else {
+      rounds.push([m])
+    }
+  }
+  return rounds.reverse().flat()
+})
 const userForm = reactive({ externalUserId: '', displayName: '', note: '' })
 
 // 绑定弹窗：把微信标识挂到某个系统账号上，那个人就用他自己的小明
