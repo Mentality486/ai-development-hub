@@ -40,6 +40,9 @@ hub:
     jwt:
       secret: ${JWT_SECRET}
       expiration-ms: ${JWT_EXPIRATION_MS:28800000}
+  # 注册项目时的「从远程拉取仓库」。代理留空 = 直连，能直连外网的机器不用填。
+  git:
+    proxy: ${HUB_GIT_PROXY:}
   model-relay:
     enabled: ${RELAY_ENABLED:true}
     api-key: ${RELAY_API_KEY:}

@@ -37,6 +37,13 @@ hub:
     jwt:
       secret: ${JWT_SECRET:ai-hub-dev-secret-change-me-in-production-please-32bytes}
       expiration-ms: 28800000
+  # 注册项目时的「从远程拉取仓库」。
+  git:
+    # 克隆走的 HTTP 代理，形如 http://127.0.0.1:7897。
+    # 留空 = 直连。只影响 git 子进程，不影响其他出网请求。
+    # 这台开发机直连 GitHub 不通（实测 20s 超时），所以本机填了代理；
+    # 部署到能直连外网的机器上保持留空即可。
+    proxy: ${HUB_GIT_PROXY:}
   # Agent 模型中转：让 Claude Code / Codex / OpenCode 不登录官方账号，统一跑某个兼容后端。
   # 值来自 deploy/.env（不进 Git）。缺 api-key 时自动回落原生认证模式。
   #

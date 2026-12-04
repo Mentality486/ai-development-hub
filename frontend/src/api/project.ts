@@ -106,3 +106,48 @@ export function saveProjectConfig(id: number, body: { key: string; value: string
 export function deleteProjectConfig(id: number, key: string) {
   return http.delete<void>(`/projects/${id}/configs/${key}`)
 }
+
+// ------------------------------------------------------------------ 目录与克隆
+
+export interface DirEntry {
+  name: string
+  path: string
+  /** 这个目录里已经有 .git，可以直接注册，不用再克隆。 */
+  git: boolean
+}
+
+export interface DirListing {
+  path: string
+  /** 上一级；已经在浏览根上是 null。 */
+  parent: string | null
+  /** 浏览根，前端拿来显示"只能在 xxx 之下"。 */
+  root: string
+  dirs: DirEntry[]
+  message?: string
+}
+
+/** 列目录。path 传空字符串 = 从浏览根（用户主目录）开始。 */
+export function browseDirs(path: string) {
+  return http.get<DirListing>('/projects/fs', { params: { path } })
+}
+
+/** 启动克隆，立刻返回任务 id —— 真实仓库要几十秒，同步调用会撞上 15 秒超时。 */
+export function startProjectClone(gitUrl: string, localPath: string, branch?: string) {
+  return http.post<{ id: string }>('/projects/clone', { gitUrl, localPath, branch })
+}
+
+export interface CloneState {
+  id: string
+  gitUrl: string
+  targetPath: string
+  /** RUNNING / DONE / FAILED */
+  status: string
+  log: string[]
+  error: string | null
+  finished: boolean
+  ok: boolean
+}
+
+export function getProjectClone(id: string) {
+  return http.get<CloneState>(`/projects/clone/${id}`)
+}

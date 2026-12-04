@@ -140,15 +140,29 @@
           </el-select>
           <span class="tip">决定默认构建/测试命令</span>
         </el-form-item>
+        <el-form-item label="Git 地址">
+          <el-input v-model="form.gitUrl" placeholder="git@gitlab.example.com:mk/end/mgiot-pms.git">
+            <template #append>
+              <el-button :disabled="!canManage || cloning" @click="openClone">拉取到本地</el-button>
+            </template>
+          </el-input>
+          <div class="tip">
+            本地还没有代码时：先填这个地址，再点「拉取到本地」把仓库克隆下来。
+            只支持 http(s)、ssh、git 协议，不支持服务器上的本地路径。
+          </div>
+        </el-form-item>
         <el-form-item label="本地路径" required>
-          <el-input v-model="form.localPath" placeholder="/home/wangchong/projects/mgiot-pms" />
+          <el-input v-model="form.localPath" placeholder="/home/wangchong/projects/mgiot-pms">
+            <template #append>
+              <el-button @click="openBrowse(form.localPath ?? '')">选择目录</el-button>
+            </template>
+          </el-input>
           <div class="tip">
             必须是 WSL Linux 绝对路径。不接受 <code>Z:\</code>、<code>\\wsl.localhost\</code>、
             <code>/mnt/</code> —— 那是 Windows 挂载，权限语义不对、性能差，也跑不了 git worktree。
+            <br />
+            选择器只能浏览主目录之下；项目放在别处请直接把完整路径粘进来。
           </div>
-        </el-form-item>
-        <el-form-item label="Git 地址">
-          <el-input v-model="form.gitUrl" placeholder="git@gitlab.example.com:mk/end/mgiot-pms.git" />
         </el-form-item>
         <el-form-item label="默认分支">
           <el-input v-model="form.defaultBranch" style="width: 200px" />
@@ -197,6 +211,85 @@
       <template #footer>
         <el-button @click="dlg = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="onSave">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 目录选择器 -->
+    <el-dialog v-model="fsDlg" title="选择本地目录" width="640px" append-to-body>
+      <div class="fs-bar">
+        <el-button size="small" :disabled="!fsPath || fsPath === fsRoot" @click="openBrowse(fsParent || '')">
+          上一级
+        </el-button>
+        <el-input v-model="fsJump" size="small" placeholder="直接输入路径后回车" @keyup.enter="openBrowse(fsJump)">
+          <template #prepend><span class="fs-bar__now">{{ fsRoot }}</span></template>
+        </el-input>
+      </div>
+
+      <div class="fs-path">{{ fsPath || '（加载中）' }}</div>
+
+      <div class="fs-list" v-loading="fsLoading">
+        <div v-if="fsMessage" class="fs-msg">{{ fsMessage }}</div>
+        <div
+          v-for="d in fsDirs"
+          :key="d.path"
+          class="fs-item"
+          @click="openBrowse(d.path)"
+        >
+          <span class="fs-item__name">{{ d.name }}</span>
+          <span v-if="d.git" class="fs-item__git">Git 仓库</span>
+          <span class="fs-item__go">进入 →</span>
+        </div>
+        <div v-if="!fsLoading && !fsDirs.length && !fsMessage" class="fs-msg">
+          这个目录下没有子目录。
+        </div>
+      </div>
+
+      <template #footer>
+        <el-button @click="fsDlg = false">取消</el-button>
+        <el-button type="primary" :disabled="!fsPath" @click="pickDir">选这个目录</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 克隆进度 -->
+    <el-dialog v-model="cloneDlg" title="从远程拉取仓库" width="620px" append-to-body :close-on-click-modal="false">
+      <el-form label-width="90px">
+        <el-form-item label="Git 地址">
+          <el-input v-model="cloneForm.gitUrl" placeholder="git@gitlab.example.com:mk/end/mgiot-pms.git" />
+        </el-form-item>
+        <el-form-item label="克隆到">
+          <el-input v-model="cloneForm.localPath" placeholder="/home/wangchong/projects/mgiot-pms">
+            <template #append>
+              <el-button @click="openBrowse(cloneForm.localPath, 'clone')">选择</el-button>
+            </template>
+          </el-input>
+          <div class="tip">
+            只有本地还没有这份代码时才会拉取。目录已经是 Git 仓库的话直接跳过，不覆盖、不报错，
+            前提是那个仓库的远程地址和你填的一致。
+          </div>
+        </el-form-item>
+        <el-form-item label="分支">
+          <el-input v-model="cloneForm.branch" style="width: 200px" placeholder="留空用远端默认分支" />
+        </el-form-item>
+      </el-form>
+
+      <!-- 日志区：让用户看见 Receiving objects 在动，就知道没卡死 -->
+      <div v-if="cloneLog.length" class="clone-log">
+        <div v-for="(l, i) in cloneLog" :key="i" class="clone-log__line">{{ l }}</div>
+      </div>
+      <div v-if="cloneError" class="clone-err">{{ cloneError }}</div>
+
+      <template #footer>
+        <el-button @click="cloneDlg = false">{{ cloneDone ? '关闭' : '后台继续' }}</el-button>
+        <el-button
+          v-if="!cloneDone"
+          type="primary"
+          :loading="cloning"
+          :disabled="!cloneForm.gitUrl || !cloneForm.localPath || cloning"
+          @click="startClone"
+        >
+          {{ cloning ? '克隆中…' : '开始克隆' }}
+        </el-button>
+        <el-button v-else type="primary" @click="applyClone">用这个路径注册</el-button>
       </template>
     </el-dialog>
 
@@ -249,12 +342,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { MoreFilled } from '@element-plus/icons-vue'
 import {
   listProjects, createProject, updateProject, deleteProject, probeProject, listProjectTypes,
   getProject, saveProjectConfig, setProjectOwner,
+  browseDirs, startProjectClone, getProjectClone,
   type ProjectView, type ProjectProbe
 } from '@/api/project'
 import {
@@ -291,6 +385,138 @@ const form = reactive<Partial<ProjectView>>({
   localPath: '', gitUrl: '', defaultBranch: 'main', techStack: '',
   jdkVersion: '', nodeVersion: '', buildCommand: '', testCommand: '', rulesFile: ''
 })
+
+// ---------------------------------------------------------------- 目录选择器
+
+interface DirEntry { name: string; path: string; git: boolean }
+interface DirListing {
+  path: string; parent: string | null; root: string; dirs: DirEntry[]; message?: string
+}
+
+const fsDlg = ref(false)
+const fsLoading = ref(false)
+const fsPath = ref('')
+const fsParent = ref<string | null>(null)
+const fsRoot = ref('')
+const fsJump = ref('')
+const fsDirs = ref<DirEntry[]>([])
+const fsMessage = ref('')
+/**
+ * 选中后写回哪里：'form' 是主表单的本地路径，'clone' 是克隆对话框的目标路径。
+ * 两个对话框共用一个选择器，靠这个变量决定回填目标，避免维护两份几乎相同的 UI。
+ */
+let fsTarget: 'form' | 'clone' = 'form'
+
+async function openBrowse(path: string, target: 'form' | 'clone' = 'form', keepOpen = false) {
+  fsTarget = target
+  if (!keepOpen) fsDlg.value = true
+  fsLoading.value = true
+  fsMessage.value = ''
+  try {
+    const d = await browseDirs(path || '')
+    fsPath.value = d.path
+    fsParent.value = d.parent
+    fsRoot.value = d.root
+    fsDirs.value = d.dirs
+    fsMessage.value = d.message ?? ''
+    fsJump.value = d.path
+  } catch (e) {
+    // 输错路径时保持对话框开着并提示原因，不要把用户踢出去重来
+    ElMessage.error((e as Error).message)
+    fsMessage.value = (e as Error).message
+  } finally {
+    fsLoading.value = false
+  }
+}
+
+function pickDir() {
+  if (!fsPath.value) return
+  if (fsTarget === 'clone') cloneForm.localPath = fsPath.value
+  else form.localPath = fsPath.value
+  fsDlg.value = false
+}
+
+// ---------------------------------------------------------------- 克隆
+
+const cloneDlg = ref(false)
+const cloning = ref(false)
+const cloneDone = ref(false)
+const cloneError = ref('')
+const cloneLog = ref<string[]>([])
+const cloneForm = reactive({ gitUrl: '', localPath: '', branch: '' })
+/** 轮询定时器。离开页面或关闭对话框必须清掉，否则会一直打后端。 */
+let cloneTimer: number | undefined
+
+function openClone() {
+  // 把主表单里已经填好的地址带过来 —— 用户通常先填了这个才想起要拉代码
+  cloneForm.gitUrl = cloneForm.gitUrl || form.gitUrl || ''
+  cloneForm.localPath = cloneForm.localPath || form.localPath || ''
+  cloneForm.branch = cloneForm.branch || form.defaultBranch || 'main'
+  cloneError.value = ''
+  cloneLog.value = []
+  cloneDone.value = false
+  cloneDlg.value = true
+}
+
+async function startClone() {
+  cloning.value = true
+  cloneError.value = ''
+  cloneLog.value = []
+  cloneDone.value = false
+  try {
+    const { id } = await startProjectClone(cloneForm.gitUrl, cloneForm.localPath, cloneForm.branch)
+    ElMessage.success('已开始克隆，进度见下方')
+    pollClone(id)
+  } catch (e) {
+    cloneError.value = (e as Error).message
+    cloning.value = false
+  }
+}
+
+function pollClone(id: string) {
+  clearCloneTimer()
+  cloneTimer = window.setInterval(async () => {
+    try {
+      const s = await getProjectClone(id)
+      cloneLog.value = s.log
+      if (s.finished) {
+        clearCloneTimer()
+        cloning.value = false
+        cloneDone.value = s.ok
+        if (s.ok && s.status === 'SKIPPED') {
+          // 本地已经有仓库，没拉也没动 —— 别报「克隆完成」，那会让人以为刚拉了一份新的
+          ElMessage.warning('本地已有仓库，未做任何改动')
+        } else if (s.ok) {
+          ElMessage.success('克隆完成')
+        } else {
+          cloneError.value = s.error || '克隆失败'
+        }
+      }
+    } catch (e) {
+      // 任务查不到（后端重启）就别再轮询了，否则每秒报一次错
+      clearCloneTimer()
+      cloning.value = false
+      cloneError.value = (e as Error).message
+    }
+  }, 1000)
+}
+
+function clearCloneTimer() {
+  if (cloneTimer !== undefined) {
+    window.clearInterval(cloneTimer)
+    cloneTimer = undefined
+  }
+}
+
+/** 克隆成功后把地址与路径一起填回主表单，用户接着补名字就能保存。 */
+function applyClone() {
+  form.gitUrl = cloneForm.gitUrl
+  form.localPath = cloneForm.localPath
+  form.defaultBranch = cloneForm.branch || form.defaultBranch
+  cloneDlg.value = false
+  ElMessage.success('已填入表单，补上项目编号和名称后保存')
+}
+
 
 const typeTags = computed(() => {
   const count: Record<string, number> = {}
@@ -567,6 +793,10 @@ onMounted(async () => {
   await load()
   await loadMembers()
 })
+
+// 离开页面时停掉克隆轮询：定时器没有随组件销毁自动清理，
+// 不停的话用户切走之后它还在每秒打一次后端，直到刷新整页
+onUnmounted(clearCloneTimer)
 </script>
 
 <style scoped>
@@ -1011,5 +1241,94 @@ onMounted(async () => {
   .grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ---------------------------------------------------------- 目录选择器 */
+.fs-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.fs-bar__now {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  opacity: 0.7;
+}
+.fs-path {
+  margin: 10px 0 6px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+  word-break: break-all;
+}
+.fs-list {
+  height: 300px;
+  overflow: auto;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+}
+.fs-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--el-border-color-extra-light);
+}
+.fs-item:hover {
+  background: var(--el-fill-color-light);
+}
+.fs-item__name {
+  flex: 1;
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fs-item__git {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 3px;
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+}
+.fs-item__go {
+  font-size: 11px;
+  color: var(--el-text-color-placeholder);
+}
+.fs-msg {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
+}
+
+/* ------------------------------------------------------------ 克隆进度 */
+.clone-log {
+  max-height: 220px;
+  overflow: auto;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  line-height: 1.6;
+  /* git 的进度行带 ANSI 色彩码，这里不做解析，靠滚动看最后几行就够 */
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.clone-log__line {
+  color: var(--el-text-color-regular);
+}
+.clone-err {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--el-color-danger-light-9);
+  color: var(--el-color-danger);
+  font-size: 12px;
+  white-space: pre-wrap;
 }
 </style>

@@ -3,6 +3,8 @@ package com.aihub.web.project;
 import com.aihub.common.R;
 import com.aihub.project.entity.HubProject;
 import com.aihub.project.entity.ProjectConfig;
+import com.aihub.project.service.DirBrowser;
+import com.aihub.project.service.ProjectCloneService;
 import com.aihub.project.service.ProjectService;
 import com.aihub.project.service.WslPath;
 import com.aihub.system.audit.entity.AuditLog;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.HashMap;
@@ -35,15 +38,23 @@ public class ProjectController {
     private final com.aihub.system.user.UserService userService;
     /** 只用来现算项目的任务量与成功数，见 {@link #fillTaskCounters}。 */
     private final HubTaskMapper taskMapper;
+    /** 「注册项目」表单里的目录选择器，见 {@link DirBrowser}。 */
+    private final DirBrowser dirBrowser;
+    /** 从远端克隆到本地路径，见 {@link ProjectCloneService}。 */
+    private final ProjectCloneService cloneService;
 
     public ProjectController(ProjectService projectService,
                              com.aihub.system.audit.AuditService audit,
                              com.aihub.system.user.UserService userService,
-                             HubTaskMapper taskMapper) {
+                             HubTaskMapper taskMapper,
+                             DirBrowser dirBrowser,
+                             ProjectCloneService cloneService) {
         this.projectService = projectService;
         this.audit = audit;
         this.userService = userService;
         this.taskMapper = taskMapper;
+        this.dirBrowser = dirBrowser;
+        this.cloneService = cloneService;
     }
 
     /**
@@ -157,6 +168,69 @@ public class ProjectController {
     @GetMapping("/types")
     public R<List<String>> types() {
         return R.ok(WslPath.supportedTypes());
+    }
+
+    /**
+     * 列目录，给「注册项目」的目录选择器用。
+     *
+     * <p>{@code path} 为空表示从主目录开始。只能看主目录之下 ——
+     * 详见 {@link DirBrowser} 顶部对范围限制的说明。
+     */
+    @GetMapping("/fs")
+    public R<Map<String, Object>> browse(@RequestParam(required = false) String path) {
+        return R.ok(dirBrowser.browse(path));
+    }
+
+    /**
+     * 把 Git 远程仓库克隆到本地路径。
+     *
+     * <p>立刻返回任务 id，克隆在后台线程跑 —— 真实仓库动辄几十秒，
+     * 同步做必然撞上前端 15 秒超时，用户看到失败但其实成功了。
+     * 前端拿 id 去轮询 {@link #cloneState}。
+     */
+    @PostMapping("/clone")
+    public R<Map<String, Object>> clone(@RequestBody CloneRequest req) {
+        requireCloneAllowed();
+        String id = cloneService.startClone(req.gitUrl(), req.localPath(), req.branch());
+        audit.ok(AuditLog.ACTION_EXECUTE, AuditLog.TARGET_PROJECT, "-",
+                "克隆仓库 " + req.gitUrl() + " → " + req.localPath());
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id);
+        return R.ok(m, "已开始克隆");
+    }
+
+    /** 查克隆进度与日志。 */
+    @GetMapping("/clone/{id}")
+    public R<ProjectCloneService.CloneState> cloneState(@PathVariable String id) {
+        return R.ok(cloneService.state(id));
+    }
+
+    /**
+     * 谁能克隆。
+     *
+     * <p>克隆 = 在服务器磁盘上凭空写出一份代码，比"改项目配置"更进一步，
+     * 所以要求 {@code project:manage}。这个权限在拦截器里已经拦了一次，
+     * 这里再判一次是因为路径里 {@code /api/projects/clone} 会匹配到
+     * {@code /api/projects} 的前缀规则 —— 显式写出来，将来调整拦截器规则时
+     * 不会把这道门顺手放开。
+     */
+    private void requireCloneAllowed() {
+        Long me = com.aihub.web.security.WhoAmI.userId();
+        if (me == null) {
+            // 无登录态是 /v1 共享口令那条链路，它没有 handle 注册项目的入口
+            throw new com.aihub.common.BusinessException(
+                    com.aihub.common.ErrorCode.UNAUTHORIZED,
+                    "注册项目需要登录后操作");
+        }
+        if (!userService.hasPermission(me, "project:manage")) {
+            throw new com.aihub.common.BusinessException(
+                    com.aihub.common.ErrorCode.FORBIDDEN,
+                    "需要「project:manage」权限才能克隆仓库");
+        }
+    }
+
+    /** 克隆请求体。 */
+    public record CloneRequest(String gitUrl, String localPath, String branch) {
     }
 
     @PostMapping("/{id}/configs")
