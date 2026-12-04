@@ -35,6 +35,10 @@ class TaskDeliveryServiceTest {
     @TempDir
     Path repo;
 
+    /** 真正在 git 仓库之外的目录，用来测"这不是个仓库"的降级路径。 */
+    @TempDir
+    Path detached;
+
     /** 只记调用的假 mapper —— 这些用例验证的是"存到哪儿"，不是"数据库怎么存"。 */
     private TaskDeliveryMapper mapper;
     private final java.util.concurrent.atomic.AtomicReference<TaskDelivery> stored =
@@ -155,12 +159,24 @@ class TaskDeliveryServiceTest {
 
     @Test
     void collectOnNonRepoDegradesWithNote() throws Exception {
-        Path plain = repo.resolve("plain");
-        Files.createDirectories(plain);
-        TaskDeliveryService.Changes c = service.collect(plain);
+        // 必须用仓库**之外**的目录。早先写的是 repo.resolve("plain")，
+        // 那还是这个 git 仓库的子目录，git add 照样成功、改动就是 0 个，
+        // 于是这条用例实际测的是"空工作区"，靠 note 里那句统计文案才蒙混通过
+        // （而 note 本该只放错误原因）。用独立临时目录才是真的非 git 工作区。
+        TaskDeliveryService.Changes c = service.collect(detached);
         assertFalse(c.hasChanges());
         assertNotNull(c.note(), "拿不到改动必须留下原因，不能只说'没有改动'");
         assertFalse(c.note().isBlank());
+    }
+
+    @Test
+    void successfulCollectLeavesNoteEmpty() throws Exception {
+        // note 的语义是「抓不到时的原因」。抓到了还带着这句话，调度器就会拿它
+        // 打一条「交付物抓取不完整」的假警报（实测 TASK-10121 的 897 号日志）。
+        Files.writeString(repo.resolve("N.java"), "class N {}\n");
+        TaskDeliveryService.Changes c = service.collect(repo);
+        assertTrue(c.hasChanges());
+        assertEquals("", c.note(), "抓到了就不该有错误原因，实际：" + c.note());
     }
 
     @Test

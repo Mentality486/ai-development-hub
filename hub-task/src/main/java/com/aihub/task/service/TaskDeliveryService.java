@@ -181,8 +181,14 @@ public class TaskDeliveryService {
             diff = diff.substring(0, TaskDelivery.DIFF_MAX_CHARS)
                     + "\n\n…（diff 超过 " + TaskDelivery.DIFF_MAX_CHARS + " 字符，后面部分未保存）";
         }
-        return new Changes(files, diff, truncated, added, deleted,
-                summarize(files, added, deleted));
+        // note 的语义是「抓不到时的原因」，抓到了就必须留空。
+        //
+        // 这里曾经传的是 summarize(...) —— 那是"一句话改动统计"，本该只在
+        // Changes.summaryText() 里算。结果每次成功抓取都带着一句"改动文件 1 个"，
+        // 而 TaskDispatcher 看到 note 非空就打一条「交付物抓取不完整」的 WARN，
+        // 于是正常任务也天天报不完整（实测 TASK-10121）。统计数字有它自己的
+        // 字段，不该借道错误原因。
+        return new Changes(files, diff, truncated, added, deleted, "");
     }
 
     /**
@@ -323,14 +329,6 @@ public class TaskDeliveryService {
     }
 
     // ---------------------------------------------------------------- 内部
-
-    private static String summarize(String files, int added, int deleted) {
-        int n = files == null || files.isBlank() ? 0 : files.split("\n").length;
-        if (n == 0) {
-            return "改动文件 0 个";
-        }
-        return "改动文件 " + n + " 个（+" + added + "/-" + deleted + "）";
-    }
 
     private static int parseIntSafe(String s) {
         try {
