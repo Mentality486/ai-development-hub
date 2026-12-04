@@ -382,15 +382,22 @@ public class ProjectService {
     /**
      * 项目级执行策略的默认值。
      *
-     * <p>对应需求"模块七 默认允许/禁止"那一节，这里给出可配置的开关，默认值就是需求里的默认值：
-     * 允许本地提交、不允许 push、不允许合并主分支。
+     * <p>对应需求"模块七 默认允许/禁止"那一节，这里给出可配置的开关。
+     *
+     * <p><b>{@code allowMergeMain} 为什么从 false 改成 true</b>：这个开关最初的含义是
+     * "允许 Agent 自动合并到主分支"，那时候没有合并代码，打开它等于放行 Agent 自己做
+     * {@code git merge}，默认关是正确的。现在它管的是交付完成后由系统执行的
+     * <em>快进合并回本项目配置的默认分支</em>（见 {@code WorktreeService.mergeBack}）——
+     * 只 {@code --ff-only}、目标分支取 {@code hub_project.default_branch}、合不进就
+     * 一个字都不改。默认关掉的结果是每个任务都记 SKIPPED、改完的代码永远留在任务分支上
+     * （那正是改造前的问题）。所以默认打开，仍然可以按项目关掉。
      */
     public Map<String, Boolean> executionPolicy(Long projectId) {
         Map<String, Boolean> policy = new LinkedHashMap<>();
         policy.put("useWorktree", true);
         policy.put("allowLocalCommit", true);
         policy.put("allowPush", false);
-        policy.put("allowMergeMain", false);
+        policy.put("allowMergeMain", true);
         policy.put("allowDeploy", false);
 
         for (ProjectConfig c : configMapper.selectByProject(projectId)) {

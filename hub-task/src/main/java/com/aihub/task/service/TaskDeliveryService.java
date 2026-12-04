@@ -108,11 +108,14 @@ public class TaskDeliveryService {
     /**
      * 这个项目允不允许任务完成后自动把改动合并回默认分支。
      *
-     * <p>默认 false，和 {@code ProjectService.executionPolicy} 的默认值一致。
-     * <b>这里和 {@link #allowLocalCommit} 的默认值故意相反</b>：本地提交只是把改动
-     * 记在任务分支上，不碰任何人正在用的东西；合并会真的改变主工作副本的 HEAD，
-     * 那是一个必须由人打开开关的动作。读不到配置时也按 false 处理 ——
-     * 合并这种事，"读不到就允许"是最不该有的默认。
+     * <p>默认 <b>true</b>，与 {@code ProjectService.executionPolicy} 的默认值一致：
+     * 这个开关现在管的是交付之后由系统执行的快进合并（只 {@code --ff-only}、
+     * 目标取项目配置的默认分支、合不进就一个字都不改），而不是放行 Agent 自己在
+     * 会话里 {@code git merge}。默认关掉的话，每个任务都会记 SKIPPED、改完的代码
+     * 永远留在任务分支上被回收掉 —— 那正是这次要修的问题本身。
+     *
+     * <p>读不到配置项（没配过）按默认 true；但**读配置这个过程本身报错**时仍然
+     * 按 false 处理 —— 拿不准的时候不要动别人的仓库。
      */
     public boolean allowMergeMain(Long projectId) {
         if (projectId == null) {
@@ -121,13 +124,13 @@ public class TaskDeliveryService {
         com.aihub.project.mapper.ProjectConfigMapper m = configMapperProvider == null
                 ? null : configMapperProvider.getIfAvailable();
         if (m == null) {
-            return false;
+            return true;
         }
         try {
             com.aihub.project.entity.ProjectConfig c = m.selectByKey(projectId, CONFIG_ALLOW_MERGE_MAIN);
-            return c != null && c.asBoolean();
+            return c == null || c.asBoolean();
         } catch (RuntimeException e) {
-            log.warn("读项目 {} 的 allow_merge_main 失败，按默认（不合并）处理：{}",
+            log.warn("读项目 {} 的 allow_merge_main 失败，按保守默认（不合并）处理：{}",
                     projectId, e.getMessage());
             return false;
         }

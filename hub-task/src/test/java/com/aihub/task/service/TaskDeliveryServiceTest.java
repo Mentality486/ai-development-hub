@@ -238,6 +238,22 @@ class TaskDeliveryServiceTest {
         assertFalse(service.allowLocalCommit(null));
     }
 
+    @Test
+    void allowMergeMainFallsBackToTrueSoDeliveryActuallyLands() {
+        // 没有配置读写能力时按"允许"处理，与 ProjectService.executionPolicy 的默认值一致。
+        // 这个默认值被改错过一次：最初是 false（那时候它管的是"放行 Agent 自己 merge"），
+        // 换成"交付后由系统快进合并"之后仍然 false，结果每个任务都记 SKIPPED、
+        // 改完的代码永远留在任务分支上被回收掉 —— 等于功能开箱不可用。
+        assertTrue(service.allowMergeMain(1L),
+                "默认关掉会让合并这一步永远走不到，改完的代码等于没改");
+    }
+
+    @Test
+    void allowMergeMainIsFalseWithoutProject() {
+        // 没有项目就没有默认分支，也就无从谈起"合并回哪里"。
+        assertFalse(service.allowMergeMain(null));
+    }
+
     // ------------------------------------------------------------ helpers
 
     private String git(String... args) throws Exception {
