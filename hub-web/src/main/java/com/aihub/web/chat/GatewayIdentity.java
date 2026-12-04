@@ -50,6 +50,14 @@ public class GatewayIdentity {
     /** 配置有问题时只 warn 一次，不要每条消息都刷一行日志。 */
     private volatile boolean warned;
 
+    /**
+     * 生产用构造器：绑定名从环境变量 {@code HUB_GATEWAY_USER} 取。
+     *
+     * <p>必须显式 {@code @Autowired} —— 这个类有两个构造器，Spring 不会
+     * 自己挑一个，实测启动报 {@code NoSuchMethodException: GatewayIdentity.<init>()}
+     * （它退回去找无参构造器了），整个应用起不来。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
     public GatewayIdentity(SysUserMapper userMapper) {
         this(userMapper, System.getenv(ENV_USER));
     }
