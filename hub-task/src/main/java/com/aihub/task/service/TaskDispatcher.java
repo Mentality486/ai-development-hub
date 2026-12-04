@@ -535,11 +535,10 @@ public class TaskDispatcher {
             // 任务收尾了，参战记录也必须收尾。
             // 之前这里只更新了 hub_task，task_agent 里那条 PRIMARY 永远停在 RUNNING——
             // 页面上"执行 Agent"那一栏显示"执行中"，但任务已经成功了，自相矛盾。
-            taskAgentMapper.selectByTask(task.getId()).forEach(ta -> {
-                if (ta.getAgentId().equals(agent.getId())) {
-                    taskAgentMapper.updateStatus(ta.getId(), TaskAgent.STATUS_DONE);
-                }
-            });
+            TaskAgent prim = primaryRecord(task, agent);
+            if (prim != null) {
+                taskAgentMapper.updateStatus(prim.getId(), TaskAgent.STATUS_DONE);
+            }
             // 剩下的（比如简单任务派不出复核、或复核被跳过）也收尾成 SKIPPED。
             // 不收尾的话它们会永远停在"已分配"，页面看着像还有人没干完。
             // 记 SKIPPED 而不是 DONE：它确实没干活，写成 DONE 会让"参战 Agent"
@@ -555,6 +554,48 @@ public class TaskDispatcher {
             log.error("任务 {} 执行异常", task.getTaskNo(), e);
             failTask(task, "执行异常：" + e.getMessage());
         }
+    }
+
+    /**
+     * 找出"本轮真正在干活的那个 Agent"对应的参战记录：必须是 PRIMARY 角色。
+     *
+     * <p>这里原来只按 agent_id 匹配，不看 role。实测 TASK-10123 的代价：
+     * 换将重试后主执行者从 claude 变成 codex，而 codex 在这条任务上同时有一条
+     * REVIEWER 记录（id 更小，排在 selectByTask 结果的前面）。于是建会话时命中的是
+     * 那条复核记录 —— 复核记录被标成"执行中"并挂上了会话，真正的新 PRIMARY
+     * 记录 session_id 永远是 NULL；收尾时同样把它标成 DONE，而新主记录停在
+     * "已分配"。连带后果是 {@code TaskService.retry} 里重置复核者的动作
+     * （把 REVIEWER 改回 ASSIGNED）被这里又改回 RUNNING，下一轮复核被
+     * {@code ReviewPlanner} 判成"上一次已经执行过"而跳过 —— 上一轮复核
+     * 说的"有问题"就这么被无声吞掉，任务照样 SUCCESS。
+     *
+     * <p>找不到本 Agent 的 PRIMARY 记录时退回任意一条 PRIMARY，再找不到才返回
+     * null：宁可把记录挂到"这条任务的主执行者"身上，也不要错挂到复核者身上。
+     *
+     * <p>包内可见（不是 private）是为了让单测能直接钉住"绝不返回 REVIEWER"这条性质 ——
+     * 这个缺陷就是靠"看起来在按 Agent 找人"混过去的。
+     */
+    TaskAgent primaryRecord(HubTask task, AgentRegistry agent) {
+        if (task == null || task.getId() == null) {
+            return null;
+        }
+        List<TaskAgent> all = taskAgentMapper.selectByTask(task.getId());
+        if (all == null || all.isEmpty()) {
+            return null;
+        }
+        Long agentId = agent == null ? null : agent.getId();
+        for (TaskAgent ta : all) {
+            if (ta != null && TaskAgent.ROLE_PRIMARY.equals(ta.getRole())
+                    && agentId != null && agentId.equals(ta.getAgentId())) {
+                return ta;
+            }
+        }
+        for (TaskAgent ta : all) {
+            if (ta != null && TaskAgent.ROLE_PRIMARY.equals(ta.getRole())) {
+                return ta;
+            }
+        }
+        return null;
     }
 
     /**
@@ -574,13 +615,11 @@ public class TaskDispatcher {
             var session = executionService.createSession(agent.getAgentKey(), cwd,
                     "任务 " + task.getTaskNo() + " 步骤 " + step.getSeq());
             sessionKey = session.getSessionKey();
-            taskAgentMapper.selectByTask(task.getId()).stream()
-                    .filter(ta -> ta.getAgentId().equals(agent.getId()))
-                    .findFirst()
-                    .ifPresent(ta -> {
-                        taskAgentMapper.updateSession(ta.getId(), session.getId());
-                        taskAgentMapper.updateStatus(ta.getId(), TaskAgent.STATUS_RUNNING);
-                    });
+            TaskAgent prim = primaryRecord(task, agent);
+            if (prim != null) {
+                taskAgentMapper.updateSession(prim.getId(), session.getId());
+                taskAgentMapper.updateStatus(prim.getId(), TaskAgent.STATUS_RUNNING);
+            }
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已建立 ACP 会话 " + session.getAcpSessionId()
                     + "，模型 " + safe(session.getModel(), "默认"));
 
