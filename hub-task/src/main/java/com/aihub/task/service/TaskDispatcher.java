@@ -1170,6 +1170,26 @@ public class TaskDispatcher {
         }
     }
 
+    /**
+     * 任务基线分支：项目配置里的默认分支。
+     *
+     * <p>拿它当交付物的 diff 基线。取不到就返回 null，{@code collect} 会自动
+     * 退回"只看索引"的老行为 —— 一个猜错的分支会把别人几百个文件算到这个任务头上。
+     */
+    private String defaultBranchOf(Long projectId) {
+        if (projectId == null) {
+            return null;
+        }
+        try {
+            var p = projectMapper.selectById(projectId);
+            String b = p == null ? null : p.getDefaultBranch();
+            return b == null || b.isBlank() ? null : b;
+        } catch (RuntimeException e) {
+            log.debug("查项目默认分支失败（算交付物基线用）：{}", e.getMessage());
+            return null;
+        }
+    }
+
     /** 更新 Agent 累计成功率，供下次调度打分使用。 */
     private void updateAgentStats(AgentRegistry agent, boolean success) {
         if (agent == null) {
@@ -1352,7 +1372,11 @@ public class TaskDispatcher {
             return new Capture(null, null, null, "工作区目录不存在：" + cwd);
         }
         try {
-            TaskDeliveryService.Changes changes = svc.collect(dir);
+            // 基线 = 项目默认分支。Agent 有时会自己在工作区里 git commit，
+            // 那样 git status 是干净的、只看索引就会得出「改动文件 0 个」。
+            // 实测 TASK-10120 就是这样：改了三个文件、提交了两次，交付物却是空的。
+            String baseRef = defaultBranchOf(task.getProjectId());
+            TaskDeliveryService.Changes changes = svc.collect(dir, baseRef);
             if (changes.note() != null && !changes.note().isBlank()) {
                 taskService.log(task.getId(), TaskLog.TYPE_BUILD, TaskLog.LEVEL_WARN,
                         "交付物抓取不完整：" + changes.note());
@@ -1364,17 +1388,32 @@ public class TaskDispatcher {
 
             TaskDeliveryService.Commit commit = null;
             String commitNote = null;
+            // Agent 自己提交过的那些提交。它们的改动已经在 changes 里了（相对基线算的），
+            // 但"提交 sha"这一栏不能空着 —— 用户要能直接 checkout 到那个点。
+            List<String> ownCommits = svc.commitsSince(dir, baseRef);
             if (svc.allowLocalCommit(task.getProjectId())) {
                 if (changes.hasChanges()) {
                     String msg = "task " + task.getTaskNo() + " by " + agent.getAgentKey()
                             + ": " + truncate(task.getTitle(), 120);
                     commit = svc.commitLocally(dir, msg);
                     commitNote = commit.committed() ? null : commit.message();
+                } else if (!ownCommits.isEmpty()) {
+                    commitNote = "Agent 已自行提交 " + ownCommits.size() + " 次，无需重复提交";
                 } else {
                     commitNote = "没有改动";
                 }
             } else {
                 commitNote = "项目配置不允许本地提交";
+            }
+            // Agent 自己提交过、而我们没有新提交时，把它的提交记成任务的交付提交。
+            // 记最新的那个：它包含前面所有提交的改动，是"这一刻的成果"。
+            if ((commit == null || !commit.committed()) && !ownCommits.isEmpty()) {
+                String[] parts = ownCommits.get(0).split("\t", 2);
+                commit = new TaskDeliveryService.Commit(parts[0],
+                        parts.length > 1 ? parts[1] : null);
+                taskService.log(task.getId(), TaskLog.TYPE_BUILD,
+                        "Agent 已在工作区自行提交 " + ownCommits.size() + " 次，"
+                                + "取最新一次 " + parts[0].substring(0, 8) + " 作为交付提交");
             }
             if (commit != null && commit.committed()) {
                 taskService.log(task.getId(), TaskLog.TYPE_BUILD,

@@ -119,6 +119,25 @@ public class TaskDeliveryService {
      * 交付物是汇报，两者不能互相牵连。
      */
     public Changes collect(Path dir) {
+        return collect(dir, null);
+    }
+
+    /**
+     * 抓取工作区相对<b>任务基线</b>的全部改动。
+     *
+     * <p><b>为什么要传基线</b>（实测 TASK-10120 抓到的真事故）：Agent 有时会
+     * 自己在任务工作区里 {@code git commit}。这时 {@code git status} 是干净的，
+     * 只盯"索引里还没提交的东西"就会得到「改动文件 0 个」，任务明明改了三个文件
+     * 却报了个空交付物 —— 而且 diff_stat 与任务日志里的「改动文件 3 个」直接打架。
+     *
+     * <p>所以改成：先 {@code merge-base HEAD <baseRef>} 求出分叉点（任务分支
+     * 本来就是从默认分支切出来的，分叉点就是基线；即使默认分支后来被别人合并过，
+     * 分叉点也不变），再 {@code git diff <基线>} —— 这样<b>已提交的和没提交的都算</b>。
+     *
+     * <p>{@code baseRef} 为空或解析不出来时退回只看索引的老行为：宁可少算，
+     * 也不去猜一个可能错得离谱的基线（猜错了会把别人几百个文件算到这个任务头上）。
+     */
+    public Changes collect(Path dir, String baseRef) {
         if (dir == null || !Files.isDirectory(dir)) {
             return Changes.none("工作区目录不存在：" + dir);
         }
@@ -126,10 +145,17 @@ public class TaskDeliveryService {
         if (stage.code() != 0) {
             return Changes.none("git add 失败：" + stage.out().trim());
         }
+        String base = resolveBase(dir, baseRef);
 
-        Exec list = git(dir, "diff", "--cached", "--name-status");
-        Exec numstat = git(dir, "diff", "--cached", "--numstat");
-        Exec full = git(dir, "diff", "--cached", "--no-color");
+        Exec list = base == null
+                ? git(dir, "diff", "--cached", "--name-status")
+                : git(dir, "diff", "--name-status", base);
+        Exec numstat = base == null
+                ? git(dir, "diff", "--cached", "--numstat")
+                : git(dir, "diff", "--numstat", base);
+        Exec full = base == null
+                ? git(dir, "diff", "--cached", "--no-color")
+                : git(dir, "diff", "--no-color", base);
         if (full.code() != 0) {
             return Changes.none("git diff 失败：" + full.out().trim());
         }
@@ -157,6 +183,55 @@ public class TaskDeliveryService {
         }
         return new Changes(files, diff, truncated, added, deleted,
                 summarize(files, added, deleted));
+    }
+
+    /**
+     * 求出任务基线：{@code merge-base HEAD <baseRef>}。
+     *
+     * <p>返回 null 表示"取不到基线"，调用方会退回只看索引 —— 这是刻意的降级，
+     * 不是为了容错而容错：一个猜错的基线会让交付物里出现别人的改动。
+     */
+    private String resolveBase(Path dir, String baseRef) {
+        if (baseRef == null || baseRef.isBlank()) {
+            return null;
+        }
+        Exec mb = git(dir, "merge-base", "HEAD", baseRef);
+        if (mb.code() == 0 && mb.out() != null && !mb.out().isBlank()) {
+            return mb.out().trim().split("\n")[0].trim();
+        }
+        return null;
+    }
+
+    /** 当前 HEAD 的 sha；取不到返回 null。用来认"Agen 自己已经提交过"的情况。 */
+    public String headSha(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) {
+            return null;
+        }
+        Exec rev = git(dir, "rev-parse", "HEAD");
+        String sha = rev.code() == 0 ? rev.out().trim() : null;
+        return sha == null || sha.isBlank() ? null : sha;
+    }
+
+    /**
+     * 任务基线上还没有的提交 —— 也就是 Agent 自己提交的那几个。
+     *
+     * <p>为什么要单独查：Agent 自作主张 {@code git commit} 时，{@link #commitLocally}
+     * 会因为"工作区没有改动"而返回 null，于是任务详情里"本地提交"一栏永远是空的，
+     * 而仓库里明明有它的提交。这不是假数据缺失，是把已有的成果藏起来了。
+     *
+     * @param baseRef 基线（一般是项目默认分支）；为空返回空列表
+     * @return 每个元素形如 {@code sha<TAB>提交说明}，新的在前
+     */
+    public List<String> commitsSince(Path dir, String baseRef) {
+        String base = resolveBase(dir, baseRef);
+        if (base == null) {
+            return List.of();
+        }
+        Exec log = git(dir, "log", "--format=%H\t%s", base + "..HEAD");
+        if (log.code() != 0 || log.out() == null || log.out().isBlank()) {
+            return List.of();
+        }
+        return log.out().lines().map(String::trim).filter(s -> !s.isEmpty()).toList();
     }
 
     /**

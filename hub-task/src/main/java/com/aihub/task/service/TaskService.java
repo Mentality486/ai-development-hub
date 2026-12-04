@@ -705,6 +705,13 @@ public class TaskService {
                 stepMapper.updateStatus(s.getId(), TaskStep.PENDING);
             }
         }
+        // 复核者必须放回 ASSIGNED，否则重试会把复核整个绕过。
+        // 实测 TASK-10120：第一轮复核判定"有问题"→失败→自动换将重试→
+        // 第二轮编译测试都过，但日志写"复核者上一次已经执行过（状态 RUNNING），
+        // 本轮不重复复核"，任务照样成功。那句"有问题"等于没说过。
+        // 复核者不换人（换的是主执行 Agent），同一个人可以再检查一次新改动。
+        int reviewers = taskAgentMapper.resetRoleStatus(t.getId(),
+                TaskAgent.ROLE_REVIEWER, TaskAgent.STATUS_ASSIGNED);
         // 上一轮的错误信息必须清掉，否则重试成功后界面上一个"成功"的任务
         // 还挂着"Hub 重启导致执行中断"的红字。updateById 传 null 无效（NOT_NULL 策略），
         // 只能走显式 SQL。
@@ -712,7 +719,8 @@ public class TaskService {
         t.setErrorMessage(null);
         transition(t, TaskStatus.QUEUED);
         log(t.getId(), TaskLog.TYPE_STATE, "任务已重新入队（第 " + t.getRetryCount() + " 次尝试）"
-                + (redoAll ? "；上次卡在验收阶段，本次所有步骤重做" : ""));
+                + (redoAll ? "；上次卡在验收阶段，本次所有步骤重做" : "")
+                + (reviewers > 0 ? "；复核者已重置，本次会重新复核" : ""));
         return t;
     }
 
