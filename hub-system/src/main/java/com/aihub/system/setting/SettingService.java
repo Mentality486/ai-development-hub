@@ -48,6 +48,8 @@ public class SettingService {
     public static final String MEMORY_PER_SCOPE = SettingKeys.MEMORY_PER_SCOPE;
     public static final String MEMORY_ITEM_CHARS = SettingKeys.MEMORY_ITEM_CHARS;
     public static final String MEMORY_TOTAL_CHARS = SettingKeys.MEMORY_TOTAL_CHARS;
+    public static final String MEMORY_AUTO_ENABLED = SettingKeys.MEMORY_AUTO_ENABLED;
+    public static final String MEMORY_AUTO_MIN_CHARS = SettingKeys.MEMORY_AUTO_MIN_CHARS;
 
     private static final List<String> WEIGHT_KEYS = List.of(
             W_CAPABILITY, W_SUCCESS, W_LOAD, W_PREFERENCE, W_COST);

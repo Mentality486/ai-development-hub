@@ -229,6 +229,31 @@ public class ConversationService {
         }
     }
 
+    /**
+     * 当前活跃对话的最近 N 条消息，正序（早 → 晚）。
+     *
+     * <p>给页面回读历史用。为什么只读活跃那段：用户点过「重新开始」之后，
+     * 上一段已经 CLOSED 了 —— 那是他明确表示"翻篇了"的意思，再把它铺在
+     * 界面上等于把按钮变成摆设。
+     *
+     * <p>没有活跃对话时返回空表（还没开始聊），不是错误。
+     */
+    public List<HubConversationMessage> messagesOfActive(String sessionKey, int limit) {
+        if (sessionKey == null || sessionKey.isBlank()) {
+            return List.of();
+        }
+        try {
+            HubConversation c = mapper.selectActive(sessionKey);
+            if (c == null) {
+                return List.of();
+            }
+            return mapper.selectLastMessagesAsc(c.getId(), Math.min(Math.max(limit, 1), 200));
+        } catch (RuntimeException e) {
+            log.warn("读取当前对话消息失败（sessionKey={}）：{}", sessionKey, e.getMessage());
+            return List.of();
+        }
+    }
+
     /** 带图的那轮，历史里要注明当时有图 —— 否则模型会奇怪"你刚才说的那张图"是哪张。 */
     private static String textOf(HubConversationMessage m) {
         Integer n = m.getImageCount();

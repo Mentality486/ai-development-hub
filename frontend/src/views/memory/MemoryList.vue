@@ -92,7 +92,12 @@
           </div>
         </header>
 
-        <h3 class="memo__title">{{ m.title }}</h3>
+        <!--
+          标题与正文重复时不显示标题。
+          自动沉淀出来的记忆标题就是正文前 40 字（见 MemoryWriterImpl），
+          原样渲染会出现「同一句话说两遍、第二遍还被截断」，看着像数据存重了。
+        -->
+        <h3 v-if="!titleIsBody(m)" class="memo__title">{{ m.title }}</h3>
 
         <!-- 内容默认折两行：一屏要能扫到更多条；需要细看时展开 -->
         <div class="memo__body" :class="{ 'is-open': expanded.has(m.id) }">{{ m.content }}</div>
@@ -242,6 +247,21 @@ function needsToggle(content: string) {
   return (content?.length ?? 0) > 120
 }
 
+/**
+ * 标题是否只是正文的截断。
+ *
+ * <p>自动沉淀的记忆标题取正文前 40 字，和正文是同一句话。卡片上先显示一行标题、
+ * 紧接着又显示同样的正文（还可能被折成两行截断），读起来像同一条存了两遍。
+ * 这种情况直接省掉标题那一行，正文本身已经说清楚了。
+ */
+function titleIsBody(m: { title: string; content: string }) {
+  const t = (m.title ?? '').trim()
+  const c = (m.content ?? '').trim()
+  if (!t || !c) return false
+  // 正文就是标题本身，或者正文以标题开头（截断成 40 字的情形）
+  return c === t || c.startsWith(t) || t.startsWith(c)
+}
+
 function setScope(s: MemoryScope | '') {
   if (scope.value === s) return
   scope.value = s
@@ -253,7 +273,10 @@ const SRC_LABEL: Record<string, string> = {
   MANUAL: '人工录入',
   AGENT: 'Agent 写的',
   CHANNEL: '对话里说的',
-  IMPORT: '导入'
+  IMPORT: '导入',
+  // 与上面几种分开标：这类是模型自己判断"以后用得上"存下的，不是用户明确要求记的。
+  // 看到一条不对的记忆时，能一眼分辨这是 AI 自己猜的还是人交代的。
+  AUTO: 'AI 自己记的'
 }
 
 function label(s: string) {

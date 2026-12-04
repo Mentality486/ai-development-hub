@@ -17,6 +17,14 @@ public class LlmUsage {
     public static final String SCENE_ONESHOT = "oneshot";
     public static final String SCENE_VISION = "vision";
     public static final String SCENE_SELF_TEST = "self_test";
+    /**
+     * 对话结束后整理记忆的那次调用。
+     *
+     * <p>单独一个场景是因为它是<b>后台自发的</b>：用户没点任何东西，费用却在涨。
+     * 混进 stream/oneshot 里的话，"这个月钱花哪了"这个问题就答不清楚了 ——
+     * 用户只会看到对话次数不多但账单偏高。
+     */
+    public static final String SCENE_REMEMBER = "remember";
 
     private Long id;
     private String provider;

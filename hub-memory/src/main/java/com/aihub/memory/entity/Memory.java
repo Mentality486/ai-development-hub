@@ -84,6 +84,16 @@ public class Memory {
     public static final String SOURCE_CHANNEL = "CHANNEL";
     public static final String SOURCE_IMPORT = "IMPORT";
 
+    /**
+     * 对话结束后由模型自己提炼出来的。
+     *
+     * <p>与 {@link #SOURCE_AGENT} 分开是因为两者的<b>可信度不一样</b>：
+     * AGENT 是用户明确说了「记住这个」，存的是原话；AUTO 是模型从闲聊里
+     * 判断"这句以后可能用得上"，是二手转述，可能理解偏。
+     * 混在一起的话，等发现 AI 记错了一堆，按来源一筛分不清哪些是它自己猜的。
+     */
+    public static final String SOURCE_AUTO = "AUTO";
+
     /** SYSTEM 层的归属键固定值。 */
     public static final String GLOBAL_KEY = "global";
 

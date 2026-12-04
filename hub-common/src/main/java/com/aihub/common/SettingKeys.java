@@ -25,6 +25,17 @@ public final class SettingKeys {
     public static final String MEMORY_ITEM_CHARS = "memory.recall.item-chars";
     public static final String MEMORY_TOTAL_CHARS = "memory.recall.total-chars";
 
+    /** 自动沉淀：对话结束后由模型自己挑出值得记的事。1 = 开，0 = 关。 */
+    public static final String MEMORY_AUTO_ENABLED = "memory.auto.enabled";
+    /**
+     * 自动沉淀的最短触发长度（用户这一句的字数）。
+     *
+     * <p>太短的话是「好」「继续」「嗯」这类回应，提炼不出东西白花一次模型调用；
+     * 太长则整篇贴进来的日志都会被送去提炼，同样白花。所以是个双向的门槛，
+     * 默认 12 是实测下来「一句话交代一件事」的量级。
+     */
+    public static final String MEMORY_AUTO_MIN_CHARS = "memory.auto.min-chars";
+
     private SettingKeys() {
     }
 }

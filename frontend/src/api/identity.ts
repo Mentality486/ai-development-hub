@@ -225,6 +225,27 @@ export function resetChat(sessionKey: string) {
   return http.post<{ sessionKey: string; closed: number }>('/chat/reset', { sessionKey })
 }
 
+/** 一条落库的对话消息。role 只有 user / assistant 两种。 */
+export interface ChatHistoryItem {
+  id: number
+  role: 'user' | 'assistant'
+  text: string
+  imageCount: number
+  createdAt: string
+}
+
+/**
+ * 读回当前这段对话已经说过的话。
+ *
+ * 上下文一直在后端存着（模型也一直在接着上文回），缺的只是界面回读 ——
+ * 不问后端的话，刷新一次就只剩空白，看上去像"没保存上下文"。
+ */
+export function getChatHistory(sessionKey: string, limit = 60) {
+  return http.get<{ sessionKey: string; items: ChatHistoryItem[]; count: number }>(
+    `/chat/history?sessionKey=${encodeURIComponent(sessionKey)}&limit=${limit}`,
+  )
+}
+
 /**
  * 打开小明的流式对话。
  *

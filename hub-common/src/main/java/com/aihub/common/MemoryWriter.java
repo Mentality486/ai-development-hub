@@ -30,6 +30,22 @@ public interface MemoryWriter {
      */
     String remember(String userKey, String content, String source);
 
+    /**
+     * 自动沉淀一条（对话结束后由模型提炼出来的）。
+     *
+     * <p>与 {@link #remember} 的差别不在写法，在<b>失败的处理方式</b>：
+     * 用户明确说「记住这个」时，写失败必须告诉他（{@code remember} 返回原因）；
+     * 而自动沉淀是他没要求过的动作，写失败还弹一句「没存成」只会让人困惑
+     * ——「我什么时候让你记了？」。所以这个方法不返回人话，只回是否成功，
+     * 失败的原因进日志。
+     *
+     * <p>默认实现退回 {@link #remember}：第三方实现（比如测试桩）只关心
+     * 一条写入通道时不必两处都实现。
+     */
+    default boolean rememberAuto(String userKey, String content) {
+        return remember(userKey, content, "AUTO") == null;
+    }
+
     /** 实现方是否可用，让调用方能区分"没记住"与"记忆模块没装"。 */
     default boolean available() {
         return true;

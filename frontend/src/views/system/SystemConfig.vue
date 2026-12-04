@@ -30,7 +30,24 @@
               </div>
 
               <div class="row__edit">
+                <!--
+                  布尔项用开关，不用数字框。
+                  `memory.auto.enabled` 存的是 '1'/'0'，如果也走 el-input-number，
+                  用户看到的是一个能填 0~999999 的数字框 —— 填 2 会发生什么没人知道
+                  （实际只有非 0 算开）。开关把语义收窄成只有两种合法状态。
+                -->
+                <el-switch
+                  v-if="isBoolean(row)"
+                  v-model="boolDraft[row.settingKey]"
+                  :disabled="!canManage || savingKey === row.settingKey"
+                  :loading="savingKey === row.settingKey"
+                  inline-prompt
+                  active-text="开"
+                  inactive-text="关"
+                  @change="(v: any) => onSaveBool(row, Boolean(v))"
+                />
                 <el-input-number
+                  v-else
                   v-model="draft[row.settingKey]"
                   :min="row.minVal ?? 0"
                   :max="row.maxVal ?? 999999"
@@ -148,6 +165,10 @@ const EFFECTIVE_MAP: Record<string, string> = {
   'memory.recall.per-scope': 'memoryPerScope',
   'memory.recall.item-chars': 'memoryItemChars',
   'memory.recall.total-chars': 'memoryTotalChars',
+  // 自动沉淀的两个新键。布尔项也走这张表：回显的是"实际生效值"，
+  // 与表里存的 '1' 不完全是一回事（表里写 1 但开关逻辑变了，也该显示真实状态）。
+  'memory.auto.enabled': 'memoryAutoEnabled',
+  'memory.auto.min-chars': 'memoryAutoMinChars',
 }
 
 function effectiveOf(key: string) {
@@ -162,10 +183,43 @@ const UNIT: Record<string, string> = {
   'memory.recall.per-scope': '条',
   'memory.recall.item-chars': '字',
   'memory.recall.total-chars': '字',
+  'memory.auto.min-chars': '字',
 }
 
 function unitOf(key: string) {
   return UNIT[key] ?? ''
+}
+
+/**
+ * 布尔项（valType=BOOLEAN）：存 '1'/'0'，用开关而不是数字框改。
+ *
+ * 用数字框的后果是能填 2、-1、999，而代码只判"非 0 即开"——
+ * 界面允许输入的值和真正有含义的值对不上，用户会以为自己配错了什么。
+ */
+function isBoolean(row: SettingItem) {
+  return row.valType === 'BOOLEAN'
+}
+
+/** 开关的草稿值。与数字草稿分开存，两种类型不混在一个 Record 里。 */
+const boolDraft = ref<Record<string, boolean>>({})
+
+/** 开关一拨就立刻保存：开关没有"确认"这一步，再要求点保存很别扭。 */
+async function onSaveBool(row: SettingItem, next: boolean) {
+  if (!canManage.value) return
+  const before = boolDraft.value[row.settingKey]
+  savingKey.value = row.settingKey
+  try {
+    await updateSetting(row.settingKey, next ? '1' : '0', row.settingVal)
+    ElMessage.success(`「${row.label}」已${next ? '打开' : '关掉'}`)
+    await reload()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '保存失败')
+    // 失败要把开关拨回去：界面显示"已开"而库里还是关的，比不给开关更糟
+    boolDraft.value[row.settingKey] = before ?? false
+  } finally {
+    // 用空串复位而不是 null：savingKey 是 ref('') 推断出的 string
+    savingKey.value = ''
+  }
 }
 
 /** 草稿和库里的值不同才算改过 —— 否则"保存"按钮一直亮着，用户不知道有没有生效。 */
@@ -215,6 +269,12 @@ async function reload() {
       // 草稿只初始化一次：reload 时如果用户正在改别的项，不能把他的输入冲掉
       if (draft[i.settingKey] === undefined) {
         draft[i.settingKey] = Number(i.settingVal)
+      }
+      // 布尔项单独一份草稿。同样只初始化一次，且读的是表里的 '1'/'0'，
+      // 不是 effective 里的布尔 —— 那个是"实际生效值"，用作用户输入的回填会
+      // 在"表里 1、实际 false"时把开关显示成关，而用户并没有关过它
+      if (i.valType === 'BOOLEAN' && boolDraft.value[i.settingKey] === undefined) {
+        boolDraft.value[i.settingKey] = i.settingVal === '1' || i.settingVal === 'true'
       }
     }
   } catch (e: any) {

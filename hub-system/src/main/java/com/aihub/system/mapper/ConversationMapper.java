@@ -85,6 +85,23 @@ public interface ConversationMapper extends BaseMapper<HubConversation> {
             + "ORDER BY id")
     List<HubConversationMessage> selectAllMessages(@Param("conversationId") Long conversationId);
 
+    /**
+     * 取最近 N 条消息，<b>按时间正序</b>返回。
+     *
+     * <p>和 {@link #selectRecentMessages} 的区别只在外层再排一次序：那个返回倒序
+     * 要调用方自己反转，而"把这段对话铺到界面上"是个很常见的需求，让每个调用方
+     * 各写一遍 {@code Collections.reverse} 迟早有人忘 —— 忘了就是整个聊天记录颠倒。
+     *
+     * <p>内层先 DESC 取最近 N 条（正序 LIMIT 拿到的是最老的 N 条）、外层再 ASC
+     * 排回来。多一层子查询换调用方一句代码，值。
+     */
+    @Select("SELECT * FROM ("
+            + "  SELECT * FROM hub_conversation_message WHERE conversation_id = #{conversationId} "
+            + "  ORDER BY id DESC LIMIT #{limit}"
+            + ") t ORDER BY t.id")
+    List<HubConversationMessage> selectLastMessagesAsc(@Param("conversationId") Long conversationId,
+                                                       @Param("limit") int limit);
+
     /** 某会话键下的历史对话（关掉的那些），最近的在前。 */
     @Select("SELECT * FROM hub_conversation WHERE session_key = #{sessionKey} "
             + "ORDER BY id DESC LIMIT #{limit}")

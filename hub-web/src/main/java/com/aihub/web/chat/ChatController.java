@@ -46,6 +46,8 @@ public class ChatController {
     private final com.aihub.channel.service.WeChatInboundService weChatInboundService;
     /** 用量读数：/v1 响应里的 usage 字段从这里取实测值，而不是写死 0。 */
     private final com.aihub.system.llm.LlmUsageRecorder usageRecorder;
+    /** 对话落库与回读：历史接口从这里取，和对话写入用的是同一份数据。 */
+    private final com.aihub.system.conversation.ConversationService conversationService;
 
     /** 流式对话用独立线程池：不能占用 Tomcat 的工作线程，否则并发几个对话就把容器打满。 */
     private final ExecutorService streamExecutor = Executors.newFixedThreadPool(4, r -> {
@@ -57,12 +59,14 @@ public class ChatController {
     public ChatController(CommandService commandService, IdentityService identityService,
                           ChannelIdentityService channelIdentityService,
                           com.aihub.channel.service.WeChatInboundService weChatInboundService,
-                          com.aihub.system.llm.LlmUsageRecorder usageRecorder) {
+                          com.aihub.system.llm.LlmUsageRecorder usageRecorder,
+                          com.aihub.system.conversation.ConversationService conversationService) {
         this.commandService = commandService;
         this.identityService = identityService;
         this.channelIdentityService = channelIdentityService;
         this.weChatInboundService = weChatInboundService;
         this.usageRecorder = usageRecorder;
+        this.conversationService = conversationService;
     }
 
     /**
@@ -288,6 +292,48 @@ public class ChatController {
     }
 
     /**
+     * 读回这段对话已经说过的话。
+     *
+     * <p><b>为什么要有这个接口</b>：上下文其实一直在存（{@code hub_conversation}），
+     * 模型也一直在接着上文回 —— 缺的是<b>界面回读</b>。前端从不问后端，
+     * 一刷新就只剩空白，用户自然以为"没保存上下文"。数据在，只是没显示。
+     *
+     * <p>返回的顺序是正序（早 → 晚），因为调用方要直接从上往下铺。
+     * 界面上"最新在最下面"符合聊天习惯，所以不做倒序 —— 那是前端的排版选择。
+     *
+     * <p>只读<b>当前活跃</b>的那一段。点过「重新开始」之后，上一段是 CLOSED，
+     * 不该再出现在这条时间线上：用户明确表示要从头开始了。
+     *
+     * @param sessionKey 前端用的短键（如 {@code web-chat}），内部会补用户前缀
+     * @param limit      最多取多少条，上限 200（再多一条响应就上兆了）
+     */
+    @GetMapping("/api/chat/history")
+    public R<Map<String, Object>> history(
+            @RequestParam(defaultValue = "web-chat") String sessionKey,
+            @RequestParam(defaultValue = "60") int limit) {
+        Long userId = WhoAmI.userId();
+        String scopedKey = userId == null ? sessionKey : "web:" + userId + ":" + sessionKey;
+        int size = Math.min(Math.max(limit, 1), 200);
+
+        List<com.aihub.system.conversation.HubConversationMessage> rows =
+                conversationService.messagesOfActive(scopedKey, size);
+
+        List<Map<String, Object>> items = new ArrayList<>(rows.size());
+        for (var m : rows) {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("id", m.getId());
+            one.put("role", m.getRole());
+            one.put("text", m.getContent());
+            one.put("imageCount", m.getImageCount());
+            one.put("createdAt", m.getCreatedAt());
+            items.add(one);
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("sessionKey", scopedKey);
+        data.put("items", items);
+        data.put("count", items.size());
+        return R.ok(data);
+    }
 
     /**
      * 保存人格文件。

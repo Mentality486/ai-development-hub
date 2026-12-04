@@ -363,7 +363,18 @@
     <!-- 消息回放 -->
     <el-drawer v-model="msgDrawer" :title="`消息回放 · ${currentSession?.title || ''}`" size="620px">
       <div v-if="messages.length === 0" class="blank">这个会话还没有消息</div>
-      <div v-for="m in messages" :key="m.id" class="msg" :class="m.direction === 'IN' ? 'msg--in' : 'msg--out'">
+      <!--
+        最新的在最上面。后端返回的是正序（早 → 晚），这里反一下：
+        回放是个"查最新"的动作 —— 打开就想看刚说了什么，不该滚到底才能看见。
+        用 computed 反转而不是就地 messages.reverse()：就地反转会改到原数组，
+        下次打开同一个会话时顺序就乱了（而且关掉再开是同一个数组引用）。
+      -->
+      <div
+        v-for="m in newestFirst"
+        :key="m.id"
+        class="msg"
+        :class="m.direction === 'IN' ? 'msg--in' : 'msg--out'"
+      >
         <div class="msg__hd">
           <!--
             这里不能用「小明」也不能用当前登录人那个 AI 的名字：
@@ -793,6 +804,13 @@ function sendText(status: string) {
 }
 const messages = ref<ChannelMessage[]>([])
 const currentSession = ref<ChannelSession | null>(null)
+/**
+ * 回放按"最新在上"展示。
+ *
+ * 后端给的是正序（早 → 晚），这里反一份新数组 —— 不能就地 reverse，
+ * 那会改到 messages 本身，关掉抽屉再打开同一个会话时顺序就翻回去了。
+ */
+const newestFirst = computed(() => [...messages.value].reverse())
 const userForm = reactive({ externalUserId: '', displayName: '', note: '' })
 
 // 绑定弹窗：把微信标识挂到某个系统账号上，那个人就用他自己的小明

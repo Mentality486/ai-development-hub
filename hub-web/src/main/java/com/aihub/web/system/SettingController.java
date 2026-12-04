@@ -70,7 +70,10 @@ public class SettingController {
                 "agentRunTimeoutMinutes", settingService.intValue(SettingService.AGENT_RUN_TIMEOUT_MINUTES, 30),
                 "memoryPerScope", settingService.intValue(SettingService.MEMORY_PER_SCOPE, 8),
                 "memoryItemChars", settingService.intValue(SettingService.MEMORY_ITEM_CHARS, 500),
-                "memoryTotalChars", settingService.intValue(SettingService.MEMORY_TOTAL_CHARS, 3000)));
+                "memoryTotalChars", settingService.intValue(SettingService.MEMORY_TOTAL_CHARS, 3000),
+                // 自动沉淀：表里存 1/0，这里回布尔，页面上直接是一个开关
+                "memoryAutoEnabled", settingService.boolValue(SettingService.MEMORY_AUTO_ENABLED, true),
+                "memoryAutoMinChars", settingService.intValue(SettingService.MEMORY_AUTO_MIN_CHARS, 12)));
         return R.ok(data);
     }
 

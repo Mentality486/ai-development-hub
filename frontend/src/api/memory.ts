@@ -6,7 +6,7 @@ export type MemoryScope = 'SYSTEM' | 'USER' | 'PROJECT' | 'AGENT' | 'TASK'
 export type MemoryStatus = 'ACTIVE' | 'ARCHIVED'
 
 /** 记忆来源：人工录入、Agent 自己写的、微信里说的、导入的 */
-export type MemorySource = 'MANUAL' | 'AGENT' | 'CHANNEL' | 'IMPORT'
+export type MemorySource = 'MANUAL' | 'AGENT' | 'CHANNEL' | 'IMPORT' | 'AUTO'
 
 export interface Memory {
   id: number

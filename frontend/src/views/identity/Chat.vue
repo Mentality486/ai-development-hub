@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   getIdentity, selfTest, detectIntent, openChatStream, intentLabel, getSessionContext, resetChat,
+  getChatHistory,
   type IdentityView, type IntentName, type SelfTestResult, type SessionContext
 } from '@/api/identity'
 
@@ -108,6 +109,30 @@ function scrollToBottom() {
   })
 }
 
+/**
+ * 把这段对话已经说过的话读回来。
+ *
+ * 上下文一直在后端存着，模型也一直在接着上文回 —— 缺的只是这一步回读。
+ * 以前刷新一次界面就空了，用户会以为「没保存上下文」，其实是他看不到。
+ *
+ * 只在进来时读一次；之后每说一句都由 onSend 自己往数组里追加，
+ * 不重读（重读会把正在流式的那个气泡覆盖掉）。
+ */
+async function loadHistory() {
+  try {
+    const r = await getChatHistory(sessionKey, 60)
+    if (r.items.length === 0) return
+    messages.value = r.items.map((m) => ({
+      role: m.role,
+      text: m.imageCount > 0 ? `${m.text}（附 ${m.imageCount} 张图片）` : m.text,
+    }))
+    // 读回来之后要停在最下面：用户关心的是"刚才说到哪"，不是最早那句
+    scrollToBottom()
+  } catch {
+    // 读不到历史不该挡住对话：大不了这屏是空的，接着问照样能聊
+  }
+}
+
 async function onSend() {
   const text = draft.value.trim()
   if (!text || sending.value) return
@@ -176,10 +201,15 @@ async function onReset() {
 }
 
 onMounted(async () => {
+  // 历史先读：它是用户一进来最想看的东西（"我们刚才说到哪"）。
+  // 这里必须串行排在最前，不能像以前那样放在最后 —— onSelfTest 是一次真实
+  // 的模型调用，慢的时候要几秒，排在它后面的历史会被一直拖到那时才出现，
+  // 表现就是"进去先看到空对话，过一会儿才刷出来"，像是没保存。
+  await loadHistory()
   await loadIdentity()
-  // 进来就探一次，省得用户先打字才发现模型不通
-  await onSelfTest(true)
-  await loadContext()
+  // 探模型放在后台：模型通不通不影响看历史，别让它挡住首屏
+  void onSelfTest(true)
+  void loadContext()
 })
 </script>
 

@@ -49,6 +49,24 @@ public class CommandService {
     /** 最多缓存多少个会话的最近历史。只为省一次查询，不是真源。 */
     private static final int SESSION_LIMIT = 200;
 
+    /**
+     * 自动沉淀用的后台线程池。
+     *
+     * <p>单线程 + 有界队列 + {@code DiscardPolicy}：沉淀慢一点没关系（它不挡对话），
+     * 但绝对不能堆积 —— 一个没配对的提炼任务堆上几千个，比不沉淀糟糕得多。
+     * 单线程也顺带保证同一个人的记忆按对话顺序写入，不会两条同时插。
+     */
+    private final java.util.concurrent.ThreadPoolExecutor settleExecutor =
+            new java.util.concurrent.ThreadPoolExecutor(
+                    1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(64),
+                    r -> {
+                        Thread t = new Thread(r, "memory-settle");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+
     private final LlmClient llmClient;
     private final IdentityService identityService;
     private final LlmUsageRecorder usageRecorder;
@@ -58,6 +76,13 @@ public class CommandService {
      * 单测只跑 hub-system 时没有 hub-memory，直接注入会让测试起不来。
      */
     private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter> memoryWriter;
+    /**
+     * 自动沉淀：对话结束后由模型自己挑一句值得记的。
+     *
+     * <p>可以为 null（单测手工 new 时不传）—— 为 null 就完全不沉淀，
+     * 而不是让构造函数在测试里炸掉。沉淀是增值功能，缺了它对话必须照常。
+     */
+    private final MemoryExtractor memoryExtractor;
 
     /**
      * sessionKey → 最近的历史（读缓存）。
@@ -73,15 +98,31 @@ public class CommandService {
                 }
             };
 
+    /**
+     * 单测与不做自动沉淀的场合用的构造器。
+     *
+     * <p>保留它是因为已有测试按 5 个参数手工 new（见 {@code CommandServiceIntentTest}），
+     * 而那些用例只跑意图判断，跟沉淀无关。
+     */
     public CommandService(LlmClient llmClient, IdentityService identityService,
                           LlmUsageRecorder usageRecorder,
                           com.aihub.system.conversation.ConversationService conversation,
                           org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter> memoryWriter) {
+        this(llmClient, identityService, usageRecorder, conversation, memoryWriter, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CommandService(LlmClient llmClient, IdentityService identityService,
+                          LlmUsageRecorder usageRecorder,
+                          com.aihub.system.conversation.ConversationService conversation,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter> memoryWriter,
+                          MemoryExtractor memoryExtractor) {
         this.llmClient = llmClient;
         this.identityService = identityService;
         this.usageRecorder = usageRecorder;
         this.conversation = conversation;
         this.memoryWriter = memoryWriter;
+        this.memoryExtractor = memoryExtractor;
     }
 
     /**
@@ -317,6 +358,8 @@ public class CommandService {
         }
 
         rememberHistory(sessionKey, userText, reply);
+        // 答完了再惦记别的：这一句有没有长期价值，交给后台判断
+        settle(provider, model, userKey, userText, reply);
         return reply;
     }
 
@@ -351,6 +394,49 @@ public class CommandService {
         history.add(LlmClient.Msg.assistant(reply == null ? "" : reply));
         if (history.size() > HISTORY_LIMIT * 2) {
             history.subList(0, history.size() - HISTORY_LIMIT).clear();
+        }
+    }
+
+    /**
+     * 对话收尾：让模型自己看看这轮有没有值得长期记住的东西。
+     *
+     * <p><b>为什么异步</b>：提炼要额外调一次模型，几秒钟。而这时候用户的话已经
+     * 答完了 —— 流式接口里 {@code chatFor} 返回之后 {@code ChatController} 才发
+     * {@code DONE} 事件。同步做的话，界面上字都出完了却一直转着"正在回复"，
+     * 用户会以为卡死；非流式接口则平白多等几秒才看到答案。
+     * 所以丢进单线程后台跑，答完就返回。
+     *
+     * <p><b>为什么单线程 + 有界队列</b>：沉淀是锦上添花，不是主线。队列满了就直接
+     * 丢掉这一轮（{@code DiscardPolicy}）—— 宁可少沉淀一句，也不能让后台任务
+     * 堆积把内存吃掉，更不能反压到对话线程。
+     *
+     * @param provider 本轮用的供应商（与对话同一家：换一家会把模型名对错）
+     * @param model    本轮用的模型
+     */
+    private void settle(String provider, String model, String userKey, String userText, String reply) {
+        if (memoryExtractor == null || userKey == null || userKey.isBlank()) {
+            return;
+        }
+        try {
+            settleExecutor.execute(() -> {
+                String one = memoryExtractor.extract(provider, model, userKey, userText, reply);
+                if (one == null) {
+                    return;
+                }
+                com.aihub.common.MemoryWriter w = memoryWriter == null
+                        ? null : memoryWriter.getIfAvailable();
+                if (w == null || !w.available()) {
+                    return;
+                }
+                // 返回 false 只说明没存成（多半是 MemoryGuard 拦了密钥），
+                // 这条本来就是模型自己挑的，不该在界面上说什么
+                if (w.rememberAuto(userKey, one)) {
+                    log.debug("自动沉淀了一条记忆（userKey={}）：{}", userKey, one);
+                }
+            });
+        } catch (RuntimeException e) {
+            // 队列满了被拒，或线程池已关。都不影响这轮对话
+            log.debug("自动沉淀排不进队列，跳过这轮：{}", e.getMessage());
         }
     }
 
@@ -473,6 +559,7 @@ public class CommandService {
             throw e;
         }
         rememberHistory(sessionKey, userText, r.content());
+        settle(provider, model, userKey, userText, r.content());
         return r.content();
     }
 
@@ -529,6 +616,9 @@ public class CommandService {
         rememberHistory(sessionKey,
                 withImages ? userText + "（附 " + imageDataUrls.size() + " 张图片）" : userText,
                 r.content());
+        // 看图这轮也沉淀，但送进去的是原句（不带图片说明）：提炼的是"用户说了什么"，
+        // 「（附 2 张图片）」这种拼接出来的标记进了模型只会被当成噪音
+        settle(provider, model, userKey, userText, r.content());
         return r.content();
     }
 
