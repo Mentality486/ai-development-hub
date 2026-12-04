@@ -64,6 +64,18 @@ public class AgentRegistry {
     private String lastError;
     private Boolean enabled;
 
+    /**
+     * 信任级别：STRICT / STANDARD / TRUSTED，决定这个 Agent 的哪些动作还需要人工审批。
+     *
+     * <p>为什么按 Agent 分而不是全局一个档：OPENCODE 会自己改文件、自己跑构建，
+     * 与一个只用来做代码分析的 Agent，需要的监管强度本来就不同。
+     * 全局一个档的话，为了管住前者就得连后者一起管，于是所有人都去关审批。
+     *
+     * <p>读不到或拼错时按 STANDARD 处理（见 {@code TrustLevel.of}），
+     * 绝不因为读不懂配置就放开 —— 配置坏了应该是更严，不是更松。
+     */
+    private String trustLevel;
+
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

@@ -101,6 +101,47 @@ public class ApprovalService {
     }
 
     /**
+     * 找出这次执行里、因同一条规则而挂起的那张待审批单。
+     *
+     * <p><b>为什么按「执行 + 规则」而不是「执行 + 命令」聚合</b>：
+     * 实测 TASK-10112 一次执行挂了六张单，六条命令都只是读 docker-compose.yml
+     * 的不同写法（`find … | sed`、`grep -nE …`、`git -C … show HEAD:docker/…`），
+     * 人要点的其实是同一个"这轮可以读写这些文件吗"。按命令做键，多一个参数就多一张单。
+     *
+     * <p><b>为什么只看 PENDING</b>：批过的单不能再往里追加命令 ——
+     * 那等于让人批准过的决定覆盖了他从没看到的东西。
+     *
+     * @param rule 命中规则原文；为空时按 {@code null} 视为"没有可聚合的维度"，返回 null，
+     *             让调用方照常建单（宁可多一张，也不能把不相干的动作并到一起）
+     */
+    public Approval findPendingByRunAndRule(Long runId, String rule) {
+        if (runId == null || rule == null || rule.isBlank()) {
+            return null;
+        }
+        try {
+            return approvalMapper.selectPendingByRunAndRule(runId, rule);
+        } catch (RuntimeException e) {
+            // 聚合是优化不是正确性要求：查不到就照常建新单，一张都不少
+            log.warn("按执行+规则查待审批单失败，退回逐条建单：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 按幂等键查已有单子（不建单）。
+     *
+     * <p>给"聚合"用：调用方要先知道有没有同键的待审批单，有就往里追加，
+     * 没有才建新的。走 {@link #request} 是做不到这件事的 —— 它在键命中时
+     * 直接返回旧单，调用方无从区分"刚建了一张"和"命中了一张旧的"。
+     */
+    public Approval findByDedupKey(String dedupKey) {
+        if (dedupKey == null || dedupKey.isBlank()) {
+            return null;
+        }
+        return approvalMapper.selectByDedupKey(dedupKey);
+    }
+
+    /**
      * 建一张审批单（幂等）。
      *
      * <p>同一次执行里同一条命令会被 Agent 反复请求（它重试时），
@@ -213,16 +254,21 @@ public class ApprovalService {
 
     /** 写一条动作流水。失败只记日志 —— 流水写不进去不该让审批本身失败。 */
     private void recordAction(Long approvalId, String from, String to, String operator, String note) {
+        recordAction(approvalId, actionOf(to), from, to, operator, note);
+    }
+
+    /**
+     * 写一条动作流水（可指定动作名）。
+     *
+     * <p>为什么需要这个重载：合并同类请求时 {@code from} 与 {@code to} 都是 PENDING，
+     * 按目标状态推不出来它其实是 MERGE，只能由调用方明说。
+     */
+    private void recordAction(Long approvalId, String action, String from, String to,
+                              String operator, String note) {
         try {
             ApprovalAction act = new ApprovalAction();
             act.setApprovalId(approvalId);
-            act.setAction(switch (to) {
-                case Approval.STATUS_APPROVED -> ApprovalAction.ACTION_APPROVE;
-                case Approval.STATUS_REJECTED -> ApprovalAction.ACTION_REJECT;
-                case Approval.STATUS_EXPIRED -> ApprovalAction.ACTION_EXPIRE;
-                case Approval.STATUS_CANCELLED -> ApprovalAction.ACTION_CANCEL;
-                default -> "CREATE";
-            });
+            act.setAction(action);
             act.setOperator(operator == null ? ApprovalAction.OPERATOR_SYSTEM : operator);
             act.setNote(note);
             act.setFromStatus(from);
@@ -233,8 +279,57 @@ public class ApprovalService {
         }
     }
 
-    /** 把到点的单子批量置为过期。由定时任务调用。 */
+    private static String actionOf(String toStatus) {
+        return switch (toStatus) {
+            case Approval.STATUS_APPROVED -> ApprovalAction.ACTION_APPROVE;
+            case Approval.STATUS_REJECTED -> ApprovalAction.ACTION_REJECT;
+            case Approval.STATUS_EXPIRED -> ApprovalAction.ACTION_EXPIRE;
+            case Approval.STATUS_CANCELLED -> ApprovalAction.ACTION_CANCEL;
+            default -> "CREATE";
+        };
+    }
+
+    /**
+     * 把一条后续请求并进已存在的待审批单。
+     *
+     * <p><b>为什么要聚合</b>：一次执行里 Agent 常常连着请求同类动作 ——
+     * 实测 TASK-10112 一次执行挂了六张单，全是同一件事的不同命令。
+     * 人得点六次，而它们其实是一个决定。现在按"一次执行 + 一条命中规则"聚合，
+     * 后续命令追加进同一张单的详情，批准一次全部放行。
+     *
+     * <p>只往 PENDING 的单上追加。已批过的单再改详情，等于篡改了人当时看到的东西。
+     *
+     * @return 追加成功返回 true；单子已不是 PENDING（被批/被驳/过期）返回 false，
+     *         调用方据此决定是继续等原单还是新开一张
+     */
     @Transactional
+    public boolean mergeInto(Long approvalId, String command, String rule) {
+        if (approvalId == null) {
+            return false;
+        }
+        Approval a = approvalMapper.selectById(approvalId);
+        if (a == null || !a.pending()) {
+            return false;
+        }
+        StringBuilder add = new StringBuilder();
+        add.append("\n--- 又一条同类请求 ---\n");
+        if (rule != null && !rule.isBlank()) {
+            add.append("命中规则：").append(rule.trim()).append('\n');
+        }
+        add.append("命令原文：\n").append(command == null ? "" : command.trim()).append('\n');
+
+        int n = approvalMapper.appendDetail(approvalId, add.toString());
+        if (n == 0) {
+            return false;
+        }
+        recordAction(approvalId, ApprovalAction.ACTION_MERGE,
+                Approval.STATUS_PENDING, Approval.STATUS_PENDING,
+                ApprovalAction.OPERATOR_AGENT, "合并同类请求：" + abbreviate(command, 80));
+        log.info("审批单 {} 并入一条同类请求（命中 {}）", a.getApprovalNo(), rule);
+        return true;
+    }
+
+    /** 把到点的单子批量置为过期。由定时任务调用。 */    @Transactional
     public int expireOverdue() {
         int n = approvalMapper.expireOverdue();
         if (n > 0) {
@@ -324,5 +419,10 @@ public class ApprovalService {
         }
         String t = s.replaceAll("\\s+", " ").trim();
         return t.length() <= n ? t : t.substring(0, n) + "…";
+    }
+
+    /** 单行截断，给流水里的备注用（那边不需要保留多行格式）。 */
+    private static String abbreviate(String s, int n) {
+        return truncate(s, n);
     }
 }

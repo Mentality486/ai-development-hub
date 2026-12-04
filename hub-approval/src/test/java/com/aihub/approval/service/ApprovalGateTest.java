@@ -4,10 +4,13 @@ import com.aihub.approval.entity.Approval;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.aihub.agent.runtime.PermissionPolicy;
+import com.aihub.agent.runtime.TrustLevel;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -38,6 +41,11 @@ class ApprovalGateTest {
 
     private ApprovalGate gate(ApprovalService svc) {
         return new ApprovalGate(svc, new PermissionPolicy());
+    }
+
+    /** 指定信任级别的闸门，用来钉住"档位不同、结论不同"。 */
+    private ApprovalGate gate(ApprovalService svc, TrustLevel level) {
+        return new ApprovalGate(svc, new PermissionPolicy(), agentKey -> level);
     }
 
     @Test
@@ -138,7 +146,7 @@ class ApprovalGateTest {
     }
 
     @Test
-    @DisplayName("生产库操作归为 DB_WRITE，风险等级 HIGH 以上")
+    @DisplayName("生产库操作归为 DB_WRITE，风险等级 CRITICAL")
     void classifiesDbWrite() throws Exception {
         ApprovalService svc = mock(ApprovalService.class);
         Approval pending = new Approval();
@@ -151,8 +159,11 @@ class ApprovalGateTest {
                 """);
         gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
 
+        // 从 HIGH 提到 CRITICAL：等级现在跟"动作能不能撤回"绑，而不是跟关键字绑。
+        // 往生产库写数据没有撤销键，和 push 主分支属于同一档 —— 之前按关键字猜测，
+        // 于是 `mysqldump`（只导出）与 `mysql -e "delete ..."` 被打成同一个等级。
         verify(svc).request(eq(Approval.TYPE_DB_WRITE), anyString(), any(),
-                eq(Approval.RISK_HIGH), any(), anyString(), any(), anyLong(), any(),
+                eq(Approval.RISK_CRITICAL), any(), anyString(), any(), anyLong(), any(),
                 anyLong(), any(), anyString(), any());
     }
 
@@ -199,6 +210,86 @@ class ApprovalGateTest {
     }
 
     @Test
+    @DisplayName("同一执行里同一条规则的第二条命令并入已有单，不再建新单")
+    void mergesSameRuleInSameRun() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        Approval pending = new Approval();
+        pending.setId(9L);
+        pending.setApprovalNo("APR-10009");
+        pending.setStatus(Approval.STATUS_PENDING);
+        when(svc.findPendingByRunAndRule(eq(1L), anyString())).thenReturn(pending);
+        when(svc.mergeInto(eq(9L), anyString(), anyString())).thenReturn(true);
+
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"docker compose logs"}}}
+                """);
+
+        var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
+
+        assertFalse(v.allowed(), "仍然要等人批，只是不新开单");
+        assertTrue(v.reason().contains("APR-10009"), v.reason());
+        assertTrue(v.reason().contains("并入同一张单"), v.reason());
+        verify(svc, never()).request(anyString(), anyString(), any(), anyString(), any(),
+                anyString(), any(), anyLong(), any(), anyLong(), any(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("并进去失败（单子刚被批掉）时退回建单，不能当成已放行")
+    void fallsBackToNewSheetWhenMergeFails() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        Approval stale = new Approval();
+        stale.setId(10L);
+        stale.setApprovalNo("APR-10010");
+        stale.setStatus(Approval.STATUS_PENDING);
+        when(svc.findPendingByRunAndRule(eq(1L), anyString())).thenReturn(stale);
+        when(svc.mergeInto(eq(10L), anyString(), anyString())).thenReturn(false);
+
+        Approval fresh = new Approval();
+        fresh.setApprovalNo("APR-10011");
+        fresh.setStatus(Approval.STATUS_PENDING);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(fresh);
+
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"docker compose logs"}}}
+                """);
+
+        var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
+
+        assertFalse(v.allowed());
+        assertTrue(v.reason().contains("APR-10011"), v.reason());
+        verify(svc).request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("聚合键与幂等键是两件事：同规则不同命令的幂等键必须不同")
+    void aggregationKeyIsNotDedupKey() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        Approval pending = new Approval();
+        pending.setStatus(Approval.STATUS_PENDING);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(pending);
+
+        JsonNode a = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"docker compose ps"}}}
+                """);
+        JsonNode b = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"docker compose down"}}}
+                """);
+        gate(svc).gate(a, ROOT, 1L, 100L, "TASK-1", "codex");
+        gate(svc).gate(b, ROOT, 1L, 100L, "TASK-1", "codex");
+
+        var keys = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(svc, org.mockito.Mockito.times(2)).request(anyString(), anyString(), any(),
+                anyString(), any(), anyString(), any(), anyLong(), any(), anyLong(), any(),
+                keys.capture(), any());
+        var all = keys.getAllValues();
+        org.junit.jupiter.api.Assertions.assertNotEquals(all.get(0), all.get(1),
+                "同一个规则下的不同命令不能撞幂等键 —— 否则批了 ps 就等于批了 down");
+    }
+
+    @Test
     @DisplayName("状态中文名齐全，不出现「null」")
     void statusLabels() {
         org.junit.jupiter.api.Assertions.assertEquals("待审批", ApprovalService.label(Approval.STATUS_PENDING));
@@ -206,5 +297,91 @@ class ApprovalGateTest {
         org.junit.jupiter.api.Assertions.assertEquals("已驳回", ApprovalService.label(Approval.STATUS_REJECTED));
         org.junit.jupiter.api.Assertions.assertEquals("已过期", ApprovalService.label(Approval.STATUS_EXPIRED));
         org.junit.jupiter.api.Assertions.assertEquals("已撤销", ApprovalService.label(Approval.STATUS_CANCELLED));
+    }
+
+    // ---- 信任级别：同一件事，档位不同结论必须不同 ----
+
+    @Test
+    @DisplayName("信任级 Agent 起本地容器不再建单")
+    void trustedSkipsLocalInfraApproval() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","locations":[{"path":"%s"}],
+                 "rawInput":{"command":"docker compose ps"}}}
+                """.formatted(ROOT));
+
+        var v = gate(svc, TrustLevel.TRUSTED).gate(params, ROOT, 1L, 100L, "TASK-1", "claude-code");
+        assertTrue(v.allowed());
+        assertNull(v.approval());
+        assertTrue(v.reason().contains("不需人工审批"));
+        verify(svc, never()).request(anyString(), anyString(), any(), anyString(), any(),
+                anyString(), any(), anyLong(), any(), anyLong(), any(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("标准级 Agent 起本地容器仍要人批")
+    void standardStillAsksForLocalInfra() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        when(svc.findPendingByRunAndRule(anyLong(), anyString())).thenReturn(null);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any()))
+                .thenReturn(mock(Approval.class));
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","locations":[{"path":"%s"}],
+                 "rawInput":{"command":"docker compose ps"}}}
+                """.formatted(ROOT));
+
+        var v = gate(svc, TrustLevel.STANDARD).gate(params, ROOT, 1L, 100L, "TASK-1", "claude-code");
+        assertNotNull(v.approval());
+    }
+
+    @Test
+    @DisplayName("再信任也不放行出仓库的动作")
+    void trustedStillAsksForPush() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        when(svc.findPendingByRunAndRule(anyLong(), anyString())).thenReturn(null);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any()))
+                .thenReturn(mock(Approval.class));
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","locations":[{"path":"%s"}],
+                 "rawInput":{"command":"git push origin main"}}}
+                """.formatted(ROOT));
+
+        // 信任级别只影响"本机环境"与"破坏性"两档；出仓库的动作一律要人批 ——
+        // 那一步的后果不在本机，撤不回来。
+        var v = gate(svc, TrustLevel.TRUSTED).gate(params, ROOT, 1L, 100L, "TASK-1", "claude-code");
+        assertNotNull(v.approval());
+    }
+
+    @Test
+    @DisplayName("严格级 Agent 连装依赖也要人批")
+    void strictAsksForDependencyInstall() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        when(svc.findPendingByRunAndRule(anyLong(), anyString())).thenReturn(null);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any()))
+                .thenReturn(mock(Approval.class));
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","locations":[{"path":"%s"}],
+                 "rawInput":{"command":"pip install requests"}}}
+                """.formatted(ROOT));
+
+        var v = gate(svc, TrustLevel.STRICT).gate(params, ROOT, 1L, 100L, "TASK-1", "claude-code");
+        assertNotNull(v.approval());
+    }
+
+    @Test
+    @DisplayName("工作区内的普通命令，任何档位都直接放行")
+    void workspaceCommandAlwaysAllowed() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","locations":[{"path":"%s"}],
+                 "rawInput":{"command":"mvn -DskipTests compile"}}}
+                """.formatted(ROOT));
+
+        var v = gate(svc, TrustLevel.STRICT).gate(params, ROOT, 1L, 100L, "TASK-1", "claude-code");
+        assertTrue(v.allowed());
+        assertNull(v.approval());
     }
 }

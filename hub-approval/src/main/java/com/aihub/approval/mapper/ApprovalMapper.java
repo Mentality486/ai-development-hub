@@ -60,6 +60,34 @@ public interface ApprovalMapper extends BaseMapper<Approval> {
                 @Param("by") String by,
                 @Param("note") String note);
 
+    /**
+     * 往已有单子的详情里追加一条后续请求。
+     *
+     * <p><b>为什么需要它</b>：一次执行里 Agent 可能连着请求同一类动作（比如连问五次
+     * {@code docker compose logs}）。按"每条命令一张单"的做法会生成五张单，
+     * 人得点五次，而它们其实是同一个决定。现在按"一次执行 + 一条命中规则"聚合，
+     * 后续命令追加进同一张单的详情，批准一次全部放行。
+     *
+     * <p>{@code AND status = 'PENDING'} 不能省：已经批过的单子再改详情，
+     * 就等于篡改了人当时看到的东西。影响行数为 0 时调用方应当忽略这次追加。
+     */
+    @Update("UPDATE hub_approval SET detail = CONCAT(COALESCE(detail, ''), #{addition}), "
+            + "updated_at = NOW(3) WHERE id = #{id} AND status = 'PENDING'")
+    int appendDetail(@Param("id") Long id, @Param("addition") String addition);
+
+    /**
+     * 这次执行里、因同一条规则而挂起的那张待审批单。
+     *
+     * <p>取最新的一张：万一同一次执行里已经有多张（聚合上线前建的），
+     * 往最新那张上追加最贴近"人正在看的就是这张"。
+     *
+     * <p>{@code matched_rule} 存的是 PermissionPolicy 给出的规则原文，
+     * 同一条规则每次产出的文本是稳定的，直接等值比较即可。
+     */
+    @Select("SELECT * FROM hub_approval WHERE run_id = #{runId} AND matched_rule = #{rule} "
+            + "AND status = 'PENDING' ORDER BY id DESC LIMIT 1")
+    Approval selectPendingByRunAndRule(@Param("runId") Long runId, @Param("rule") String rule);
+
     /** 把到点还没处理的单子置为 EXPIRED，返回影响行数。 */
     @Update("UPDATE hub_approval SET status = 'EXPIRED', decided_by = 'SYSTEM', decided_at = NOW(3), "
             + "decision_note = '超过审批时限，自动过期', updated_at = NOW(3) "

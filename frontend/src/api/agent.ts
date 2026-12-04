@@ -32,6 +32,10 @@ export interface AgentView {
   lastCheckedAt: string | null
   lastError: string | null
   enabled: boolean
+  /** STRICT / STANDARD / TRUSTED：决定这个 Agent 的哪些动作还需要人点一下 */
+  trustLevel: 'STRICT' | 'STANDARD' | 'TRUSTED'
+  /** 档位中文名（严格 / 标准 / 信任），由后端给，避免前端再维护一份字典 */
+  trustLevelLabel: string
 }
 
 export interface AgentSummary {
@@ -142,4 +146,17 @@ export function listModelOptions() {
  */
 export function setAgentModel(id: number, model: string | null) {
   return http.post<ModelSwitchResult>(`/agents/${id}/model`, { model })
+}
+
+/**
+ * 改信任级别。
+ *
+ * 这个开关决定"哪些动作还需要人点一下"，调高等于降低监管，
+ * 所以后端会单独记一条审计。
+ */
+export function setAgentTrustLevel(id: number, trustLevel: string) {
+  return http.post<{ agentKey: string; trustLevel: string; trustLevelLabel: string }>(
+    `/agents/${id}/trust-level`,
+    { trustLevel },
+  )
 }

@@ -146,6 +146,32 @@ public class AgentController {
         return R.ok(data);
     }
 
+    /**
+     * 改信任级别：决定这个 Agent 的哪些动作还需要人点一下。
+     *
+     * <p>这是"降低监管"的开关，比换模型更需要留痕 —— 调成 TRUSTED 之后，
+     * 它删文件、起停容器都不再问人。出问题时得能查出是谁、什么时候调的。
+     */
+    @PostMapping("/{id}/trust-level")
+    public R<Map<String, Object>> setTrustLevel(@PathVariable Long id,
+                                                @RequestBody TrustLevelRequest req) {
+        queryService.setTrustLevel(id, req.getTrustLevel());
+        AgentRegistry a = queryService.getById(id);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("agentKey", a.getAgentKey());
+        data.put("trustLevel", a.getTrustLevel());
+        data.put("trustLevelLabel", com.aihub.agent.runtime.TrustLevel.of(a.getTrustLevel()).label());
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_AGENT, a.getAgentKey(),
+                "信任级别改为 " + a.getTrustLevel() + "（决定哪些动作还需人工审批）");
+        return R.ok(data, "已保存");
+    }
+
+    @Data
+    public static class TrustLevelRequest {
+        /** STRICT / STANDARD / TRUSTED；空或拼错按 STANDARD */
+        private String trustLevel;
+    }
+
     /** 转成前端视图：补上状态中文名与"为什么不可用"的说明，避免前端硬编码状态字典。 */
     private Map<String, Object> toView(AgentRegistry a) {
         boolean disabled = Boolean.FALSE.equals(a.getEnabled());
@@ -180,6 +206,11 @@ public class AgentController {
         m.put("lastCheckedAt", a.getLastCheckedAt());
         m.put("lastError", a.getLastError());
         m.put("enabled", a.getEnabled());
+        // 信任级别：决定这个 Agent 的哪些动作还需要人点一下。
+        // 同时给出中文名，前端就不必再维护一份档位字典（并因此和这里走岔）。
+        m.put("trustLevel", com.aihub.agent.runtime.TrustLevel.of(a.getTrustLevel()).name());
+        m.put("trustLevelLabel",
+                com.aihub.agent.runtime.TrustLevel.of(a.getTrustLevel()).label());
         return m;
     }
 

@@ -10,6 +10,7 @@ import com.aihub.agent.mapper.AgentStatusHistoryMapper;
 import com.aihub.agent.mapper.ModelOptionMapper;
 import com.aihub.agent.runtime.AgentModelRelay;
 import com.aihub.agent.runtime.AgentProcessPool;
+import com.aihub.agent.runtime.TrustLevel;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
 import org.slf4j.Logger;
@@ -183,6 +184,23 @@ public class AgentQueryService {
     /** 可选的模型清单，来自 hub_model_option，避免前端硬编码。 */
     public List<Map<String, Object>> modelOptions() {
         return modelOptionMapper.selectEnabled();
+    }
+
+    /**
+     * 改这个 Agent 的信任级别。
+     *
+     * <p>与换模型不同，改它**不需要**重建进程：信任级别不注入子进程，
+     * 它在审批闸门查库的那一刻才被读取。所以这里只用显式 SQL 更新一列 ——
+     * 顺带避开 {@code updateById} 跳过 null 的老问题。
+     *
+     * <p>之所以要留痕：把 STANDARD 调成 TRUSTED 等于以后不再为本地容器起停、
+     * 删除、装依赖点确认，这是一个"降低监管"的动作，出问题时得能查到是谁、什么时候调的。
+     */
+    public void setTrustLevel(Long id, String raw) {
+        AgentRegistry a = getById(id);
+        TrustLevel level = TrustLevel.of(raw);
+        registryMapper.updateTrustLevel(id, level.name());
+        log.info("Agent [{}] 信任级别改为 {}（撤销/降低监管类改动）", a.getAgentKey(), level.name());
     }
 
     /** 某个 Agent 当前实际生效的模型（override 优先，否则全局默认）。 */

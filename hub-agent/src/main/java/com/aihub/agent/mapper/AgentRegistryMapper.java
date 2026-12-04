@@ -47,6 +47,16 @@ public interface AgentRegistryMapper extends BaseMapper<AgentRegistry> {
     int updateModel(@Param("id") Long id, @Param("model") String model);
 
     /**
+     * 单独写信任级别。
+     *
+     * <p>用显式 SQL 而不是 {@code updateById}：后者会把整行字段都带上，
+     * 而信任级别是"降低监管"的开关，改它的时候不该顺手把别人刚探测到的
+     * status/last_error 用内存里的旧值覆盖回去。
+     */
+    @Update("UPDATE agent_registry SET trust_level = #{level}, updated_at = NOW() WHERE id = #{id}")
+    int updateTrustLevel(@Param("id") Long id, @Param("level") String level);
+
+    /**
      * 强制写入 last_error，允许写入 NULL 表示"现在没有错误"。
      *
      * <p><b>为什么必须单独一条 SQL</b>：探测成功时 {@code r.error()} 是 null，

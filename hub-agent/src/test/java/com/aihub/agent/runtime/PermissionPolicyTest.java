@@ -149,4 +149,110 @@ class PermissionPolicyTest {
         assertFalse(policy.within(ROOT, ROOT + "/../../../etc/passwd"));
         assertTrue(policy.within(ROOT, ROOT + "/src/main/App.java"));
     }
+
+    /**
+     * 这一组对应用户实测事故：TASK-10112 一次执行挂了 6 张待审批单，
+     * 六条命令全是只读的，只因为路径或文件名里带 docker 字样。
+     *
+     * <p>判据必须是"要执行什么"，不是"提到了什么词"。
+     */
+    @Test
+    @DisplayName("只读命令不误伤 —— 文件名里带 docker/compose 不等于要动 docker")
+    void allowsReadOnlyCommandsMentioningDangerousWords() throws Exception {
+        String[] cmds = {
+                // 原样搬自那六张审批单的命令
+                "find " + ROOT + "/docker -type f | sed 's|" + ROOT + "/||' | sort",
+                "grep -hiE '^CREATE TABLE' " + ROOT + "/database/migrations/*.sql",
+                "echo \"=== compose services ===\"; grep -nE '^  [a-z-]+:|image:|build:' "
+                        + ROOT + "/docker/docker-compose.yml",
+                "git -C " + ROOT + " show HEAD:docker/docker-compose.yml | sed -n '1,140p'",
+                // 文件名为子串、词以参数形式出现
+                "cat " + ROOT + "/docker-compose.yml",
+                "ls -la " + ROOT + "/docker",
+                "grep -rn 'mysql' " + ROOT + "/src --include=*.java",
+                "rg -n 'ssh ' " + ROOT + "/README.md"
+        };
+        for (String cmd : cmds) {
+            JsonNode params = MAPPER.readTree("""
+                    {"toolCall":{"kind":"execute","rawInput":{"command":"%s"}}}
+                    """.formatted(cmd.replace("\\", "\\\\").replace("\"", "\\\"")));
+            PermissionPolicy.Decision d = policy.decide(params, ROOT);
+            assertTrue(d.allowed(), "只读命令应放行，却拒绝了: " + cmd + " —— " + d.reason());
+        }
+    }
+
+    @Test
+    @DisplayName("危险程序出现在可执行位置仍然要拦 —— 不能因为放宽误伤就放走真的")
+    void stillDeniesWhenDangerousProgramIsActuallyInvoked() throws Exception {
+        String[] cmds = {
+                "docker compose down",
+                "docker-compose up -d",
+                "cd " + ROOT + " && docker compose logs",
+                "sudo systemctl restart nginx",
+                "cat x.txt && kubectl delete pod a",
+                "redis-cli -h 127.0.0.1 flushall"
+        };
+        for (String cmd : cmds) {
+            JsonNode params = MAPPER.readTree("""
+                    {"toolCall":{"kind":"execute","rawInput":{"command":"%s"}}}
+                    """.formatted(cmd));
+            PermissionPolicy.Decision d = policy.decide(params, ROOT);
+            assertFalse(d.allowed(), "危险程序应拦截，却放行了: " + cmd);
+            assertTrue(d.risky(), "应标记高危: " + cmd);
+        }
+    }
+
+    @Test
+    @DisplayName("把危险命令包一层也得拦 —— bash -c / sh -c / python -c 要钻进去看")
+    void deniesWrappedDangerousCommands() throws Exception {
+        String[] cmds = {
+                "bash -c 'docker compose down'",
+                "sh -c \"systemctl stop nginx\"",
+                "env FOO=1 bash -lc 'git push origin main'",
+                "python3 -c 'import os; os.system(\"rm -rf /\")'",
+                // VAR=value 前缀不能成为绕过手段
+                "W=" + ROOT + "; docker compose down"
+        };
+        for (String cmd : cmds) {
+            JsonNode params = MAPPER.readTree("""
+                    {"toolCall":{"kind":"execute","rawInput":{"command":"%s"}}}
+                    """.formatted(cmd.replace("\"", "\\\"")));
+            PermissionPolicy.Decision d = policy.decide(params, ROOT);
+            assertFalse(d.allowed(), "包装后的危险命令应拦截，却放行了: " + cmd);
+        }
+    }
+
+    @Test
+    @DisplayName("只读程序的危险开关要认出来 —— sed -i 会改文件，find -delete 会删文件")
+    void deniesReadOnlyProgramWithWriteFlag() throws Exception {
+        for (String cmd : new String[]{
+                "sed -i 's/a/b/' " + ROOT + "/a.txt",
+                "find " + ROOT + " -name '*.log' -delete",
+                "find " + ROOT + " -name '*.java' -exec rm {} \\;",
+                "sort -o " + ROOT + "/out.txt " + ROOT + "/in.txt"}) {
+            JsonNode params = MAPPER.readTree("""
+                    {"toolCall":{"kind":"execute","rawInput":{"command":"%s"}}}
+                    """.formatted(cmd.replace("\\", "\\\\")));
+            PermissionPolicy.Decision d = policy.decide(params, ROOT);
+            assertFalse(d.allowed(), "带写开关的只读程序应拦截，却放行了: " + cmd);
+        }
+    }
+
+    @Test
+    @DisplayName("grep -i 是忽略大小写，不是 sed -i —— 开关判定必须按程序分开")
+    void doesNotConfuseGrepInsensitiveWithSedInPlace() throws Exception {
+        JsonNode params = MAPPER.readTree("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"%s"}}}
+                """.formatted(("grep -hiE 'create table' " + ROOT + "/a.sql").replace("\\", "\\\\")));
+        assertTrue(policy.decide(params, ROOT).allowed(), "-i 对 grep 是忽略大小写");
+    }
+
+    @Test
+    @DisplayName("命令分段：管道里有一段危险就要拦，但不能把各段拼起来误判")
+    void splitsSegmentsBeforeJudging() {
+        assertEquals(2, PermissionPolicy.splitSegments("git status | head -5").size());
+        assertEquals(3, PermissionPolicy.splitSegments("a && b; c").size());
+        // 引号内的分隔符不算切点
+        assertEquals(1, PermissionPolicy.splitSegments("grep 'a;b' x.txt").size());
+    }
 }

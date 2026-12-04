@@ -45,5 +45,20 @@ public class ApprovalAction {
     public static final String ACTION_EXPIRE = "EXPIRE";
     public static final String ACTION_CANCEL = "CANCEL";
 
+    /**
+     * 又有一条同类请求并进了这张单。
+     *
+     * <p>存在意义是让审计能回答"这张单为什么批了五条命令" ——
+     * 聚合之后单子上是多条命令，只留最终结论的话，事后看不出中间还发生过什么。
+     */
+    public static final String ACTION_MERGE = "MERGE";
     public static final String OPERATOR_SYSTEM = "SYSTEM";
+
+    /**
+     * Agent 自己触发的动作（不是人点的）。
+     *
+     * <p>目前只有"合并同类请求"用它 —— 那一步不是任何人的决定，
+     * 记成某个人的名字会让人以为是操作痕迹，记成 SYSTEM 又会和超时清理混在一起。
+     */
+    public static final String OPERATOR_AGENT = "AGENT";
 }

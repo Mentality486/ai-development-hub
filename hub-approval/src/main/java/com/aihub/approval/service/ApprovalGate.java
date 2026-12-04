@@ -1,15 +1,18 @@
 package com.aihub.approval.service;
 
 import com.aihub.approval.entity.Approval;
+import com.aihub.agent.runtime.AgentTrust;
 import com.aihub.agent.runtime.PermissionPolicy;
+import com.aihub.agent.runtime.TrustLevel;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
- * 把 {@link PermissionPolicy} 的"一律拒绝"升级成"分级处置"。
+ * 把 {@link PermissionPolicy} 的"命中规则就拦"升级成"按严重程度分级处置"。
  *
  * <p><b>为什么需要这个中间层</b>：{@code PermissionPolicy} 是纯判定、不碰数据库的，
  * 这让它很容易单测（{@code PermissionPolicyTest} 全绿就是靠这个）。但"要不要挂起等人批"
@@ -21,12 +24,16 @@ import org.springframework.stereotype.Component;
  *   <li>{@code ApprovalGate} —— 有状态，回答"这个动作现在能放行吗，不能的话挂一张单"。</li>
  * </ul>
  *
- * <p><b>三层策略</b>：
+ * <p><b>四层策略</b>：
  * <ol>
  *   <li><b>路径越界 → 直接拒</b>，不进审批。这是硬边界 ——
  *       没有"批一下就能写到工作目录外"这种说法，那等于审批能突破隔离。</li>
- *   <li><b>高危但可授权</b>（push / merge / deploy / 危险命令）→ 建审批单挂起。</li>
- *   <li><b>普通动作</b> → 放行。</li>
+ *   <li><b>只读、工作区内编辑 → 放行</b>。这类动作靠 {@code git diff} 就能审，
+ *       再要一次人工点头只是重复劳动。</li>
+ *   <li><b>按信任级别决定的中间地带</b>（本地容器、删除、装依赖）→ 严格的 Agent 要批，
+ *       信任的 Agent 放行。</li>
+ *   <li><b>出仓库的动作</b>（push / merge / deploy / 生产库 / 集群）→ 一律要批，
+ *       不分信任级别。影响的是别人，而这个系统里没有"别人"能给这一次点击作保。</li>
  * </ol>
  */
 @Component
@@ -37,9 +44,47 @@ public class ApprovalGate {
     private final ApprovalService approvalService;
     private final PermissionPolicy policy;
 
+    /**
+     * 查 Agent 信任级别。没有实现方时用 {@link AgentTrust#STANDARD}。
+     *
+     * <p>用 {@code @Autowired(required = false)} 的可空构造参数而不是 {@code ObjectProvider}：
+     * 这个类在 {@code ApprovalGateTest} 里是手工 {@code new} 的，那 10 个用例不该为了
+     * 一个可选依赖去搭 mock；而缺省值本身就是有意义的（标准级别）。
+     */
+    private final AgentTrust agentTrust;
+
     public ApprovalGate(ApprovalService approvalService, PermissionPolicy policy) {
+        this(approvalService, policy, AgentTrust.STANDARD);
+    }
+
+    @Autowired
+    public ApprovalGate(ApprovalService approvalService, PermissionPolicy policy,
+                        AgentTrust agentTrust) {
         this.approvalService = approvalService;
         this.policy = policy;
+        this.agentTrust = agentTrust == null ? AgentTrust.STANDARD : agentTrust;
+    }
+
+    /** 取这次执行所属 Agent 的信任级别；查不到或出错一律按标准级别。 */
+    private TrustLevel trustLevelOf(String agentKey) {
+        try {
+            return agentTrust.of(agentKey);
+        } catch (RuntimeException e) {
+            log.warn("查 Agent {} 的信任级别失败，按标准级别处理：{}", agentKey, e.getMessage());
+            return TrustLevel.STANDARD;
+        }
+    }
+
+    /** 风险档的中文名，给用户看的那句话里用。 */
+    static String riskLabel(PermissionPolicy.Risk risk) {
+        return switch (risk) {
+            case NONE -> "只读";
+            case WORKSPACE -> "工作区内改动";
+            case LOCAL_INFRA -> "本机环境操作";
+            case DESTRUCTIVE -> "破坏性操作";
+            case PUBLISH -> "会影响到外部";
+            case BOUNDARY -> "越过工作目录";
+        };
     }
 
     /**
@@ -89,19 +134,53 @@ public class ApprovalGate {
             return Verdict.allow(d.reason());
         }
 
-        // 3) 剩下的是"高危但可授权"：挂审批单
+        // 3) 命中规则，但按「这个动作有多严重 × 跑它的 Agent 有多可信」判断要不要人点头。
+        //
+        // 之前的逻辑是"命中规则一律建单"，于是 `find xxx/docker -type f`（纯只读）
+        // 与 `git push origin main` 走同一道门。实测 27 张单里 26 张是前者 ——
+        // 人一天点十几张之后就不再读了，那一张真危险的也会被顺手点掉。
+        // 审批失效比审批缺失更糟：它让人以为自己把过关了。
+        TrustLevel trust = trustLevelOf(agentKey);
+        if (!trust.needsApproval(d.risk())) {
+            log.info("按信任级别放行 [{}] {} risk={}：{}", agentKey, trust, d.risk(), d.reason());
+            return Verdict.allow(d.reason() + "（" + trust.label() + "级 Agent，"
+                    + riskLabel(d.risk()) + "不需人工审批）");
+        }
+
+        // 4) 剩下的是"高危但可授权"：挂审批单
         String command = extractCommand(params.path("toolCall"));
         String content = command.isBlank()
                 ? params.path("toolCall").path("title").asText(kind)
                 : command;
+        String rule = matchedRuleOf(d.reason());
+
+        // 聚合键按「一次执行 + 一条命中规则」算，不按命令原文。
+        //
+        // 实测 TASK-10112 一次执行挂了六张单，全是要人工点头的同一件事
+        // （读 docker-compose.yml 的几种写法）。按命令原文做键的话，
+        // 命令只要差一个参数就是一张新单，人得点六次；而它们其实是一个决定。
+        //
+        // 但幂等键仍按命令原文算，两件事不能混：
+        //   聚合 —— 把同一批同类请求并进一张单，只看 PENDING 的
+        //   幂等 —— Agent 重试同一条命令时认出"这就是刚才那张单"，含已批过的
+        // 如果拿聚合键当幂等键，那么批过一次之后，本次执行里**任何**同规则命令
+        // 都会被自动放行 —— 批了 `docker compose ps` 就等于批了 `docker compose down`。
         String dedupKey = ApprovalService.dedupKey(runId, kind + "::" + content);
 
+        Approval pending = approvalService.findPendingByRunAndRule(runId, rule);
+        if (pending != null && approvalService.mergeInto(pending.getId(), content, rule)) {
+            log.info("同类请求并入审批单 {}：{}", pending.getApprovalNo(), content);
+            return Verdict.needApproval(pending,
+                    "这个操作需要人工审批（审批单 " + pending.getApprovalNo()
+                            + "）：本次执行里已有同类请求，已并入同一张单：" + d.reason());
+        }
+
         Approval a = approvalService.request(
-                classify(kind, content),
+                classify(kind, content, d.risk()),
                 buildTitle(kind, content),
                 buildDetail(params, root, command),
-                riskOf(content),
-                matchedRuleOf(d.reason()),
+                riskLevelOf(d.risk()),
+                rule,
                 Approval.REQUESTER_AGENT,
                 agentKey,
                 taskId, taskNo, runId, null,
@@ -134,38 +213,55 @@ public class ApprovalGate {
                 || reason.contains("未提供可校验的路径"));
     }
 
-    private String classify(String kind, String content) {
-        String c = content.toLowerCase(Locale.ROOT);
-        if (c.contains("git push")) {
-            return Approval.TYPE_PUSH;
+    /**
+     * 审批单的分类。用途只有一个：让审批中心的人一眼看出"这是哪一类决定"。
+     *
+     * <p>参数从 {@code content} 换成 {@code risk}：原来靠命令里有没有 "docker " 来判
+     * {@code TYPE_DEPLOY}，于是 {@code find xxx/docker -type f} 被打成"部署"，
+     * 而"部署"这个字眼会让人以为要动线上，实际只是列了个目录。
+     * 现在分类按动作性质走，只有真的要出仓库才算部署。
+     */
+    private String classify(String kind, String content, PermissionPolicy.Risk risk) {
+        if (risk == PermissionPolicy.Risk.PUBLISH) {
+            String c = content.toLowerCase(Locale.ROOT);
+            if (c.contains("git push")) {
+                return Approval.TYPE_PUSH;
+            }
+            if (c.contains("git merge") || c.contains("git rebase")) {
+                return Approval.TYPE_MERGE_MAIN;
+            }
+            if (c.contains("mvn deploy") || c.contains("npm publish")
+                    || c.contains("pnpm publish") || c.contains("gradle publish")
+                    || c.contains("kubectl") || c.contains("helm")) {
+                return Approval.TYPE_DEPLOY;
+            }
+            if (c.contains("mysql ") || c.contains("psql ") || c.contains("mongosh")
+                    || c.contains("mysqldump") || c.contains("redis-cli")) {
+                return Approval.TYPE_DB_WRITE;
+            }
+            return Approval.TYPE_DANGEROUS_COMMAND;
         }
-        if (c.contains("git merge")) {
-            return Approval.TYPE_MERGE_MAIN;
-        }
-        if (c.contains("mvn deploy") || c.contains("npm publish") || c.contains("docker ")) {
-            return Approval.TYPE_DEPLOY;
-        }
-        if (c.contains("mysql ") || c.contains("mysqldump") || c.contains("redis-cli flush")) {
-            return Approval.TYPE_DB_WRITE;
-        }
-        if ("delete".equalsIgnoreCase(kind)) {
+        if ("delete".equalsIgnoreCase(kind) || risk == PermissionPolicy.Risk.DESTRUCTIVE) {
             return Approval.TYPE_FILE_DELETE;
         }
         return Approval.TYPE_DANGEROUS_COMMAND;
     }
 
-    private String riskOf(String content) {
-        String c = content.toLowerCase(Locale.ROOT);
-        // 生产库、强制推送、删除根目录这类是最高危：一旦执行不可逆
-        if (c.contains("rm -rf /") || c.contains("mkfs") || c.contains("dd if=")
-                || c.contains("flushall") || c.contains("--force") || c.contains("push -f")) {
-            return Approval.RISK_CRITICAL;
-        }
-        if (c.contains("git push") || c.contains("git merge") || c.contains("mvn deploy")
-                || c.contains("mysql ")) {
-            return Approval.RISK_HIGH;
-        }
-        return Approval.RISK_MEDIUM;
+    /**
+     * 按判定出来的风险档定审批单的告警级别。
+     *
+     * <p>不再看命令里出现了什么词：那个判断已经在 {@code PermissionPolicy} 里做过一次，
+     * 在这里按同一批关键字再猜一遍，两边口径迟早会分叉 ——
+     * 出现过 {@code find xxx/docker -type f} 被打成 DEPLOY 的事，因为命令里有个 "docker "。
+     */
+    static String riskLevelOf(PermissionPolicy.Risk risk) {
+        return switch (risk) {
+            case NONE, WORKSPACE -> Approval.RISK_LOW;
+            case LOCAL_INFRA -> Approval.RISK_MEDIUM;
+            case DESTRUCTIVE -> Approval.RISK_HIGH;
+            case PUBLISH -> Approval.RISK_CRITICAL;
+            case BOUNDARY -> Approval.RISK_CRITICAL;
+        };
     }
 
     private String buildTitle(String kind, String content) {

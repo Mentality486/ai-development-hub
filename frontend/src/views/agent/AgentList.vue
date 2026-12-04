@@ -73,6 +73,28 @@
           <span class="tiny">已单独指定，选「跟随默认」可恢复</span>
         </div>
 
+        <!-- 信任级别：决定这个 Agent 的哪些动作还需要人点一下。
+             放在模型下面，是因为两者都属于"这个程序怎么被对待"，
+             而它比模型更影响日常体验 —— 调高之后本地起容器、删文件不再问人。 -->
+        <div class="row">
+          <span class="row__lb">信任</span>
+          <el-select
+            :model-value="a.trustLevel"
+            size="small"
+            style="width: 100%"
+            :loading="trustSaving === a.id"
+            :disabled="trustSaving === a.id"
+            @change="(v: string) => onTrustLevel(a, v)"
+          >
+            <el-option value="STRICT" label="严格 · 破坏性动作也要人批" />
+            <el-option value="STANDARD" label="标准 · 只批破坏性与出仓库" />
+            <el-option value="TRUSTED" label="信任 · 只批出仓库的动作" />
+          </el-select>
+        </div>
+        <div class="row row--hint">
+          <span class="tiny">{{ trustHint(a.trustLevel) }}</span>
+        </div>
+
         <!-- 会话占用与成功率并排：两者都是"这台机器现在能不能用"的判据 -->
         <div class="load">
           <div class="load__item">
@@ -148,6 +170,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   listAgents, discoverAgents, healthCheck, setAgentEnabled, listModelOptions, setAgentModel,
+  setAgentTrustLevel,
   type AgentView, type AgentSummary, type DiscoveryOutcome, type ModelOption
 } from '@/api/agent'
 import { fmtTimeSec } from '@/utils/time'
@@ -158,6 +181,8 @@ const loading = ref(false)
 const discovering = ref(false)
 const checking = ref<number | null>(null)
 const switching = ref<number | null>(null)
+/** 正在改信任级别的 Agent id。信任级别不重建进程，但请求仍需防连点。 */
+const trustSaving = ref<number | null>(null)
 const drawer = ref(false)
 const outcome = ref<DiscoveryOutcome | null>(null)
 const modelOptions = ref<ModelOption[]>([])
@@ -269,6 +294,35 @@ async function onSwitchModel(a: AgentView, value: string) {
   } finally {
     switching.value = null
   }
+}
+
+/**
+ * 改信任级别。
+ *
+ * 与换模型不同，这里**不需要重建进程**：信任级别不注入子进程，
+ * 它在审批闸门查库的那一刻才被读取，所以改完立刻对下一次工具调用生效。
+ *
+ * 失败时不做回滚式 load：下拉框绑的是 `:model-value`（不是 v-model），
+ * 没本地改过值，重新拉一遍列表反而会让用户看到一次无谓的闪动。
+ */
+async function onTrustLevel(a: AgentView, value: string) {
+  trustSaving.value = a.id
+  try {
+    const r = await setAgentTrustLevel(a.id, value)
+    ElMessage.success(`${a.displayName} 的信任级别已改为「${r.trustLevelLabel}」`)
+    await load()
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    trustSaving.value = null
+  }
+}
+
+/** 信任级别下方的解释。说清"调高之后会少掉哪几道确认"，而不是只给一个档位名。 */
+function trustHint(level: string): string {
+  if (level === 'STRICT') return '本地起停容器、装依赖、删文件、出仓库的动作都会先问你'
+  if (level === 'TRUSTED') return '只在 push / 部署 / 出仓库这类动作上问你，其余直接做'
+  return '工作区内的读写不问你；删文件、起停容器、出仓库仍会问'
 }
 
 /** 状态 → 色调。同时接受状态字符串（检查抽屉里用）和整个 AgentView（卡片上用）。 */
