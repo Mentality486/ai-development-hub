@@ -43,14 +43,46 @@ public class TaskOutcomeNotifier {
     private final ChannelCredentialMapper credentialMapper;
     private final ChannelSendService sendService;
 
+    /**
+     * 写回对话上下文用。
+     *
+     * <p>可以为 null（单测手工 new 时不传）—— 为 null 就不写回，
+     * 而不是让构造函数在测试里炸掉。写回是"让小明记得自己派过活"，
+     * 缺了它回报照发，只是下一轮它会不认账。
+     */
+    private final com.aihub.system.conversation.ConversationService conversation;
+
+    /**
+     * 老签名的构造器：四个参数，不写回对话上下文。
+     *
+     * <p>保留它是因为 {@code TaskOutcomeNotifierTest} 等既有用例按四参构造；
+     * 而且 {@code hub-channel} 的某些装配场景（比如只做发送的桩件）不需要上下文。
+     */
     public TaskOutcomeNotifier(ChannelSessionMapper sessionMapper,
                                HubChannelMapper channelMapper,
                                ChannelCredentialMapper credentialMapper,
                                ChannelSendService sendService) {
+        this(sessionMapper, channelMapper, credentialMapper, sendService, null);
+    }
+
+    /**
+     * 全参构造器。
+     *
+     * <p><b>必须加 {@code @Autowired}</b>：类里两个构造器时 Spring 需要一个
+     * 明确的注入点，否则启动报 {@code No default constructor found} ——
+     * 编译期全绿、单测全绿，只有真正启动才炸（本项目已踩过一次）。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public TaskOutcomeNotifier(ChannelSessionMapper sessionMapper,
+                               HubChannelMapper channelMapper,
+                               ChannelCredentialMapper credentialMapper,
+                               ChannelSendService sendService,
+                               com.aihub.system.conversation.ConversationService conversation) {
         this.sessionMapper = sessionMapper;
         this.channelMapper = channelMapper;
         this.credentialMapper = credentialMapper;
         this.sendService = sendService;
+        this.conversation = conversation;
     }
 
     @Async
@@ -67,10 +99,69 @@ public class TaskOutcomeNotifier {
                 return;
             }
             String text = render(e);
+            // 先写回对话，再发微信。
+            //
+            // 顺序不能反：发送要走网络（可能几秒、可能失败），而回写是本地库操作。
+            // 先发后写的话，发送失败就直接 return 了（下面 catch 里），
+            // 于是"任务结果"这条信息既没发出去、也没进上下文 —— 两头落空。
+            //
+            // 更根本的理由见 recordIntoContext 的注释：不写回，小明下一轮就不知道
+            // 自己派过这个活、它成没成。
+            recordIntoContext(session, text);
             send(session, text, e.taskNo());
         } catch (RuntimeException ex) {
             // 回报失败绝不能影响任务本身的收尾
             log.warn("回报任务 {} 结果失败：{}", e.taskNo(), ex.getMessage());
+        }
+    }
+
+    /**
+     * 把这次回报写进 LLM 对话历史。
+     *
+     * <p><b>不写会怎样（这是体检抓到的 S4）</b>：任务跑完，微信收到"任务 TASK-10018
+     * 已完成"，但 {@code hub_conversation_message} 里一条记录都没有。
+     * 于是用户下一句问"TASK-10018 到底改了哪些文件"，小明答
+     * 「我这边没有 TASK-10018 的记录，看不到它改了哪些文件」——
+     * 它没说谎：在它的上下文里，这个任务从来没有发生过。
+     *
+     * <p>实测证据：数据库里 8 条任务回报推送（{@code hub_message} 里
+     * {@code content LIKE '%任务 TASK%'}）对应的 {@code hub_conversation_message}
+     * 里 {@code role='assistant' AND content LIKE '%任务 TASK%'} 计数为 <b>0</b>。
+     * 也就是说这条链路从来没有通过。
+     *
+     * <p><b>为什么记成 assistant 而不是 system</b>：从模型的角度看，
+     * 这段话是"我（小明）刚刚告诉用户的话"。记成 assistant，下一轮它读历史时
+     * 会自然地把它当成自己说过的话，并据此回答"我刚才说过了"；
+     * 记成 system 则像是系统在给它下指令，措辞上会别扭。
+     *
+     * <p>为什么 token 数记 0：这段不是模型生成的，没有真实的 usage。
+     * 记 0 而不是 null，是为了让"这一条不占模型费用"在统计上显式可见。
+     */
+    private void recordIntoContext(ChannelSession session, String text) {
+        if (conversation == null) {
+            // 单测里手工 new 的实例没有这个依赖，正常情形
+            return;
+        }
+        String sessionKey = session.getSessionKey();
+        if (sessionKey == null || sessionKey.isBlank()) {
+            log.warn("会话 {} 没有 sessionKey，任务回报无法写回对话上下文", session.getId());
+            return;
+        }
+        try {
+            // openActive 而不是新建：正常情况下这个会话已经有一条活跃对话
+            // （用户说话时建的）。没有则说明从未对话过 —— 此时不硬开一条空的，
+            // 因为没有对话可回写，咨询上下文本来就不存在。
+            com.aihub.system.conversation.HubConversation conv = conversation.openActive(
+                    sessionKey, session.getUserId(),
+                    com.aihub.system.conversation.HubConversation.CHANNEL_WECHAT);
+            if (conv == null) {
+                return;
+            }
+            conversation.appendAssistant(conv, text, 0, 0);
+        } catch (RuntimeException ex) {
+            // 写上下文失败不该影响发送：用户至少还能收到微信
+            log.warn("任务回报写回对话上下文失败（sessionId={}）：{}",
+                    session.getId(), ex.getMessage());
         }
     }
 

@@ -318,9 +318,13 @@ public class CommandService {
 
         // 先把这句存下来再调模型：万一进程在中途被杀，至少要留下"用户说过这句话"。
         // 只存 assistant 那条的话，用户会看到自己的话凭空消失。
-        com.aihub.system.conversation.HubConversation conv =
-                conversation.appendUser(sessionKey, userId, channelOf(sessionKey),
+        //
+        // 拿到 messageId 是必须的：这句话刚落库，下面读历史一定会把它读回来，
+        // 再手工 add 一次就是同一句送给模型两遍（见 historyOf 的注释）。
+        com.aihub.system.conversation.ConversationService.Appended appended =
+                conversation.appendUserTracked(sessionKey, userId, channelOf(sessionKey),
                         projectId, userText, 0);
+        com.aihub.system.conversation.HubConversation conv = appended.conversation();
 
         // 「记住 XXX」不走模型：用户明确要的是"存下来"，不是"聊一聊"。
         // 让模型回一句"好的记住了"但它其实什么都没存，比直接不回复更糟。
@@ -336,7 +340,7 @@ public class CommandService {
             return reply;
         }
 
-        List<LlmClient.Msg> history = historyOf(sessionKey);
+        List<LlmClient.Msg> history = historyOf(sessionKey, appended.messageId());
         List<LlmClient.Msg> messages = new ArrayList<>();
         messages.add(LlmClient.Msg.system(
                 identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
@@ -369,19 +373,41 @@ public class CommandService {
      * <p>先看缓存是因为"连着追问"是最常见的情形，那一轮库里刚写完，
      * 再查一次是白花一次往返。缓存里没有（进程刚重启、或 LRU 把它挤掉了）
      * 就回库读 —— <b>这正是落库解决的那个问题</b>。
+     *
+     * <p><b>为什么要排除刚写进去的那一条</b>：调用方在这一步之前已经
+     * {@code appendUser} 把当前这句话落库了，紧接着还要
+     * {@code messages.add(user(userText))} 手工拼一次。如果历史是从库里读的，
+     * 里面必然包含刚写的那一条 —— 于是同一句话送了两遍。
+     *
+     * <p>这个重复只在<b>缓存冷</b>时出现（新会话、进程重启、LRU 淘汰），
+     * 所以表现得非常像幻觉：开发时连着测同一个会话永远看不到，真实用户第一句话就撞上。
+     * 实测证据是模型自己指出来的："你上一句说的是「你好，随便聊一句」，连发了两次，内容一样"。
+     *
+     * <p>缓存热的时候为什么不会重复：{@link #rememberHistory} 是在模型返回之后
+     * 才把「用户这句 + 助手那句」一起塞进缓存的，拿到的快照里没有当前这句。
+     * 但这靠的是调用时序，不是契约 —— 所以这里不区分缓存与库，统一按 id 排除，
+     * 让两条路径的行为一致。
+     *
+     * @param excludeMessageId 刚由本次调用写进去的用户消息 id；null 表示不排除
      */
-    private List<LlmClient.Msg> historyOf(String sessionKey) {
+    private List<LlmClient.Msg> historyOf(String sessionKey, Long excludeMessageId) {
+        long exclude = excludeMessageId == null ? -1L : excludeMessageId;
         List<LlmClient.Msg> cached = sessions.get(sessionKey);
         if (cached != null) {
             int from = Math.max(0, cached.size() - HISTORY_LIMIT);
             return new ArrayList<>(cached.subList(from, cached.size()));
         }
-        List<LlmClient.Msg> fromDb = conversation.recentMessages(sessionKey, HISTORY_LIMIT);
+        List<LlmClient.Msg> fromDb = conversation.recentMessages(sessionKey, HISTORY_LIMIT, exclude);
         // 回填缓存，下一轮就不用查了
         if (!fromDb.isEmpty()) {
             sessions.put(sessionKey, new ArrayList<>(fromDb));
         }
         return fromDb;
+    }
+
+    /** 不带排除的版本，给外部调用方用（它们没有"刚写进去的那条"）。 */
+    private List<LlmClient.Msg> historyOf(String sessionKey) {
+        return historyOf(sessionKey, null);
     }
 
     /** 把这一轮追加进内存缓存（库已经写过，这里只是让它立刻可读）。 */
@@ -528,9 +554,10 @@ public class CommandService {
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
 
-        com.aihub.system.conversation.HubConversation conv =
-                conversation.appendUser(sessionKey, userId, channelOf(sessionKey),
+        com.aihub.system.conversation.ConversationService.Appended appended =
+                conversation.appendUserTracked(sessionKey, userId, channelOf(sessionKey),
                         projectId, userText, 0);
+        com.aihub.system.conversation.HubConversation conv = appended.conversation();
 
         // 与流式那条一致：「记住 XXX」直接落库，不叫模型
         IntentResult remembered = detect(userText);
@@ -544,7 +571,7 @@ public class CommandService {
         List<LlmClient.Msg> messages = new ArrayList<>();
         messages.add(LlmClient.Msg.system(
                 identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
-        messages.addAll(historyOf(sessionKey));
+        messages.addAll(historyOf(sessionKey, appended.messageId()));
         messages.add(LlmClient.Msg.user(userText));
 
         long started = System.currentTimeMillis();
@@ -587,14 +614,15 @@ public class CommandService {
         boolean withImages = imageDataUrls != null && !imageDataUrls.isEmpty();
         // 库里只记"带了几张图"，不存图本身。下一轮从库里读历史时，
         // ConversationService 会把它还原成「原来那句话（附 N 张图片）」。
-        com.aihub.system.conversation.HubConversation conv =
-                conversation.appendUser(sessionKey, userId, channelOf(sessionKey),
+        com.aihub.system.conversation.ConversationService.Appended appended =
+                conversation.appendUserTracked(sessionKey, userId, channelOf(sessionKey),
                         projectId, userText, withImages ? imageDataUrls.size() : 0);
+        com.aihub.system.conversation.HubConversation conv = appended.conversation();
 
         List<LlmClient.Msg> messages = new ArrayList<>();
         messages.add(LlmClient.Msg.system(
                 identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
-        messages.addAll(historyOf(sessionKey));
+        messages.addAll(historyOf(sessionKey, appended.messageId()));
         messages.add(withImages
                 ? LlmClient.Msg.userWithImages(userText, imageDataUrls)
                 : LlmClient.Msg.user(userText));

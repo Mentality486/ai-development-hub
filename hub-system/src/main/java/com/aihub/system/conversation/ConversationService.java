@@ -89,6 +89,39 @@ public class ConversationService {
      * 宁可少一轮上下文，也不要整轮对话失败。
      */
     public List<LlmClient.Msg> recentMessages(String sessionKey, int limit) {
+        return recentMessages(sessionKey, limit, -1L);
+    }
+
+    /**
+     * 同上，但排除掉某一条消息。
+     *
+     * <p><b>这个方法存在的唯一理由，是修一个反复出现的真实 bug</b>：
+     * 调用方（{@code CommandService}）的顺序是
+     * <pre>
+     *   1. appendUser(...)      ← 把用户这句写进库
+     *   2. recentMessages(...)  ← 从库里把最近若干条读回来
+     *   3. messages.add(user(...)) ← 再把用户这句手工加一次
+     * </pre>
+     * 于是第 2 步读回来的历史里<b>已经包含第 1 步刚写进去的那句</b>，
+     * 第 3 步又加一遍 —— 模型收到两份一模一样的话。
+     *
+     * <p>为什么只有"缓存冷的时候"才看得见：内存缓存里有这条会话时，
+     * {@code historyOf} 走缓存而缓存是在 appendUser <b>之前</b>的快照，
+     * 所以不会重复。进程重启、或 LRU 把这会话挤掉之后才回库读，
+     * 那一刻就会出现重复。
+     *
+     * <p>实测证据：库里 user 消息只存了 1 份，模型却回
+     * 「你上一句说的是「你好，随便聊一句」，连发了两次，内容一样」，
+     * 连测三轮都能复现 —— 而它复现的条件恰好是"每次新建一个会话"，
+     * 也就是缓存永远冷的场景。真实用户第一次说话就会撞上。
+     *
+     * <p>为什么用 id 排除而不是"丢掉最后一条 user"：
+     * 并发下另一个线程可能刚追加了一条，丢掉最后一条会丢掉别人的话；
+     * 而"刚由我自己写进去的那条"有确定的 id，排除它是精确的。
+     *
+     * @param excludeMessageId 要排除的消息 id；&lt;= 0 表示不排除
+     */
+    public List<LlmClient.Msg> recentMessages(String sessionKey, int limit, long excludeMessageId) {
         List<LlmClient.Msg> out = new ArrayList<>();
         if (sessionKey == null || sessionKey.isBlank() || limit <= 0) {
             return out;
@@ -98,16 +131,25 @@ public class ConversationService {
             if (c == null) {
                 return out;
             }
-            List<HubConversationMessage> recent = mapper.selectRecentMessages(c.getId(), limit);
+            // 多取一条：万一要排除的那条就在这批里，取少了下文会缺一轮
+            List<HubConversationMessage> recent =
+                    mapper.selectRecentMessages(c.getId(), excludeMessageId > 0 ? limit + 1 : limit);
             // 倒序取出，反转成正序
             for (int i = recent.size() - 1; i >= 0; i--) {
                 HubConversationMessage m = recent.get(i);
+                if (excludeMessageId > 0 && m.getId() != null && m.getId() == excludeMessageId) {
+                    continue;
+                }
                 out.add(HubConversationMessage.ROLE_USER.equals(m.getRole())
                         ? LlmClient.Msg.user(textOf(m))
                         : LlmClient.Msg.assistant(m.getContent()));
             }
             // 开头不能是 assistant：丢掉直到第一条 user
             while (!out.isEmpty() && !isUserMsg(out.get(0))) {
+                out.remove(0);
+            }
+            // 排除之后可能超出 limit 一条，从头部截掉（保留的是最近的部分）
+            while (out.size() > limit) {
                 out.remove(0);
             }
         } catch (RuntimeException e) {
@@ -128,10 +170,28 @@ public class ConversationService {
      */
     public HubConversation appendUser(String sessionKey, Long userId, String channel,
                                       Long projectId, String userText, int imageCount) {
+        return appendUserTracked(sessionKey, userId, channel, projectId, userText, imageCount).conversation();
+    }
+
+    /**
+     * 记下这句话之后一起带回来的括号：对话 + 这条消息的 id。
+     *
+     * <p><b>为什么要额外返回 messageId</b>：调用方的顺序是"先落库、再读历史、
+     * 最后把当前这句拼进去"。落库之后库里就有这句话了，读历史必然把它读回来，
+     * 于是同一句话被送给模型两次。唯一的精确解法是知道"刚写进去的那条是哪个 id"，
+     * 读历史时把它排除掉 —— 不能靠"丢掉最后一条 user"，
+     * 并发下那可能是别人刚追加的另一句话。
+     *
+     * <p>为什么保留旧签名：{@code appendUser} 有十来个既有调用点与测试，
+     * 它们不需要 id。多一个重载比改十个调用点便宜。
+     */
+    public Appended appendUserTracked(String sessionKey, Long userId, String channel,
+                                      Long projectId, String userText, int imageCount) {
         HubConversation c = openActive(sessionKey, userId, channel);
         if (c == null) {
-            return null;
+            return new Appended(null, null);
         }
+        Long messageId = null;
         try {
             HubConversationMessage m = new HubConversationMessage();
             m.setConversationId(c.getId());
@@ -139,6 +199,8 @@ public class ConversationService {
             m.setContent(userText == null ? "" : userText);
             m.setImageCount(imageCount);
             mapper.insertMessage(m);
+            // insertMessage 带 useGeneratedKeys，回填后的 id 就是要排除的那条
+            messageId = m.getId();
             mapper.bumpMessage(c.getId());
             if (projectId != null) {
                 mapper.bindProjectIfAbsent(c.getId(), projectId);
@@ -154,7 +216,16 @@ public class ConversationService {
         } catch (RuntimeException e) {
             log.warn("写入用户消息失败（sessionKey={}）：{}", sessionKey, e.getMessage());
         }
-        return c;
+        return new Appended(c, messageId);
+    }
+
+    /**
+     * {@link #appendUserTracked} 的返回：这条对话 + 刚写进去的那条消息 id。
+     *
+     * <p>{@code messageId} 为 null 表示写入失败（已 warn）。此时调用方退回旧行为
+     * （不排除任何东西）—— 重复一句话比"写失败还假装成功"轻。
+     */
+    public record Appended(HubConversation conversation, Long messageId) {
     }
 
     /** 记住这轮问答的 token 用量：将来算 token 成本时能对到具体某一轮。 */
