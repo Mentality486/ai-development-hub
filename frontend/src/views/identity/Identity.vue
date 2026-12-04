@@ -542,12 +542,22 @@ async function onOpenModels(row: ProviderItem) {
 async function reloadAllModels() {
   loadingModels.value = true
   try {
-    allModels.value = await listProviderModels(modelsDlgProvider.value)
+    const rows = await listProviderModels(modelsDlgProvider.value)
+    // 后端把 enabled 从 tinyint 读出来是数字 1/0，不是布尔。
+    // 直接喂给 el-switch 会出现「明明已启用，开关却显示关着」——
+    // 因为 el-switch 用 === 比较 active-value(true)，1 !== true 就判成关。
+    // 这里统一成布尔，页面上的开关才和库里的状态一致。
+    allModels.value = rows.map((m) => ({ ...m, enabled: isOn(m.enabled) }))
   } catch {
     allModels.value = []
   } finally {
     loadingModels.value = false
   }
+}
+
+/** 1 / '1' / true 都算开。后端字段类型不统一时靠它兜住。 */
+function isOn(v: unknown): boolean {
+  return v === true || v === 1 || v === '1'
 }
 
 /**
@@ -557,6 +567,10 @@ async function reloadAllModels() {
  * 停用只是从下拉里拿掉，随时能开回来。
  */
 async function onToggleModel(m: ProviderModel, enabled: boolean) {
+  // 先就地改，再发请求。el-switch 绑的是 :model-value（不是 v-model），
+  // 不先改的话，点下去这一刻界面纹丝不动，要等请求回来重拉列表才动 ——
+  // 网络慢一点就像"点了没反应"，用户会连点好几下。
+  m.enabled = enabled
   try {
     await setModelEnabled(m.provider, m.modelId, enabled)
     ElMessage.success(enabled ? `已启用 ${m.displayName}` : `已停用 ${m.displayName}`)
@@ -608,7 +622,11 @@ async function onDeleteModel(m: ModelItem) {
   try {
     await deleteModel(m.provider, m.modelId)
     ElMessage.success('已删除')
-    await Promise.all([loadModels(), loadProviders()])
+    // 「管理模型」弹窗里也能删，所以这个弹窗的清单也得跟着刷 ——
+    // 不刷的话删完那一行还在，再点一次会报"没有这个模型"。
+    const refresh: Promise<unknown>[] = [loadModels(), loadProviders()]
+    if (modelsDlg.value) refresh.push(reloadAllModels())
+    await Promise.all(refresh)
   } catch (e) {
     ElMessage.error((e as Error).message)
   }
@@ -755,7 +773,11 @@ async function onDeleteModel(m: ModelItem) {
           <div class="models">
             <div class="models__head">
               <span class="models__title">该接入点下的模型</span>
-              <button class="link" @click="openModelDlg">加一个</button>
+              <!--
+                原来这里写「加一个」，看不出来是加模型还是加接入点 —— 上面那条
+                「加入口点」和它是两件事。改成说清楚加什么、怎么加。
+              -->
+              <button class="link" @click="openModelDlg">手动加一个模型</button>
             </div>
             <el-table :data="currentModels" size="small" empty-text="这家还没登记模型">
               <el-table-column prop="displayName" label="模型" min-width="132" />
@@ -1008,6 +1030,20 @@ async function onDeleteModel(m: ModelItem) {
         <el-button :loading="discovering" @click="onDiscover">拉取模型</el-button>
         <el-button :loading="testingProvider" @click="onTestProvider">测一下能不能用</el-button>
       </div>
+      <!--
+        这两个按钮长得像，作用完全不同，左边那个还是"会改东西"的。
+        以前只靠按钮文字猜，用户点了「拉取模型」发现弹出一个勾选清单、
+        保存后又多出几个模型，容易以为是"测试"。这里把差别写在按钮下面。
+      -->
+      <div class="act-hint">
+        <p>
+          <b>拉取模型</b>：拿上面填的 Key 去问这家服务「你有哪些模型」，勾几个一次性加进来。
+          <b>会写入</b> —— 保存后这些模型就出现在「我用哪个脑子」的下拉里。
+        </p>
+        <p>
+          <b>测一下能不能用</b>：用这套配置真发一句话过去，只验证不保存。改了 Key 或地址先点它。
+        </p>
+      </div>
 
       <div v-if="providerTest" class="probe" :class="providerTest.ok ? 'probe--ok' : 'probe--bad'">
         <span class="probe__dot" />
@@ -1076,17 +1112,29 @@ async function onDeleteModel(m: ModelItem) {
         正在用的那个不能停用，得先切到别的。
       </p>
       <el-table v-loading="loadingModels" :data="allModels" size="small" max-height="400" empty-text="这家还没登记模型">
-        <el-table-column label="启用" width="72">
+        <el-table-column label="启用" width="96">
           <template #default="{ row }">
+            <!--
+              这里必须用 current 而不是 row.current 之外再多做判断：
+              开关值来自 allModels，已在 reloadAllModels 里统一成布尔。
+              disabled 只对"当前正在用的这一个"生效 —— 停用它等于把
+              自己脚下的地板拆了，切过去之前它是不能关的。
+            -->
             <el-switch
               :model-value="row.enabled"
               :disabled="row.current"
               size="small"
               @change="(v: boolean | string | number) => onToggleModel(row, !!v)"
             />
+            <span v-if="row.current" class="switch-note">在用</span>
           </template>
         </el-table-column>
-        <el-table-column prop="displayName" label="模型" min-width="170" show-overflow-tooltip />
+        <el-table-column prop="displayName" label="模型" min-width="170" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span>{{ row.displayName }}</span>
+            <span v-if="!row.enabled && !row.current" class="dim"> · 已停用，下拉里看不到</span>
+          </template>
+        </el-table-column>
         <el-table-column label="ID" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="mono">{{ row.modelId }}</span>
@@ -1098,9 +1146,21 @@ async function onDeleteModel(m: ModelItem) {
             <span v-else class="dim">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="" width="72" align="right">
+        <el-table-column label="操作" width="96" align="right">
           <template #default="{ row }">
-            <span v-if="row.current" class="pill pill--ok pill--sm">在用</span>
+            <!--
+              停用的模型删掉是不可逆的：ID 得重新打听。但总有一眼看错的垃圾行
+              （试过一次就再没用的中转别称），得给它一个出口。在用的不许删。
+            -->
+            <el-button
+              link
+              type="danger"
+              size="small"
+              :disabled="row.current"
+              @click="onDeleteModel(row)"
+            >
+              删除
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -1591,6 +1651,13 @@ async function onDeleteModel(m: ModelItem) {
   font-size: 11px;
   color: var(--ink-400);
 }
+/* 开关旁的小字说明。不用 pill，是因为 pill 有边框会把 12px 的行撑高。 */
+.switch-note {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--ink-400);
+  vertical-align: middle;
+}
 .link {
   border: none;
   background: none;
@@ -1601,6 +1668,32 @@ async function onDeleteModel(m: ModelItem) {
 }
 .link:hover {
   text-decoration: underline;
+}
+
+/*
+  接入点弹窗底部两个按钮的说明。
+  左边那个会写入数据库，右边那个只验证 —— 长得像，后果不同，
+  所以不能只靠按钮文字区分。
+*/
+.act-hint {
+  margin: 6px 0 2px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-subtle, #fafafa);
+  border: 1px solid var(--line-200, #eee);
+}
+.act-hint p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--ink-500, #666);
+}
+.act-hint p + p {
+  margin-top: 4px;
+}
+.act-hint b {
+  color: var(--ink-700, #333);
+  font-weight: 600;
 }
 
 .dlg-tip {

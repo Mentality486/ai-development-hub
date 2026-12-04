@@ -1028,11 +1028,28 @@ public class IdentityService {
             Object modelId = m.get("modelId");
             m.put("current", id != null && key.equals(id.getLlmProvider())
                     && modelId != null && String.valueOf(modelId).equals(id.getLlmModel()));
+            // 库里 enabled 是 tinyint，MyBatis 取出来是 Integer 1/0。
+            // 前端 <el-switch :model-value="1"> 拿它跟 active-value(true) 比，
+            // 1 !== true 就判成"关"，于是正在用的模型开关画出来是灰的、
+            // 点一下又发 true（等于没变）—— 用户看到的就是"这个开关点不动"。
+            // 在出接口处统一成布尔，比让每个调用方各自兜一遍可靠。
+            m.put("enabled", truthy(m.get("enabled")));
         }
         if (ctxOfCurrent != null) {
             log.debug("当前模型上下文窗口 {} tokens", ctxOfCurrent);
         }
         return list;
+    }
+
+    /** MySQL 的 tinyint / 字符串 '1' / Boolean 都算真。 */
+    private static boolean truthy(Object v) {
+        if (v instanceof Boolean b) {
+            return b;
+        }
+        if (v instanceof Number n) {
+            return n.intValue() != 0;
+        }
+        return v != null && "1".equals(v.toString().trim());
     }
 
     /**
