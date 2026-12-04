@@ -94,6 +94,24 @@ public class WeChatLoginService {
         volatile String error;
         volatile String botId;
         volatile String baseUrl;
+        /**
+         * 凭据是否已经落过库。
+         *
+         * <p><b>为什么需要它</b>：{@code get_qrcode_status} 是长轮询，服务端会把请求
+         * 挂住几十秒才返回。前端每 2 秒发一次、每次几十秒才回，用户扫码确认的那一刻
+         * 会有一批请求几乎同时带着 {@code confirmed} 返回。它们都通过了上面那个
+         * 「状态还不是 confirmed 就去问微信」的判断（判断那一刻确实都还不是），
+         * 于是一个登录会走好几次 {@code persist}。
+         *
+         * <p>后果不只是弹几个提示：第一个请求 insert 了凭据、后面的 selectByBotId
+         * 拿到同一个 bot 转去 update，日志里出现"登录成功"和"重新登录成功"交替刷屏，
+         * 而且中间任何一次 {@code disableOthers} 都可能把刚建好的那条停用掉。
+         *
+         * <p>用 CAS 保证只有第一个进得去；落库失败要放回来，否则一次异常就把这次
+         * 登录钉死成"永远不落库"。
+         */
+        final java.util.concurrent.atomic.AtomicBoolean persisted =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
 
         LoginSession(String loginId, String qrcode, String qrImage, Long channelId) {
             this.loginId = loginId;
@@ -172,6 +190,12 @@ public class WeChatLoginService {
      * 查一次登录状态。前端每隔一两秒调一次。
      *
      * <p>只有状态真的是 confirmed 才落库保存凭据 —— 别的状态都没有 token 可存。
+     *
+     * <p><b>并发是常态，不是异常</b>：{@code get_qrcode_status} 是长轮询，单次挂住
+     * 约 30 秒（实测 30.1s）。用户扫码确认的那一瞬间，先前积压的多个请求会一起
+     * 带着 {@code confirmed} 返回。这里做两件事：①落库用 CAS 只让第一个进去；
+     * ②一旦拿到终态就立刻写回 {@code s.status}，让后到的请求走"已有结论不再问微信"
+     * 的短路，而不是继续调微信接口。
      */
     public Map<String, Object> pollLogin(String loginId) {
         LoginSession s = sessions.get(loginId);
@@ -188,15 +212,7 @@ public class WeChatLoginService {
             try {
                 ILinkClient client = ILinkClient.unauthenticated();
                 ILinkTypes.QRStatusResponse r = client.pollQrStatus(s.qrcode);
-                if (r.status() != null) {
-                    s.status = r.status();
-                }
-                if (r.confirmed()) {
-                    persist(s, r);
-                }
-                if (r.expired()) {
-                    s.status = ILinkTypes.QRStatusResponse.STATUS_EXPIRED;
-                }
+                applyStatus(s, r);
             } catch (IOException | InterruptedException e) {
                 if (e instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
@@ -217,6 +233,46 @@ public class WeChatLoginService {
             m.put("baseUrl", s.baseUrl);
         }
         return m;
+    }
+
+    /**
+     * 把微信返回的一次扫码状态落到登录会话上，并在确认时落库。
+     *
+     * <p>抽成独立方法是为了能被单测直接调用 —— {@link #pollLogin} 里要
+     * {@code new} 客户端打网络，测不到它，而"并发确认时只落一次库"恰恰是
+     * 最容易写错、后果最脏的一段。
+     *
+     * <p>并发要点：长轮询下会有多个请求同时带着 {@code confirmed} 返回，
+     * 它们都能通过外层的「状态还不是终态」判断。用 {@code persisted} 的 CAS
+     * 保证只有一个真正落库，其余静默跳过（对调用方来说它们该返回的状态是一样的）。
+     *
+     * <p>包内可见（非 private）就是为了测试 —— 与其为了可测性造一个
+     * "if (isTest)" 分支，不如让它暴露在同包内。
+     */
+    void applyStatus(LoginSession s, ILinkTypes.QRStatusResponse r) {
+        if (r.status() != null) {
+            s.status = r.status();
+        }
+        if (r.confirmed()) {
+            // CAS：并发的这批请求里只有第一个真正落库，其余到此为止
+            if (s.persisted.compareAndSet(false, true)) {
+                try {
+                    persist(s, r);
+                } catch (RuntimeException e) {
+                    // 落库抛异常就把标志放回来，下一次轮询还能再试
+                    s.persisted.set(false);
+                    throw e;
+                }
+                if (!ILinkTypes.QRStatusResponse.STATUS_CONFIRMED.equals(s.status)) {
+                    // persist 内部判失败（缺 token / 没渠道）时状态会改成 error，
+                    // 那种情况也不该再被后续请求反复重试落库
+                    s.persisted.set(false);
+                }
+            }
+        }
+        if (r.expired()) {
+            s.status = ILinkTypes.QRStatusResponse.STATUS_EXPIRED;
+        }
     }
 
     /** 登录成功后落库。 */
