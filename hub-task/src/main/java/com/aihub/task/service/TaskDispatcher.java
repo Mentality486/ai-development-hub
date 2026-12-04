@@ -74,6 +74,16 @@ public class TaskDispatcher {
     /** 任务到终态时广播，供渠道（微信）回报给发起人。 */
     private final ApplicationEventPublisher events;
 
+    /**
+     * 交付物抓取（改动清单、diff 全文、本地提交）。
+     *
+     * <p>用 {@code ObjectProvider}：{@code TaskDispatcherSwitchTest} 等单测手工 new
+     * 调度器时不带它，此时交付物环节整体跳过 —— 抓不到成果不该让任务失败，
+     * 任务成败由编译测试判定。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<TaskDeliveryService>
+            deliveryServiceProvider;
+
     @Value("${hub.task.enabled:true}")
     private boolean enabled;
 
@@ -128,7 +138,9 @@ public class TaskDispatcher {
                           org.springframework.beans.factory.ObjectProvider<WorkflowRegistry>
                                   workflowRegistryProvider,
                           org.springframework.beans.factory.ObjectProvider<com.aihub.common.ApprovalDesk>
-                                  approvalDeskProvider) {
+                                  approvalDeskProvider,
+                          org.springframework.beans.factory.ObjectProvider<TaskDeliveryService>
+                                  deliveryServiceProvider) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -141,6 +153,26 @@ public class TaskDispatcher {
         this.settingReaderProvider = settingReaderProvider;
         this.workflowRegistryProvider = workflowRegistryProvider;
         this.approvalDeskProvider = approvalDeskProvider;
+        this.deliveryServiceProvider = deliveryServiceProvider;
+    }
+
+    /**
+     * 兼容构造器：不带交付物服务（老单测用）。
+     */
+    public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
+                          TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
+                          AgentRunMapper runMapper, AgentExecutionService executionService,
+                          TaskService taskService, HubProjectMapper projectMapper,
+                          ApplicationEventPublisher events,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
+                                  settingReaderProvider,
+                          org.springframework.beans.factory.ObjectProvider<WorkflowRegistry>
+                                  workflowRegistryProvider,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.ApprovalDesk>
+                                  approvalDeskProvider) {
+        this(taskMapper, stepMapper, taskAgentMapper, agentMapper, runMapper, executionService,
+                taskService, projectMapper, events, settingReaderProvider, workflowRegistryProvider,
+                approvalDeskProvider, null);
     }
 
     /**
@@ -391,9 +423,25 @@ public class TaskDispatcher {
             // 复核在编译测试通过之后、判 SUCCESS 之前做，结论并入执行报告。
             String review = runReview(task, cwd, bo);
 
+            // 抓交付物：改动清单 + diff 全文 + （按项目配置）本地提交。
+            //
+            // 必须在判 SUCCESS 之前、在 finalize 回写之前做：
+            //   - commit 会改变工作区状态，晚于 diff 抓取就抓不到"未提交时的样子"；
+            //   - diffStat 要用真实抓取结果覆盖，而不是原来那句"改动文件 N 个"。
+            // 这一步整体吞异常：抓不到成果不该让一个真干成了活的任务变成失败，
+            // 但那句"抓不到"会如实写进日志与 diffStat，不假装成功。
+            Capture capt = captureDelivery(task, cwd, agent, lastRun);
+
+            // 用真实抓取到的统计覆盖验收阶段那句粗略的「改动文件 N 个」。
+            // 两个数打架（验收说 0 个、实际改了 3 个）是修复前最刺眼的症状之一，
+            // 而根因就是验收那边只数行数、没有把改动真的存下来。
+            if (capt != null && capt.diffStat() != null) {
+                task.setDiffStat(capt.diffStat());
+            }
+
             taskService.transition(task, TaskStatus.SUCCESS);
             task.setFinishedAt(java.time.LocalDateTime.now());
-            task.setResultSummary(buildResultSummary(task, agent, lastRun, bo, review));
+            task.setResultSummary(buildResultSummary(task, agent, lastRun, bo, review, capt));
             taskMapper.updateById(task);
             // 重试成功的任务，库里那条上一轮的错误信息必须抹掉。
             // updateById 对 null 字段是忽略的（FieldStrategy.NOT_NULL），
@@ -707,12 +755,38 @@ public class TaskDispatcher {
         if (!Files.isDirectory(dir)) {
             return "-";
         }
-        CmdResult r = exec(dir, List.of("bash", "-lc", "git status --porcelain | wc -l"), 30);
-        if (r.exit != 0) {
-            return "无法统计";
+        // 先问 git 这是不是一个仓库，而不是"跑一下看退出码"。
+        //
+        // 踩到的真实故障：原来是 `git status --porcelain | wc -l`，而管道的退出码
+        // 取的是 wc 的（0），所以 git 失败照样算成功，输出里那行
+        // "fatal: not a git repository..." 被当成文件数写进了 diff_stat ——
+        // 页面上显示「改动文件 fatal: not a git repository (or any of the parent
+        // directories): .git\n0 个」。任务明明失败了，却看起来像改动统计出了问题。
+        if (!com.aihub.common.GitInfo.isRepo(dir.toString())) {
+            return "不是 git 工作区，无法统计改动";
         }
-        String n = r.output.trim();
+        CmdResult r = exec(dir, List.of("git", "status", "--porcelain"), 30);
+        if (r.exit != 0) {
+            // 连原因都带出来：只说"无法统计"的话，用户还得自己去猜是权限、
+            // 是索引锁、还是磁盘满。
+            return "无法统计改动（" + oneLine(r.output) + "）";
+        }
+        int n = 0;
+        for (String line : r.output.split("\n")) {
+            if (!line.isBlank()) {
+                n++;
+            }
+        }
         return "改动文件 " + n + " 个";
+    }
+
+    /** 把多行输出压成一行，用于拼进一句人能读的说明。 */
+    private static String oneLine(String s) {
+        if (s == null || s.isBlank()) {
+            return "无输出";
+        }
+        String one = s.replace('\r', ' ').replace('\n', ' ').trim();
+        return one.length() <= 120 ? one : one.substring(0, 120) + "…";
     }
 
     /**
@@ -1060,19 +1134,36 @@ public class TaskDispatcher {
     }
 
     private String buildResultSummary(HubTask task, AgentRegistry agent, AgentRun lastRun, BuildOutcome bo,
-                                      String review) {
+                                      String review, Capture capt) {
         StringBuilder sb = new StringBuilder();
         sb.append("任务 ").append(task.getTaskNo()).append(" 由 ").append(agent.getDisplayName())
                 .append("（").append(agent.getAgentKey()).append("）执行完成。\n");
         sb.append("步数：").append(stepMapper.countByTask(task.getId()))
                 .append("，成功 ").append(stepMapper.countSuccess(task.getId())).append("。\n");
         if (lastRun != null) {
-            sb.append("改动：").append(nz(lastRun.getFilesChanged())).append(" 个文件（+")
+            // 这里是「最后那一步这轮动了几个文件」，不是整个任务的工作区合计。
+            // 两者经常不等（实测 TASK-10115：本轮 2 个、工作区合计 3 个，
+            // 因为前一步也改过一个文件），而原来两行都写"改动"，
+            // 报告里出现两个不同的数字却不解释，读的人只会以为算错了。
+            sb.append("本轮运行：").append(nz(lastRun.getFilesChanged())).append(" 个文件（+")
                     .append(nz(lastRun.getAddedLines())).append("/-")
                     .append(nz(lastRun.getDeletedLines())).append("）。\n");
         }
         sb.append("编译：").append(bo.result()).append("；测试：").append(bo.testResult())
-                .append("；").append(bo.diffStat()).append("。\n");
+                .append("；工作区合计：").append(capt != null && capt.diffStat() != null
+                        ? capt.diffStat() : bo.diffStat()).append("。\n");
+        if (capt != null && capt.files() != null && !capt.files().isBlank()) {
+            sb.append("改动清单：\n").append(truncate(capt.files().trim(), 1200)).append('\n');
+        }
+        if (capt != null) {
+            if (capt.commitSha() != null) {
+                sb.append("本地提交：").append(capt.commitSha(), 0,
+                        Math.min(8, capt.commitSha().length()))
+                        .append("（只提交到任务分支，没有 push）\n");
+            } else if (capt.commitNote() != null && !capt.commitNote().isBlank()) {
+                sb.append("本地提交：未提交 —— ").append(capt.commitNote()).append('\n');
+            }
+        }
         if (lastRun != null && lastRun.getOutput() != null && !lastRun.getOutput().isBlank()) {
             sb.append("\nAgent 结论：").append(truncate(lastRun.getOutput().trim(), 1500));
         }
@@ -1080,6 +1171,78 @@ public class TaskDispatcher {
             sb.append("\n\n独立复核：").append(truncate(review.trim(), 1500));
         }
         return sb.toString();
+    }
+
+    /**
+     * 抓取并落库交付物，成功后按配置留一个本地提交。
+     *
+     * <p>整体 best-effort：任何一步失败都只写日志与 {@code diffStat}，
+     * <b>不改任务状态</b>。理由是任务成功与否已经由编译和测试客观判定过了，
+     * 汇报环节失败不能让结论反过来。
+     *
+     * @return 抓取结果，供执行报告引用；拿不到交付物服务时返回 null
+     */
+    private Capture captureDelivery(HubTask task, String cwd, AgentRegistry agent, AgentRun lastRun) {
+        TaskDeliveryService svc = deliveryServiceProvider == null
+                ? null : deliveryServiceProvider.getIfAvailable();
+        if (svc == null) {
+            return null;
+        }
+        Path dir = Path.of(cwd == null ? "" : cwd);
+        if (!Files.isDirectory(dir)) {
+            return new Capture(null, null, null, "工作区目录不存在：" + cwd);
+        }
+        try {
+            TaskDeliveryService.Changes changes = svc.collect(dir);
+            if (changes.note() != null && !changes.note().isBlank()) {
+                taskService.log(task.getId(), TaskLog.TYPE_BUILD, TaskLog.LEVEL_WARN,
+                        "交付物抓取不完整：" + changes.note());
+            }
+            taskService.log(task.getId(), TaskLog.TYPE_BUILD,
+                    "改动清单：" + changes.files()
+                            + "（+" + changes.addedLines() + "/-" + changes.deletedLines() + "）"
+                            + (changes.truncated() ? "，diff 已截断" : ""));
+
+            TaskDeliveryService.Commit commit = null;
+            String commitNote = null;
+            if (svc.allowLocalCommit(task.getProjectId())) {
+                if (changes.hasChanges()) {
+                    String msg = "task " + task.getTaskNo() + " by " + agent.getAgentKey()
+                            + ": " + truncate(task.getTitle(), 120);
+                    commit = svc.commitLocally(dir, msg);
+                    commitNote = commit.committed() ? null : commit.message();
+                } else {
+                    commitNote = "没有改动";
+                }
+            } else {
+                commitNote = "项目配置不允许本地提交";
+            }
+            if (commit != null && commit.committed()) {
+                taskService.log(task.getId(), TaskLog.TYPE_BUILD,
+                        "已创建本地提交 " + commit.sha() + "（仅任务分支，未 push）");
+                taskMapper.setCommitSha(task.getId(), commit.sha());
+                task.setCommitSha(commit.sha());
+            } else if (commitNote != null) {
+                taskService.log(task.getId(), TaskLog.TYPE_BUILD,
+                        TaskLog.LEVEL_WARN, "未创建本地提交：" + commitNote);
+            }
+
+            svc.save(task, changes, commit);
+            String stat = changes.hasChanges()
+                    ? changes.summaryText() + (commit != null && commit.committed()
+                            ? "，已本地提交 " + commit.sha().substring(0, 8) : "")
+                    : "改动文件 0 个";
+            return new Capture(changes.files(), stat, commit == null ? null : commit.sha(), commitNote);
+        } catch (RuntimeException e) {
+            log.warn("任务 {} 抓取交付物失败：{}", task.getTaskNo(), e.getMessage());
+            taskService.log(task.getId(), TaskLog.TYPE_BUILD, TaskLog.LEVEL_WARN,
+                    "交付物抓取失败：" + e.getMessage());
+            return new Capture(null, null, null, "抓取失败：" + e.getMessage());
+        }
+    }
+
+    /** 交付物抓取摘要，供执行报告引用。 */
+    private record Capture(String files, String diffStat, String commitSha, String commitNote) {
     }
 
     private static int nz(Integer v) {

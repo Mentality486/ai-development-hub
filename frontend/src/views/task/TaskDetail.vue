@@ -120,6 +120,61 @@
           </div>
         </section>
 
+        <!-- 交付物：任务"成功"之后到底留下了什么。
+             修的是体检报告 S8：原来整条链路只落一句「改动文件 3 个」，
+             diff 全文从不落库，用户拿到的是一个结论而不是能验收的成果。 -->
+        <section class="panel">
+          <div class="panel__head">
+            <h2 class="panel__title">交付物</h2>
+            <span class="panel__note">{{ delivery?.available ? '改了什么、留在哪个提交上' : '这次没有归档交付物' }}</span>
+            <el-button
+              v-if="delivery?.diff"
+              text
+              size="small"
+              class="panel__act"
+              @click="showDiff = true"
+            >查看 diff</el-button>
+          </div>
+
+          <div v-if="!deliveryLoading && !delivery?.available" class="notice">
+            {{ delivery?.note || '还没有交付物' }}
+          </div>
+
+          <template v-else-if="delivery?.available">
+            <div class="gates">
+              <div class="gate">
+                <span class="gate__lb">改动</span>
+                <span class="gate__v">{{ delivery.changeSummary }}</span>
+              </div>
+              <div class="gate">
+                <span class="gate__lb">本地提交</span>
+                <span v-if="delivery.commitSha" class="gate__v mono">{{ delivery.commitSha.substring(0, 8) }}</span>
+                <span v-else class="gate__v">未提交</span>
+              </div>
+            </div>
+
+            <div v-if="delivery.commitMessage" class="commit-msg">
+              <span class="commit-msg__lb">提交说明</span>
+              <code>{{ delivery.commitMessage }}</code>
+            </div>
+            <div v-if="delivery.diffTruncated" class="notice">
+              diff 太长，库里只保留了前 200000 个字符。完整内容在任务分支的提交里。
+            </div>
+
+            <!-- 改动文件：等宽字体逐行列出。用 pre 而不是表格：
+                 文件名长度差别很大，表格列宽反而会把长路径截断成 "..."
+                 而路径一旦被截断就无法复制粘贴去定位。 -->
+            <div v-if="delivery.changedFiles" class="files">
+              <div class="files__lb">改动的文件（{{ (delivery.changedFiles || '').split('\n').length }} 个）</div>
+              <pre class="files__text">{{ delivery.changedFiles }}</pre>
+            </div>
+          </template>
+        </section>
+
+        <el-drawer v-model="showDiff" title="本次任务的 diff" size="72%" direction="rtl">
+          <pre class="diff">{{ delivery?.diff || '（空）' }}</pre>
+        </el-drawer>
+
         <!-- 日志给整栏宽度。
              为什么不放在右栏（踩过）：先放在 390px 宽的右栏里，时间戳占 132px、
              类型占 62px，剩不到 200px，一行日志只显示两三个字就折行，
@@ -151,10 +206,20 @@
             <dd>{{ primaryAgent ? `${primaryAgent.displayName}（${primaryAgent.agentKey}）` : '—' }}</dd>
             <dt>复核 Agent</dt>
             <dd>{{ reviewerAgent ? reviewerAgent.displayName : '无需复核' }}</dd>
-            <dt>工作目录</dt>
-            <dd><code class="path">{{ task?.worktreePath || '—' }}</code></dd>
-            <dt>分支</dt>
+            <dt>作品分支</dt>
             <dd><code class="path">{{ task?.branchName || '—' }}</code></dd>
+            <dt>本地提交</dt>
+            <dd>
+              <code v-if="task?.commitSha" class="path">{{ task.commitSha.substring(0, 8) }}</code>
+              <span v-else>—</span>
+            </dd>
+            <dt>工作目录</dt>
+            <dd>
+              <code class="path">{{ task?.worktreePath || '—' }}</code>
+              <div v-if="task?.worktreeCleanedAt" class="fact-note">
+                已于 {{ fmtTime(task.worktreeCleanedAt) }} 回收，改动保留在分支上
+              </div>
+            </dd>
             <dt>创建</dt>
             <dd class="num">{{ fmtTime(task?.createdAt) }}</dd>
             <dt>开始</dt>
@@ -196,10 +261,12 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   cancelTask,
   getTask,
+  getTaskDelivery,
   isActive,
   pauseTask,
   resumeTask,
   retryTask,
+  type TaskDeliveryView,
   type TaskDetailView
 } from '@/api/task'
 import { listAgents, type AgentView } from '@/api/agent'
@@ -210,6 +277,16 @@ const route = useRoute()
 const task = ref<TaskDetailView | null>(null)
 const agents = ref<AgentView[]>([])
 const loading = ref(false)
+
+/**
+ * 交付物 + diff 抽屉的开关。
+ *
+ * `changeSummary` 是给模板用的展示字段：后端分别给了增删行数，
+ * 但模板里做 `?? 0` 的字符串拼接会读成一串 `null`，所以在加载时算好。
+ */
+const delivery = ref<(TaskDeliveryView & { changeSummary?: string }) | null>(null)
+const deliveryLoading = ref(false)
+const showDiff = ref(false)
 
 const primaryAgent = computed(() => {
   const a = task.value?.agents?.find((x) => x.role === 'PRIMARY')
@@ -294,10 +371,29 @@ async function load() {
       const r = await listAgents()
       agents.value = r.items
     }
+    // 交付物单独拉：它可能带着几万行 diff，和任务详情分开请求
+    // 才不会拖慢上面那些立刻要看的内容。
+    loadDelivery()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
+  }
+}
+
+async function loadDelivery() {
+  deliveryLoading.value = true
+  try {
+    const d = await getTaskDelivery(route.params.taskNo as string)
+    const n = (d.changedFiles || '').split('\n').filter((x) => x.trim()).length
+    delivery.value = d.available
+      ? { ...d, changeSummary: `${n} 个文件（+${d.addedLines ?? 0}/-${d.deletedLines ?? 0}）` }
+      : d
+  } catch (e) {
+    // 交付物拉不到不该让整页报错——任务本身的信息已经显示出来了。
+    delivery.value = { available: false, note: e instanceof Error ? e.message : '交付物加载失败' }
+  } finally {
+    deliveryLoading.value = false
   }
 }
 

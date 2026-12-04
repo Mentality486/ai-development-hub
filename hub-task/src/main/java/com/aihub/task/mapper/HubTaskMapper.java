@@ -142,6 +142,45 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     @Select("SELECT * FROM hub_task WHERE pending_approval_no IS NOT NULL ORDER BY id ASC")
     List<HubTask> selectAwaitingApproval();
 
+    /** 记下本地提交的 sha（没有提交时为 null）。 */
+    @Update("UPDATE hub_task SET commit_sha = #{sha}, updated_at = NOW(3) WHERE id = #{id}")
+    int setCommitSha(@Param("id") Long id, @Param("sha") String sha);
+
+    /**
+     * 记下"这个任务的工作区已经被回收"。
+     *
+     * <p>显式 SQL 是因为 {@code updateById} 跳过 null，而"回收过了"这个动作
+     * 必须写得进去、也必须能被清空（任务重试时工作区会重建）。
+     */
+    @Update("UPDATE hub_task SET worktree_cleaned_at = #{at}, updated_at = NOW(3) WHERE id = #{id}")
+    int setWorktreeCleanedAt(@Param("id") Long id,
+                             @Param("at") java.time.LocalDateTime at);
+
+    /**
+     * 找出可以回收工作区的任务（终态 + 工作区还没回收 + 有路径 + 已有本地提交）。
+     *
+     * <p>只挑终态：RUNNING/QUEUED/WAITING_APPROVAL 的任务随时可能继续干活，
+     * 把它的工作区删掉等于让下一步在空目录里跑。
+     *
+     * <p><b>为什么"有本地提交"这条必须写在 SQL 里</b>：它原来是循环体里的一个
+     * {@code if}，不满足就 {@code return false}。而候选集是 {@code ORDER BY id ASC
+     * LIMIT 5}，于是最老的那 5 个"没有提交"的任务每轮都占满名额、每轮都被跳过，
+     * 后面真正可回收的任务永远轮不到 —— 实测 TASK-10115 就这样饿了 40 分钟，
+     * 回收器看着像没跑，其实每小时都在跑，只是每次都空转。
+     * 判断条件放在取数之前，不可回收的压根不进候选集，就不存在饿死。
+     * 交付物表里的 {@code commit_sha} 与 {@code hub_task.commit_sha} 任一非空即可。
+     */
+    @Select("SELECT t.* FROM hub_task t WHERE t.status IN ('SUCCESS','FAILED','CANCELLED') "
+            + "AND t.worktree_path IS NOT NULL AND t.worktree_path <> '' "
+            + "AND t.worktree_cleaned_at IS NULL AND t.finished_at IS NOT NULL "
+            + "AND t.finished_at < #{before} "
+            + "AND (t.commit_sha IS NOT NULL AND t.commit_sha <> '' "
+            + "  OR EXISTS (SELECT 1 FROM hub_task_delivery d WHERE d.task_id = t.id "
+            + "       AND d.commit_sha IS NOT NULL AND d.commit_sha <> '')) "
+            + "ORDER BY t.finished_at ASC, t.id ASC LIMIT #{limit}")
+    List<HubTask> selectRecyclableWorktrees(@Param("before") java.time.LocalDateTime before,
+                                            @Param("limit") int limit);
+
     /**
      * 把这个账号发起的任务标记为"发起人已删除"。
      *

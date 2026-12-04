@@ -301,7 +301,10 @@ public class ChannelTaskRouter {
                     // WeChatInboundService 已经按 externalMsgId 去重过，
                     // 这里再兜一层，避免并发下建出两个任务。
                     slug,
-                    session.getId()));
+                    session.getId(),
+                    // 建 worktree 那一刻就知道真实分支名，直接告诉任务，
+                    // 别让它再按任务号猜一个仓库里不存在的分支出来。
+                    wt.branch()));
         } catch (BusinessException e) {
             log.warn("微信任务创建失败：{}", e.getMessage());
             return new Routed(Kind.QUERY, "建任务失败：" + e.getMessage(), null);

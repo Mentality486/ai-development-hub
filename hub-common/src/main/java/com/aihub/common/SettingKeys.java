@@ -41,6 +41,13 @@ public final class SettingKeys {
      */
     public static final String INTENT_LLM_ENABLED = "intent.llm.enabled";
 
+    /**
+     * 任务工作区保留多少小时再自动回收。
+     *
+     * <p>0 = 立刻回收（不建议，用户往往要马上去看现场）；负数按默认值处理。
+     */
+    public static final String WORKTREE_RETENTION_HOURS = "system.worktree.retention-hours";
+
     private SettingKeys() {
     }
 }

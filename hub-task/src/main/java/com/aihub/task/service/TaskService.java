@@ -175,14 +175,23 @@ public class TaskService {
     public record CreateRequest(String title, String requirement, String taskType,
                                 String complexity, String preferredAgentKey,
                                 String cwd, Long projectId, Long userId, String requestId,
-                                Long conversationId) {
+                                Long conversationId, String branchName) {
 
-        /** Web 端入口用：没有渠道会话。 */
+        /** 老入口用：不告诉任务分支名（由任务自己问 git）。 */
+        public CreateRequest(String title, String requirement, String taskType,
+                             String complexity, String preferredAgentKey,
+                             String cwd, Long projectId, Long userId, String requestId,
+                             Long conversationId) {
+            this(title, requirement, taskType, complexity, preferredAgentKey,
+                    cwd, projectId, userId, requestId, conversationId, null);
+        }
+
+        /** Web 端入口用：没有渠道会话，也没有分支名。 */
         public CreateRequest(String title, String requirement, String taskType,
                              String complexity, String preferredAgentKey,
                              String cwd, Long projectId, Long userId, String requestId) {
             this(title, requirement, taskType, complexity, preferredAgentKey,
-                    cwd, projectId, userId, requestId, null);
+                    cwd, projectId, userId, requestId, null, null);
         }
     }
 
@@ -284,7 +293,7 @@ public class TaskService {
             t = saved;
         }
         log(t.getId(), TaskLog.TYPE_STATE, "任务已创建：" + taskNo);
-        return analyze(t, req.preferredAgentKey(), req.cwd());
+        return analyze(t, req.preferredAgentKey(), req.cwd(), req.branchName());
     }
 
     /**
@@ -295,6 +304,17 @@ public class TaskService {
      */
     @Transactional
     public HubTask analyze(HubTask t, String preferredAgentKey, String cwd) {
+        return analyze(t, preferredAgentKey, cwd, null);
+    }
+
+    /**
+     * 分析（带分支名）。
+     *
+     * @param knownBranch worktree 建好时 git 报出来的真实分支名；null 表示不知道，
+     *                    由本方法自己问一次 git（问到才记，问不到记 null 不猜）
+     */
+    @Transactional
+    public HubTask analyze(HubTask t, String preferredAgentKey, String cwd, String knownBranch) {
         transition(t, TaskStatus.ANALYZING);
 
         // 类型/复杂度以调用方指定为准，否则用关键词推断（可解释，不假装有智能）
@@ -355,7 +375,20 @@ public class TaskService {
         t.setDispatchReason(dispatchReason);
         t.setPrimaryAgentId(chosen.agentId());
         t.setWorktreePath(cwd);
-        t.setBranchName("hub/" + t.getTaskNo().toLowerCase().replace("task-", "task-"));
+        // 分支名只能问 git，不能按任务号猜。
+        //
+        // 修复前这里写的是 "hub/" + taskNo.toLowerCase().replace("task-", "task-")：
+        // 那个 replace 把 "task-" 换成 "task-"，是个空操作（作者想改前缀却没改），
+        // 而 worktree 实际建出来的分支是 task/<slug>。于是库里记的 hub/task-10106
+        // 在仓库里根本不存在 —— 页面把它显示给用户，用户 git checkout 过去只会得到
+        // "pathspec did not match"。这是个"看起来有、用起来没有"的字段。
+        //
+        // 现在：调用方（建 worktree 的那一侧）知道真实分支就直接传进来；
+        // 不知道就问一次 git；问不到就记 null。宁可显示"未知"，不显示假值。
+        String branch = knownBranch != null && !knownBranch.isBlank()
+                ? knownBranch.trim()
+                : com.aihub.common.GitInfo.branchOf(cwd);
+        t.setBranchName(branch);
         taskMapper.updateById(t);
         log(t.getId(), TaskLog.TYPE_DECISION, dispatchReason);
 

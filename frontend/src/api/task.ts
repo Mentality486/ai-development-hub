@@ -37,6 +37,10 @@ export interface TaskView {
   buildResult?: string | null
   testResult?: string | null
   diffStat?: string | null
+  /** 本地提交号。任务成功后改动落在任务分支的这个提交上，没有 push。 */
+  commitSha?: string | null
+  /** 工作区回收时间。回收后 worktreePath 指向的目录已经不在了。 */
+  worktreeCleanedAt?: string | null
   startedAt?: string | null
   finishedAt?: string | null
   createdAt?: string | null
@@ -120,6 +124,29 @@ export function listTasks(status?: string, limit = 50): Promise<TaskListResult> 
 
 export function getTask(taskNo: string): Promise<TaskDetailView> {
   return http.get<TaskDetailView>(`/tasks/${taskNo}`)
+}
+
+/**
+ * 任务的交付物：改动清单、diff 全文、本地提交。
+ *
+ * `available=false` 是正常返回而不是错误——任务还没结束、或者工作区里
+ * 本来就没有改动时都走这条，此时 `note` 说明原因。
+ */
+export interface TaskDeliveryView {
+  available: boolean
+  note?: string
+  changedFiles?: string | null
+  addedLines?: number | null
+  deletedLines?: number | null
+  diffTruncated?: boolean | null
+  commitSha?: string | null
+  commitMessage?: string | null
+  committedAt?: string | null
+  diff?: string | null
+}
+
+export function getTaskDelivery(taskNo: string): Promise<TaskDeliveryView> {
+  return http.get<TaskDeliveryView>(`/tasks/${taskNo}/delivery`)
 }
 
 export function createTask(body: CreateTaskBody): Promise<TaskDetailView> {

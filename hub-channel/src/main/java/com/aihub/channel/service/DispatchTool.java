@@ -162,6 +162,7 @@ public class DispatchTool implements ToolBox {
         // 所以「把项目路径直接交给 Agent」这条路本来就不通 —— 省这一步是错的。
         // worktree 与主仓库共享 .git，只复制工作区文件，代价远小于它能防的事故。
         String cwd;
+        String branch;
         {
             String slug = (readOnly ? "scan-" : "tool-")
                     + project.getProjectNo().toLowerCase() + "-" + System.currentTimeMillis();
@@ -169,7 +170,11 @@ public class DispatchTool implements ToolBox {
                 WorktreeService.WorktreeResult wt =
                         worktreeService.create(project.getLocalPath(), slug, project.getDefaultBranch(), true);
                 cwd = wt.path();
+                // 顺手把真实分支名带下去：任务是按 cwd 建的，
+                // 分支名不能靠任务号猜（猜出来的那个仓库里不存在）。
+                branch = wt.branch();
             } catch (BusinessException e) {
+                branch = null;
                 return "要派活，但准备独立工作区失败了：" + e.getMessage()
                         + "\n（项目：" + project.getName() + " → " + project.getLocalPath() + "）";
             }
@@ -203,7 +208,8 @@ public class DispatchTool implements ToolBox {
                     project.getId(),
                     userId,
                     "tool-" + System.currentTimeMillis(),
-                    conversationId));
+                    conversationId,
+                    branch));
         } catch (BusinessException e) {
             return "建任务失败：" + e.getMessage();
         }

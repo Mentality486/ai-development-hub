@@ -41,6 +41,25 @@ public class TaskController {
     private final AuditService audit;
     private final com.aihub.system.user.UserService userService;
 
+    /**
+     * 交付物读取服务。
+     *
+     * <p>用可空的注入而不是构造器强制：{@code TaskController} 在单测里是
+     * {@code new} 出来的（{@code ChannelWhitelistGuardTest} 等），
+     * 多一个必填参数就得改一批测试；而交付物是纯附加功能，缺了它
+     * 其它端点照常工作，只是 {@code /delivery} 返回"读不到"。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aihub.task.service.TaskDeliveryService deliveryService;
+
+    /** 建 worktree 用；缺失时退回通用工作目录（不影响其它端点）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aihub.runtime.worktree.WorktreeService worktreeService;
+
+    /** 查项目路径用；缺失时同样退回通用工作目录。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aihub.project.service.ProjectService projectService;
+
     public TaskController(TaskService taskService, TaskDispatcher dispatcher, AuditService audit,
                           com.aihub.system.user.UserService userService) {
         this.taskService = taskService;
@@ -66,8 +85,8 @@ public class TaskController {
         Long userId = currentUserId();
         HubTask t = taskService.create(new TaskService.CreateRequest(
                 body.title(), body.requirement(), body.taskType(), body.complexity(),
-                body.preferredAgentKey(), defaultCwd(body.cwd()), body.projectId(), userId,
-                body.requestId()));
+                body.preferredAgentKey(), prepareCwd(userId, body.projectId(), body.cwd()),
+                body.projectId(), userId, body.requestId()));
         // 创建完立即尝试推进：小任务不必等 5 秒轮询，用户体验差别很大
         dispatcher.dispatchNow(t);
         audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_TASK, t.getTaskNo(),
@@ -164,6 +183,46 @@ public class TaskController {
         return R.ok(logs);
     }
 
+    /**
+     * 任务的交付物：改动文件清单、diff 全文、本地提交。
+     *
+     * <p><b>修的是什么</b>（体检报告 S8）：原来任务成功之后，库里只有一句
+     * {@code diff_stat = "改动文件 3 个"}，diff 全文从不落库、也没有任何接口能取。
+     * 于是用户看到的"成功"是一个结论，不是一个能验收的成果 ——
+     * 他甚至没法确认 Agent 到底改了哪三行。
+     *
+     * <p>这里单独一个端点而不是塞进 {@code detail}：diff 全文可能有几万行
+     * （落库上限 {@code TaskDelivery.DIFF_MAX_CHARS = 200_000}），
+     * 每次打开任务详情都拖一遍会把页面拖垮。
+     */
+    @GetMapping("/{taskNo}/delivery")
+    public R<Map<String, Object>> delivery(@PathVariable String taskNo) {
+        HubTask t = requireVisible(taskNo);
+        if (deliveryService == null) {
+            return R.ok(Map.of("available", false,
+                    "note", "交付物服务未装配，无法读取改动内容"));
+        }
+        com.aihub.task.entity.TaskDelivery d = deliveryService.of(t.getId());
+        if (d == null) {
+            // 说清楚"为什么没有"，而不是返回一个空对象让前端猜。
+            String note = t.getFinishedAt() == null
+                    ? "任务还没结束，改动还没归档"
+                    : "这次任务没有归档交付物（可能是升级前跑的，或者工作区里本来就没有改动）";
+            return R.ok(Map.of("available", false, "note", note));
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("available", true);
+        m.put("changedFiles", d.getChangedFiles());
+        m.put("addedLines", d.getAddedLines());
+        m.put("deletedLines", d.getDeletedLines());
+        m.put("diffTruncated", Boolean.TRUE.equals(d.getDiffTruncated()));
+        m.put("commitSha", d.getCommitSha());
+        m.put("commitMessage", d.getCommitMessage());
+        m.put("committedAt", d.getCommittedAt());
+        m.put("diff", deliveryService.diffOf(t.getId()));
+        return R.ok(m);
+    }
+
     @PostMapping("/{taskNo}/cancel")
     public R<Map<String, Object>> cancel(@PathVariable String taskNo) {
         requireVisible(taskNo);
@@ -232,12 +291,56 @@ public class TaskController {
         m.put("buildResult", t.getBuildResult());
         m.put("testResult", t.getTestResult());
         m.put("diffStat", t.getDiffStat());
+        // 本地提交号：没有它，任务"成功"之后就只剩一堆散落在工作区里的改动，
+        // 用户拿到的是"改了 3 个文件"这句统计，而不是能落地的成果。
+        m.put("commitSha", t.getCommitSha());
+        m.put("worktreeCleanedAt", t.getWorktreeCleanedAt());
         m.put("startedAt", t.getStartedAt());
         m.put("finishedAt", t.getFinishedAt());
         m.put("retryCount", t.getRetryCount());
         m.put("maxRetry", t.getMaxRetry());
         m.put("createdAt", t.getCreatedAt());
         return m;
+    }
+
+    /**
+     * 给任务准备一个工作目录。
+     *
+     * <p>优先用调用方给的 cwd；给了 projectId 却没给 cwd 时，<b>必须为它建一个
+     * git worktree</b>，不能退回通用目录。
+     *
+     * <p>这是实测出来的缺口：网页上选好「明景 PMS」建任务，任务却跑到
+     * {@code ~/ai-hub/worktrees/tasks}（一个不是 git 仓库的空目录）里去执行 ——
+     * Agent 读不到项目代码，编译验收必然失败，而失败信息只会说
+     * "编译验收未通过"，看不出根因。微信那条链路一直有 worktree（走
+     * {@code ChannelTaskRouter}），只有网页这条漏了，所以这个问题在
+     * 微信侧永远看不见。
+     */
+    private String prepareCwd(Long userId, Long projectId, String cwd) {
+        if (cwd != null && !cwd.isBlank()) {
+            return cwd;
+        }
+        if (projectId != null && worktreeService != null) {
+            com.aihub.project.entity.HubProject project = projectService.getById(projectId);
+            if (project != null && project.getLocalPath() != null
+                    && !project.getLocalPath().isBlank()) {
+                String slug = "web-" + userId + "-" + System.currentTimeMillis();
+                try {
+                    com.aihub.runtime.worktree.WorktreeService.WorktreeResult wt =
+                            worktreeService.create(project.getLocalPath(), slug,
+                                    project.getDefaultBranch(), true);
+                    return wt.path();
+                } catch (RuntimeException e) {
+                    // 建 worktree 失败时不要静默退回通用目录 —— 那等于让 Agent
+                    // 在一个空目录里假装干活，最后以"编译失败"收场，比直接报错更难查。
+                    throw new BusinessException(
+                            com.aihub.common.ErrorCode.PROJECT_PATH_INVALID,
+                            "为任务创建独立工作区失败：" + e.getMessage()
+                                    + "（项目：" + project.getName() + " → " + project.getLocalPath() + "）");
+                }
+            }
+        }
+        return defaultCwd(null);
     }
 
     private String defaultCwd(String cwd) {

@@ -67,6 +67,24 @@ public class HubTask {
      */
     private String pendingApprovalNo;
 
+    /**
+     * 本地提交的 sha。null = 这个任务没有提交（或提交失败）。
+     *
+     * <p>只记 sha 不记整段 commit 内容：交付物表 {@code hub_task_delivery} 里已有
+     * 提交说明，这里只是给列表页一个"有没有提交"的快速判断。
+     */
+    private String commitSha;
+
+    /**
+     * 工作区被回收的时间。null = 还在磁盘上。
+     *
+     * <p>为什么要显式记一笔而不是"看目录在不在"：目录可能被人手工删掉，
+     * 那时库里还写着路径、页面还显示着"工作区：/home/.../worktrees/task-xxx"，
+     * 而那个路径早就没了 —— 实测就有三个任务的 worktree_path 是死链。
+     * 记时间戳之后，「什么时候回收的」有据可查，「要不要再回收」也不用猜。
+     */
+    private LocalDateTime worktreeCleanedAt;
+
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
     private Integer timeoutSeconds;
