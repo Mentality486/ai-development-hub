@@ -76,11 +76,25 @@ one_round() {
 
   git fetch -q origin main || { bad "git fetch 失败（网络？）"; return 1; }
 
-  local local_rev remote_rev
+  local local_rev remote_rev ahead
   local_rev="$(git rev-parse HEAD)"
   remote_rev="$(git rev-parse origin/main)"
   if [ "$local_rev" = "$remote_rev" ]; then
     return 0   # 没更新，安静返回，不刷日志
+  fi
+
+  # 只有「远端真的领先」才算有更新。
+  #
+  # 光比两个 sha 是否相等是不够的 —— 本地领先时它们也不相等，于是：
+  #   1. merge --ff-only 返回 Already up to date（旧 HEAD 已含远端全部提交）
+  #   2. 但 git diff $local_rev $remote_rev 列的是本地那批提交的「反向」差异，
+  #      里面照样有 hub-*/frontend/，于是判定「后端需要重建」
+  #   3. HEAD 压根没动，下一轮又判定「发现新提交」
+  # 结果是每 30 秒重新编译并重启一次后端，无限循环。实际踩过。
+  ahead="$(git rev-list --count "$local_rev".."$remote_rev")"
+  if [ "${ahead:-0}" -eq 0 ]; then
+    note "本地领先 origin/main（还没推上去），本轮不动"
+    return 0
   fi
 
   echo "[$(date '+%F %T')] 发现新提交 ${remote_rev:0:8}，开始更新"
