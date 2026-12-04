@@ -1442,7 +1442,7 @@ public class TaskDispatcher {
                 sb.append("本地提交：未提交 —— ").append(capt.commitNote()).append('\n');
             }
         }
-        // 合并结果单独一行。它是"成果到底进没进主分支"的唯一答案，
+        // 合并结果单独一行。它是"成果到底进没进主干"的唯一答案，
         // 而修复前这一行根本不存在 —— 用户只能从"任务成功"去猜，猜错的概率是 100%。
         if (merged != null) {
             sb.append("合并回默认分支：");
@@ -1597,7 +1597,7 @@ public class TaskDispatcher {
                 TaskDeliveryService svc = deliveryServiceProvider == null
                         ? null : deliveryServiceProvider.getIfAvailable();
                 if (svc != null && !svc.allowMergeMain(task.getProjectId())) {
-                    return skip(task, "项目配置未开启「允许合并到主分支」");
+                    return skip(task, "项目配置未开启「允许自动合并回默认分支」，可以在这里手动合并");
                 }
             }
             com.aihub.common.WorktreeRemover wt = worktreeRemoverProvider == null
@@ -1698,7 +1698,7 @@ public class TaskDispatcher {
         }
         if (!com.aihub.task.entity.TaskStatus.SUCCESS.equals(task.getStatus())) {
             // 只让成功过的任务合并：失败任务的改动可能只做了一半，
-            // 合进主分支等于把半成品送上线。
+            // 合进默认分支等于把半成品当成成品留在主干上。
             return java.util.Map.of("status", "FAILED",
                     "note", "只有成功的任务才能合并（当前状态："
                             + com.aihub.task.entity.TaskStatus.label(task.getStatus()) + "）");
