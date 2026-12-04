@@ -27,3 +27,6 @@ ai-hub/runtime/
 
 # 排查用的临时脚本（不进仓库）
 .tmp/
+
+# JVM attach 机制在模块目录里留下的临时文件（跑测试时偶发）
+.attach_pid*
