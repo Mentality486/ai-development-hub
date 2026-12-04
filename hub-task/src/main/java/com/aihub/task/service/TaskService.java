@@ -436,6 +436,101 @@ public class TaskService {
         return taskMapper.selectByStatusForUser(status, userId, limit);
     }
 
+    /**
+     * 给"一个具体的人"看的任务列表，<b>{@code userId == null} 表示没绑账号的人</b>。
+     *
+     * <p><b>为什么不能复用 {@link #list(String, int, Long, boolean)}</b>：那个方法里
+     * {@code userId == null} 的语义是"无登录态的入口，代表整个中枢"，返回全量 ——
+     * 对 {@code /v1} 共享口令和定时任务是合理的。但微信侧不一样：一条没绑系统账号的
+     * 微信背后是一个具体的人（白名单里的某个微信号），他只能看 {@code user_id IS NULL}
+     * 的历史任务，不能看全团队。
+     *
+     * <p>同一个 null 在两个入口代表两件相反的事，所以这里必须是独立方法，
+     * 而不是给旧方法加个 boolean 开关 —— 加开关的话，调用点写错一个字母
+     * 就是越权，而且代码看上去还是一样。
+     *
+     * <p>体检报告 S3 就是这条：{@code ChannelTaskRouter.answerQuery} 直接调
+     * {@code taskService.list(null, 5)}，任何白名单用户问一句"任务怎么样"，
+     * 看到的都是所有人的任务标题。
+     */
+    public List<HubTask> listForViewer(String status, int limit, Long userId, boolean viewAll) {
+        boolean all = status == null || status.isBlank() || "ALL".equalsIgnoreCase(status);
+        if (userId == null) {
+            // 没绑账号：只能看到账号绑定之前的历史任务
+            return all ? taskMapper.selectRecentUnbound(limit)
+                    : taskMapper.selectByStatusUnbound(status, limit);
+        }
+        if (viewAll) {
+            return list(status, limit);
+        }
+        return all ? taskMapper.selectRecentForUser(userId, limit)
+                : taskMapper.selectByStatusForUser(status, userId, limit);
+    }
+
+    /**
+     * 与 {@link #listForViewer} 同一口径的汇总。
+     *
+     * <p>为什么要有它：微信里回答"进度怎么样"如果拿全团队的数字，
+     * 数字本身没错但答的不是他问的问题 —— 他问的是"我的活"。而任务列表页的
+     * 顶部汇总刻意是全团队的（那回答的是"系统忙不忙"），两者不能混用。
+     */
+    public Map<String, Object> summaryForViewer(Long userId, boolean viewAll) {
+        List<Map<String, Object>> rows;
+        int running;
+        int today;
+        if (userId == null) {
+            rows = taskMapper.countByStatusUnbound();
+            running = taskMapper.countRunningUnbound();
+            today = taskMapper.countTodayUnbound();
+        } else if (viewAll) {
+            rows = taskMapper.countByStatus();
+            running = taskMapper.countRunning();
+            today = taskMapper.countToday();
+        } else {
+            rows = taskMapper.countByStatusForUser(userId);
+            running = taskMapper.countRunningForUser(userId);
+            today = taskMapper.countTodayForUser(userId);
+        }
+        Map<String, Integer> byStatus = new LinkedHashMap<>();
+        for (String s : List.of(TaskStatus.CREATED, TaskStatus.ANALYZING, TaskStatus.WAITING_APPROVAL,
+                TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.VERIFYING, TaskStatus.SUCCESS,
+                TaskStatus.FAILED, TaskStatus.CANCELLED, TaskStatus.PAUSED)) {
+            byStatus.put(s, 0);
+        }
+        for (Map<String, Object> row : rows) {
+            Object st = row.get("status");
+            Object c = row.get("c");
+            if (st != null && c instanceof Number n) {
+                byStatus.put(String.valueOf(st), n.intValue());
+            }
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("byStatus", byStatus);
+        m.put("running", running);
+        m.put("today", today);
+        m.put("total", byStatus.values().stream().mapToInt(Integer::intValue).sum());
+        return m;
+    }
+
+    /**
+     * 这个人能不能操作这个任务。
+     *
+     * <p>与 {@code TaskController.requireVisible} 的口径一致：团队长能操作全部，
+     * 普通成员只能操作自己发起的，未绑定账号的历史任务对所有人开放。
+     *
+     * <p>放在 hub-task 而不是只留在控制器里：微信侧的"取消 TASK-10001"走的是
+     * 完全另一条入口，控制器上判一次挡不住它 —— 体检报告 S3 的同类问题。
+     */
+    public boolean canOperate(String taskNo, Long userId, boolean viewAll) {
+        if (taskNo == null || taskNo.isBlank()) {
+            return false;
+        }
+        if (userId == null || viewAll) {
+            return taskMapper.selectByNo(taskNo) != null;
+        }
+        return taskMapper.countVisibleByNo(taskNo, userId) > 0;
+    }
+
     public List<TaskStep> steps(Long taskId) {
         return stepMapper.selectByTask(taskId);
     }

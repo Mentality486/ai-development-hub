@@ -69,6 +69,15 @@ public class ChannelTaskRouter {
     private final com.aihub.system.mapper.SysUserMapper userMapper;
 
     /**
+     * 斜杠命令表。
+     *
+     * <p>单独一个类，理由见 {@link ChannelCommands} 的类注释。
+     * 放在路由器里持有而不是在 WeChatInboundService 里判：
+     * 分流本来就是这个类的职责，命令是分流的第一种情况。
+     */
+    private final ChannelCommands commands;
+
+    /**
      * 默认项目编号（{@code hub_project.project_no}）。
      *
      * <p>仅在"会话还没锚定项目、这句话里也没提项目、且确实只有一个 ACTIVE 项目"时
@@ -77,6 +86,7 @@ public class ChannelTaskRouter {
     @Value("${hub.channel.default-project-no:}")
     private String defaultProjectNo;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ChannelTaskRouter(CommandService commandService,
                              TaskService taskService,
                              TaskDispatcher dispatcher,
@@ -84,7 +94,8 @@ public class ChannelTaskRouter {
                              HubProjectMapper projectMapper,
                              com.aihub.agent.mapper.AgentRegistryMapper agentMapper,
                              com.aihub.channel.mapper.ChannelSessionMapper sessionMapper,
-                             com.aihub.system.mapper.SysUserMapper userMapper) {
+                             com.aihub.system.mapper.SysUserMapper userMapper,
+                             ChannelCommands commands) {
         this.commandService = commandService;
         this.taskService = taskService;
         this.dispatcher = dispatcher;
@@ -93,6 +104,26 @@ public class ChannelTaskRouter {
         this.agentMapper = agentMapper;
         this.sessionMapper = sessionMapper;
         this.userMapper = userMapper;
+        this.commands = commands;
+    }
+
+    /**
+     * 不带命令表的构造器，保留给既有单测。
+     *
+     * <p>斜杠命令走 {@code null} 时降级为"不认识命令"，掉回原来的 detect 分支 ——
+     * 老用例测的都是自然语言分流，不该因为新增命令表而全部改构造。
+     * 生产环境由 Spring 注入 9 参构造器。
+     */
+    public ChannelTaskRouter(CommandService commandService,
+                             TaskService taskService,
+                             TaskDispatcher dispatcher,
+                             WorktreeService worktreeService,
+                             HubProjectMapper projectMapper,
+                             com.aihub.agent.mapper.AgentRegistryMapper agentMapper,
+                             com.aihub.channel.mapper.ChannelSessionMapper sessionMapper,
+                             com.aihub.system.mapper.SysUserMapper userMapper) {
+        this(commandService, taskService, dispatcher, worktreeService, projectMapper,
+                agentMapper, sessionMapper, userMapper, null);
     }
 
     /**
@@ -122,8 +153,29 @@ public class ChannelTaskRouter {
      *                "该回报给谁"的唯一线索，必须在建任务时就写进 conversation_id。
      */
     public Routed route(ChannelSession session, String text) {
-        CommandService.IntentResult intent = commandService.detect(text);
-        log.info("微信意图判定：{}（{}），会话={}", intent.intent(), intent.reason(), session.getSessionKey());
+        // 斜杠命令先走命令表。必须在 detect 之前 —— detect 对任何 "/" 开头的输入
+        // 都只回一句 QUERY("斜杠命令")，判完就不管了，于是 /help /agents /projects
+        // /status /cancel 全部落到同一个 answerQuery，返回一字不差的一段话。
+        // 体检报告 S2 记的就是这条：六条命令五条假。命令解析要确定性，不能交给模型。
+        if (text != null && text.trim().startsWith("/") && commands != null) {
+            ChannelCommands.Result cr = commands.handle(text, session);
+            if (cr.handled()) {
+                return new Routed(Kind.QUERY, cr.reply(), null,
+                        session == null ? null : session.getProjectId());
+            }
+        }
+        // 用 detectSmart 而不是 detect：detect 是纯关键词表，体检实测（S6）
+        // 把「为什么编译不过」判成派活（白开 worktree、白跑一次编译），
+        // 又把「看看 pms 最近有什么改动」判成闲聊（用户以为派下去了，其实什么也没做）。
+        // detectSmart 只在规则真的犹豫时才问一次模型，明确命令仍走规则，不多花一分钱。
+        CommandService.IntentResult intent = commandService.detectSmart(text);
+        if (intent == null) {
+            // 兜底：intent 判不出来（复核链路异常返回 null）就退回纯规则。
+            // 分流是主链路，判不出来要让用户至少还能对话，不能把消息卡在这儿。
+            intent = commandService.detect(text);
+        }
+        log.info("微信意图判定：{}（{}），会话={}", intent.intent(), intent.reason(),
+                session == null ? "(无会话)" : session.getSessionKey());
 
         // 先说到的项目先认领。
         // 这一步刻意放在分流之前：用户说"你知道 mgiot-pms 项目吗，给我介绍一下"
@@ -134,7 +186,11 @@ public class ChannelTaskRouter {
 
         return switch (intent.intent()) {
             case CREATE_TASK -> createTask(session, text);
-            case QUERY -> new Routed(Kind.QUERY, answerQuery(text), null, orSession(mentioned, session));
+            case QUERY -> {
+                // detect 只给一个 QUERY，不带"查什么"的信息量。
+                // 这里把文本传下去，命令表已经不认识了才走到这儿。
+                yield new Routed(Kind.QUERY, answerQuery(text, session), null, orSession(mentioned, session));
+            }
             // UNKNOWN 也按聊天处理：判不出来不该冷场
             default -> new Routed(Kind.CHAT, null, null, orSession(mentioned, session));
         };
@@ -328,9 +384,31 @@ public class ChannelTaskRouter {
      *
      * <p>为什么不交给模型答：任务状态是库里现成的事实。模型复述数字必然失真，
      * 而"查进度"恰恰是用户最不能接受胡说的场景。
+     *
+     * <p><b>已被 {@link ChannelCommands} 接管斜杠命令</b>，本方法现在只服务
+     * 自然语言问进度（"我的活跑得怎么样了"）。但统计口径必须一起改 ——
+     * 体检报告 S3：原来这里调 {@code taskService.list(null, 5)}，
+     * {@code list} 的 {@code userId==null} 语义是"无登录态入口、代表整个中枢"，
+     * 于是<b>任何白名单用户问一句进度，看到的都是所有人的任务标题</b>。
+     * 现在改走 {@code listForViewer} / {@code summaryForViewer}，
+     * 那里 {@code userId==null} 的语义是"没绑账号的人"，只看得到归属前的历史任务。
      */
-    private String answerQuery(String text) {
-        var summary = taskService.summary();
+    private String answerQuery(String text, ChannelSession session) {
+        Long userId = session == null ? null : session.getUserId();
+        boolean viewAll = viewAll(session);
+
+        // 问到了具体任务号就答那一个。
+        // 原实现完全不看 text，用户问"TASK-10020 现在什么状态？改了什么文件？"
+        // 得到的是一份通用概况 —— 半个字都对不上他问的事。这是体检报告 S3 的另一半。
+        String taskNo = firstTaskNo(text);
+        if (taskNo != null) {
+            String one = answerOneTask(taskNo, userId, viewAll);
+            if (one != null) {
+                return one;
+            }
+        }
+
+        var summary = taskService.summaryForViewer(userId, viewAll);
         @SuppressWarnings("unchecked")
         var byStatus = (java.util.Map<String, Integer>) summary.get("byStatus");
 
@@ -343,7 +421,7 @@ public class ChannelTaskRouter {
         appendIf(sb, byStatus, TaskStatus.SUCCESS, "成功");
         appendIf(sb, byStatus, TaskStatus.FAILED, "失败");
 
-        List<HubTask> recent = taskService.list(null, 5);
+        List<HubTask> recent = taskService.listForViewer(null, 5, userId, viewAll);
         if (recent.isEmpty()) {
             sb.append("\n还没有任何任务。");
         } else {
@@ -353,6 +431,81 @@ public class ChannelTaskRouter {
                         .append(TaskStatus.label(TaskStatus.normalize(t.getStatus())))
                         .append(" — ").append(abbreviate(t.getTitle(), 24));
             }
+        }
+        return sb.toString();
+    }
+
+    /** 与 {@link ChannelCommands} 同口径：没绑账号不算团队长，绑了看 team_lead。 */
+    private boolean viewAll(ChannelSession session) {
+        Long userId = session == null ? null : session.getUserId();
+        if (userId == null) {
+            return false;
+        }
+        return teamLeadOf(userId);
+    }
+
+    /**
+     * 从话里挑出任务号。
+     *
+     * <p>只认 {@code TASK-} 前缀 + 数字这种形态：用户说"10020 怎么样了"
+     * 也认（补上前缀再查），但"今天几个任务"里的数字不会被当成任务号。
+     * 不做模糊匹配是刻意的 —— 猜错任务号等于答错人的问题。
+     */
+    private static String firstTaskNo(String text) {
+        if (text == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("TASK-(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(text);
+        return m.find() ? "TASK-" + m.group(1) : null;
+    }
+
+    /**
+     * 回答"某一个任务现在怎么样"。
+     *
+     * @return 任务不存在或无权限时返回 null，让调用方退回概况；
+     *         这两个情况的措辞不同，所以不用同一个返回值表达
+     */
+    private String answerOneTask(String taskNo, Long userId, boolean viewAll) {
+        HubTask t;
+        try {
+            t = taskService.getByNo(taskNo);
+        } catch (RuntimeException e) {
+            return null; // 查不到就是这个号不对，退回概况
+        }
+        if (t == null) {
+            return null;
+        }
+        // 越权时不答详情，但也不装作没有这个任务 —— 后者会让用户以为号记错了
+        boolean mine = t.getUserId() == null || (userId != null && t.getUserId().equals(userId));
+        if (!mine && !viewAll) {
+            return taskNo + " 不归你管，我不能把它的详情说给你。";
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(t.getTaskNo()).append(" ")
+                .append(TaskStatus.label(TaskStatus.normalize(t.getStatus())))
+                .append(" — ").append(abbreviate(t.getTitle(), 40)).append("\n");
+        if (t.getPrimaryAgentId() != null) {
+            sb.append("执行：").append(agentName(t)).append("\n");
+        }
+        String st = TaskStatus.normalize(t.getStatus());
+        if (TaskStatus.FAILED.equals(st) && t.getErrorMessage() != null) {
+            sb.append("失败原因：").append(abbreviate(t.getErrorMessage(), 300)).append("\n");
+        }
+        if (t.getResultSummary() != null && !t.getResultSummary().isBlank()) {
+            sb.append("结果：").append(abbreviate(t.getResultSummary(), 400)).append("\n");
+        }
+        // diff_stat 只有一句"改动文件 N 个"，如实说清它是什么 ——
+        // 任务详情页能看到真正的改动列表，微信里给不了（见体检报告 S8）
+        if (t.getDiffStat() != null && !t.getDiffStat().isBlank()) {
+            sb.append("改动：").append(t.getDiffStat()).append("\n");
+        }
+        if (TaskStatus.terminal(st)) {
+            sb.append("（任务已结束，详情在管理后台的任务详情页）");
+        } else {
+            sb.append("（还在跑，完成后我发结果给你）");
         }
         return sb.toString();
     }

@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -75,15 +76,26 @@ public class LlmClient {
         private final String role;
         private final String content;
         private final List<String> images;
+        /** 助手这一轮发起的工具调用；为空表示这是普通消息。 */
+        private final List<ToolCall> toolCalls;
+        /** 工具结果消息回填的调用 id（role=tool 时必填，否则上游 400）。 */
+        private final String toolCallId;
 
         public Msg(String role, String content) {
-            this(role, content, List.of());
+            this(role, content, List.of(), List.of(), null);
         }
 
         public Msg(String role, String content, List<String> images) {
+            this(role, content, images, List.of(), null);
+        }
+
+        public Msg(String role, String content, List<String> images,
+                   List<ToolCall> toolCalls, String toolCallId) {
             this.role = role;
             this.content = content;
             this.images = images == null ? List.of() : List.copyOf(images);
+            this.toolCalls = toolCalls == null ? List.of() : List.copyOf(toolCalls);
+            this.toolCallId = toolCallId;
         }
 
         public static Msg system(String c) { return new Msg("system", c); }
@@ -95,11 +107,42 @@ public class LlmClient {
             return new Msg("user", c, dataUrls);
         }
 
+        /**
+         * 助手发起了工具调用的那一轮。
+         *
+         * <p><b>必须原样带回给上游</b>：工具调用是多轮协议 —— 第二轮的 messages 里
+         * 要有一条 assistant(tool_calls=[...]) 跟着若干条 tool(tool_call_id=...)，
+         * 少任何一条上游都会 400「messages with role 'tool' must be a response to
+         * a preceding message with 'tool_calls'」。
+         */
+        public static Msg assistantToolCalls(String c, List<ToolCall> calls) {
+            return new Msg("assistant", c, List.of(), calls, null);
+        }
+
+        /** 工具结果。{@code id} 是那条 assistant 消息里的 {@code ToolCall.id}。 */
+        public static Msg toolResult(String id, String c) {
+            return new Msg("tool", c, List.of(), List.of(), id);
+        }
+
         public String role() { return role; }
         public String content() { return content; }
         public List<String> images() { return images; }
+        public List<ToolCall> toolCalls() { return toolCalls; }
+        public String toolCallId() { return toolCallId; }
         public boolean hasImages() { return !images.isEmpty(); }
+        public boolean hasToolCalls() { return !toolCalls.isEmpty(); }
     }
+
+    /** 模型发起的一次工具调用。{@code arguments} 是上游给的 JSON 字符串原文。 */
+    public record ToolCall(String id, String name, String arguments) {}
+
+    /**
+     * 可调用的工具声明（发给上游的 {@code tools} 数组）。
+     *
+     * <p>{@code parameters} 直接是 JSON Schema 的字符串形式：不同参数结构差别很大，
+     * 用固定字段描述反而绕，让实现方自己写一段 schema 更直接。
+     */
+    public record ToolSpec(String name, String description, String parametersJson) {}
 
     /**
      * 调用结果。即使成功也带回 usage，便于在页面上看 token 花在哪。
@@ -205,12 +248,30 @@ public class LlmClient {
     }
 
     private ObjectNode buildBody(Target t, List<Msg> messages, boolean stream, Integer maxTokens, Double temperature) {
+        return buildBody(t, messages, stream, maxTokens, temperature, null);
+    }
+
+    /**
+     * 拼请求体。{@code tools} 非空时带上工具声明，并强制 {@code tool_choice=auto}。
+     *
+     * <p>工具声明为空就必须<b>完全不带</b> {@code tools} 字段，而不是传一个空数组：
+     * 部分网关（含 magpie）对空数组会直接 400。
+     */
+    private ObjectNode buildBody(Target t, List<Msg> messages, boolean stream, Integer maxTokens,
+                                 Double temperature, List<ToolSpec> tools) {
         ObjectNode body = objectMapper.createObjectNode();
         body.put("model", t.model());
         ArrayNode arr = body.putArray("messages");
         for (Msg m : messages) {
             ObjectNode n = arr.addObject();
             n.put("role", m.role());
+            // 工具结果消息：content 是纯字符串，另带 tool_call_id。
+            // 这一条不能走下面的 images 分支，否则上游不认。
+            if (m.toolCallId() != null) {
+                n.put("content", m.content() == null ? "" : m.content());
+                n.put("tool_call_id", m.toolCallId());
+                continue;
+            }
             if (m.hasImages()) {
                 // 带图时必须用 content 数组。混着传字符串会被上游 400 拒掉。
                 ArrayNode parts = n.putArray("content");
@@ -225,6 +286,18 @@ public class LlmClient {
             } else {
                 n.put("content", m.content() == null ? "" : m.content());
             }
+            // 助手那一轮的 tool_calls 必须原样带回，否则下一轮的 tool 消息没有归属。
+            if (m.hasToolCalls()) {
+                ArrayNode calls = n.putArray("tool_calls");
+                for (ToolCall c : m.toolCalls()) {
+                    ObjectNode cn = calls.addObject();
+                    cn.put("id", c.id());
+                    cn.put("type", "function");
+                    ObjectNode fn = cn.putObject("function");
+                    fn.put("name", c.name());
+                    fn.put("arguments", c.arguments() == null ? "{}" : c.arguments());
+                }
+            }
         }
         body.put("stream", stream);
         if (stream) {
@@ -235,6 +308,27 @@ public class LlmClient {
         body.put("max_tokens", maxTokens == null ? props.getMaxTokens() : maxTokens);
         if (temperature != null) {
             body.put("temperature", temperature);
+        }
+        if (tools != null && !tools.isEmpty()) {
+            ArrayNode ta = body.putArray("tools");
+            for (ToolSpec s : tools) {
+                ObjectNode tn = ta.addObject();
+                tn.put("type", "function");
+                ObjectNode fn = tn.putObject("function");
+                fn.put("name", s.name());
+                fn.put("description", s.description());
+                if (s.parametersJson() != null && !s.parametersJson().isBlank()) {
+                    try {
+                        fn.set("parameters", objectMapper.readTree(s.parametersJson()));
+                    } catch (Exception e) {
+                        // 参数 schema 写坏了不能让整段对话失败 —— 退化成无参工具
+                        fn.putObject("parameters").put("type", "object");
+                    }
+                } else {
+                    fn.putObject("parameters").put("type", "object");
+                }
+            }
+            body.put("tool_choice", "auto");
         }
         return body;
     }
@@ -291,6 +385,81 @@ public class LlmClient {
         }
     }
 
+    /**
+     * 带工具的一轮调用（非流式）。
+     *
+     * <p><b>为什么这一轮不用流式</b>：工具调用要先拿到完整的 {@code tool_calls}
+     * 才能执行 —— 流式下 arguments 是分片拼起来的，边收边执行等于拿半截 JSON 去跑。
+     * 所以工具轮走非流式，只有<b>拿到工具结果后的最终回答</b>才走流式推给用户。
+     * 代价是用户要多等一次完整往返，换来的是"能真的查到东西"。
+     */
+    public Turn chatTools(String providerKey, String model, List<Msg> messages,
+                          List<ToolSpec> tools, Integer maxTokens, Double temperature) {
+        if (!props.isEnabled()) {
+            throw new LlmException("大模型接入已关闭（hub.llm.enabled=false）");
+        }
+        Target t = resolve(providerKey, model);
+        long start = System.currentTimeMillis();
+        try {
+            ObjectNode body = buildBody(t, messages, false, maxTokens, temperature, tools);
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url(t)))
+                    .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + t.apiKey())
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<String> resp = httpClient().send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            long cost = System.currentTimeMillis() - start;
+
+            if (resp.statusCode() / 100 != 2) {
+                throw new LlmException("大模型返回 " + resp.statusCode() + "：" + abbreviate(resp.body()));
+            }
+
+            JsonNode root = objectMapper.readTree(resp.body());
+            JsonNode msg = root.path("choices").path(0).path("message");
+            String content = msg.path("content").asText("");
+            List<ToolCall> calls = new ArrayList<>();
+            JsonNode tc = msg.path("tool_calls");
+            if (tc.isArray()) {
+                int i = 0;
+                for (JsonNode n : tc) {
+                    String id = n.path("id").asText("");
+                    if (id.isBlank()) {
+                        // 少数网关不带 id。上游要求下一轮 tool 消息必须有 id，
+                        // 这里补一个可复现的，不能留空。
+                        id = "call_" + start + "_" + i;
+                    }
+                    calls.add(new ToolCall(id,
+                            n.path("function").path("name").asText(""),
+                            n.path("function").path("arguments").asText("{}")));
+                    i++;
+                }
+            }
+            JsonNode usage = root.path("usage");
+            String usedModel = root.path("model").asText(t.model());
+            Result r = new Result(content, providerKey, usedModel,
+                    usage.path("prompt_tokens").asInt(0),
+                    usage.path("completion_tokens").asInt(0),
+                    readCached(usage), cost);
+            return new Turn(r, calls);
+        } catch (LlmException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LlmException("大模型工具轮调用被中断", e);
+        } catch (Exception e) {
+            throw new LlmException("大模型工具轮调用失败（" + (System.currentTimeMillis() - start) + "ms）：" + e.getMessage(), e);
+        }
+    }
+
+    /** 一轮工具调用的结果：模型说的话 + 它想调用的工具（可能为空）。 */
+    public record Turn(Result result, List<ToolCall> toolCalls) {
+        public boolean wantsTools() {
+            return toolCalls != null && !toolCalls.isEmpty();
+        }
+    }
+
     /** 非流式的简写：单轮用户输入。 */
     public Result chat(String providerKey, String model, String systemPrompt, String userPrompt) {
         List<Msg> msgs = new ArrayList<>();
@@ -314,17 +483,44 @@ public class LlmClient {
      */
     public Result chatStream(String providerKey, String model, List<Msg> messages,
                              Integer maxTokens, Double temperature, Consumer<String> onDelta) {
+        return chatStreamTools(providerKey, model, messages, null, maxTokens, temperature, onDelta)
+                .result();
+    }
+
+    /**
+     * 带工具的流式调用。
+     *
+     * <p><b>关键取舍：正文照常边收边推，工具调用在收流结束后才执行</b>。
+     *
+     * <p>为什么不把工具调用也做成流式边收边执行：上游把 {@code tool_calls} 的
+     * {@code arguments} 分成很多片发（{@code delta.tool_calls[0].function.arguments}
+     * 是逐段拼接的），边收边解析等于拿半截 JSON 去跑，必然解析失败。
+     * 所以这里的做法是：一边把 {@code delta.content} 推给前端（用户立刻看到字在动），
+     * 一边在旁边把 tool_call 的分片拼完整；流结束后如果发现模型要调工具，
+     * 就把已经推出去的那点正文收回不算 —— 由调用方决定要不要清屏重来。
+     *
+     * <p>实际上模型一旦决定调工具，{@code content} 通常就是空的（它先把工具跑完再说人话），
+     * 所以"边推边发现要调工具"这种难看的情况很少发生，但必须处理好：
+     * 真发生了就以工具轮的结果为准，不让用户看到半句被截断的话。
+     */
+    public Turn chatStreamTools(String providerKey, String model, List<Msg> messages,
+                                List<ToolSpec> tools, Integer maxTokens, Double temperature,
+                                Consumer<String> onDelta) {
         if (!props.isEnabled()) {
             throw new LlmException("大模型接入已关闭（hub.llm.enabled=false）");
         }
         Target t = resolve(providerKey, model);
         StringBuilder all = new StringBuilder();
+        // 按 index 攒分片：OpenAI 协议里同一个调用的 name 只发一次、arguments 分多次
+        Map<Integer, StringBuilder> argBuf = new java.util.LinkedHashMap<>();
+        Map<Integer, String> nameBuf = new java.util.LinkedHashMap<>();
+        Map<Integer, String> idBuf = new java.util.LinkedHashMap<>();
         long start = System.currentTimeMillis();
         int pt = 0;
         int ct = 0;
         int cached = 0;
         try {
-            ObjectNode body = buildBody(t, messages, true, maxTokens, temperature);
+            ObjectNode body = buildBody(t, messages, true, maxTokens, temperature, tools);
             HttpRequest req = HttpRequest.newBuilder(URI.create(url(t)))
                     .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
                     .header("Content-Type", "application/json")
@@ -364,6 +560,25 @@ public class LlmClient {
                             onDelta.accept(piece);
                         }
                     }
+                    // 工具调用分片：name/id 只发一次，arguments 逐段拼接。
+                    // 必须按 index 归并，否则两个并行调用（实测模型经常一次发两个搜索）
+                    // 的参数会拼到同一个 buffer 里，变成一个不存在的超长 JSON。
+                    JsonNode tc = delta.path("tool_calls");
+                    if (tc.isArray()) {
+                        for (JsonNode c : tc) {
+                            int idx = c.path("index").asInt(0);
+                            if (!c.path("id").asText("").isBlank()) {
+                                idBuf.put(idx, c.path("id").asText(""));
+                            }
+                            if (!c.path("function").path("name").asText("").isBlank()) {
+                                nameBuf.put(idx, c.path("function").path("name").asText(""));
+                            }
+                            String argPiece = c.path("function").path("arguments").asText("");
+                            if (!argPiece.isEmpty()) {
+                                argBuf.computeIfAbsent(idx, k -> new StringBuilder()).append(argPiece);
+                            }
+                        }
+                    }
                     // usage 只在最后一个 chunk 出现（可能和 choices 分开，也可能为空数组）。
                     // 用 max 而不是赋值：万一上游分多次发，取最大不会越算越少。
                     JsonNode u = chunk.path("usage");
@@ -374,8 +589,19 @@ public class LlmClient {
                     }
                 }
             }
-            return new Result(all.toString(), providerKey, t.model(), pt, ct, cached,
+            List<ToolCall> calls = new ArrayList<>();
+            for (Map.Entry<Integer, StringBuilder> e : argBuf.entrySet()) {
+                String nm = nameBuf.getOrDefault(e.getKey(), "");
+                if (nm.isBlank()) {
+                    continue;
+                }
+                String id = idBuf.getOrDefault(e.getKey(), "call_" + start + "_" + e.getKey());
+                String args = e.getValue().toString();
+                calls.add(new ToolCall(id, nm, args.isBlank() ? "{}" : args));
+            }
+            Result r = new Result(all.toString(), providerKey, t.model(), pt, ct, cached,
                     System.currentTimeMillis() - start);
+            return new Turn(r, calls);
         } catch (LlmException e) {
             throw e;
         } catch (InterruptedException e) {

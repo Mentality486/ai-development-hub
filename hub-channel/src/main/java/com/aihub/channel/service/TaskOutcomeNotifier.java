@@ -52,6 +52,9 @@ public class TaskOutcomeNotifier {
      */
     private final com.aihub.system.conversation.ConversationService conversation;
 
+    /** 网页对话派出去的任务关联，可为 null（单测）。 */
+    private final WebTaskLink webTaskLink;
+
     /**
      * 老签名的构造器：四个参数，不写回对话上下文。
      *
@@ -62,7 +65,7 @@ public class TaskOutcomeNotifier {
                                HubChannelMapper channelMapper,
                                ChannelCredentialMapper credentialMapper,
                                ChannelSendService sendService) {
-        this(sessionMapper, channelMapper, credentialMapper, sendService, null);
+        this(sessionMapper, channelMapper, credentialMapper, sendService, null, null);
     }
 
     /**
@@ -77,19 +80,24 @@ public class TaskOutcomeNotifier {
                                HubChannelMapper channelMapper,
                                ChannelCredentialMapper credentialMapper,
                                ChannelSendService sendService,
-                               com.aihub.system.conversation.ConversationService conversation) {
+                               com.aihub.system.conversation.ConversationService conversation,
+                               WebTaskLink webTaskLink) {
         this.sessionMapper = sessionMapper;
         this.channelMapper = channelMapper;
         this.credentialMapper = credentialMapper;
         this.sendService = sendService;
         this.conversation = conversation;
+        this.webTaskLink = webTaskLink;
     }
 
     @Async
     @EventListener
     public void onTaskOutcome(TaskOutcomeEvent e) {
         if (!e.hasConversation()) {
-            // Web 端建的任务没有渠道会话，不该往微信发
+            // Web 端建的纯任务不往微信发。但网页对话里"小明自己派出去的活"
+            // 要能回到那个对话里 —— 否则用户问"盘点结果呢"它答不上来。
+            // 这条关联由 DispatchTool 在建任务时记进 WebTaskLink。
+            recordIntoWebContext(e);
             return;
         }
         try {
@@ -112,6 +120,45 @@ public class TaskOutcomeNotifier {
         } catch (RuntimeException ex) {
             // 回报失败绝不能影响任务本身的收尾
             log.warn("回报任务 {} 结果失败：{}", e.taskNo(), ex.getMessage());
+        }
+    }
+
+    /**
+     * 把结果写回"网页对话"的上下文。
+     *
+     * <p><b>这是之前断了的那条链</b>：实测问「DIEWEI 做到什么程度了」，
+     * 小明正确派出了 TASK-10107 并告诉用户"结果会自动回到这个对话"，
+     * 但 {@code hub_task.conversation_id} 是 NULL（那是微信会话 id），
+     * 于是 {@code onTaskOutcome} 一进来就 return，任务跑完了
+     * {@code hub_conversation_message} 里一个字都没有。
+     * 用户刷新聊天页只看到自己那句话，再问一遍只能说不知道 ——
+     * 而它明明几分钟前才派出去过。
+     *
+     * <p>写回时<b>必须带 taskNo</b>：用户下一句往往会问"TASK-10107 改了哪些文件"，
+     * 历史里有任务号，模型才对得上号。
+     */
+    private void recordIntoWebContext(TaskOutcomeEvent e) {
+        if (conversation == null || webTaskLink == null) {
+            return;
+        }
+        WebTaskLink.Link link = webTaskLink.take(e.taskId());
+        if (link == null) {
+            // 不是网页对话派出来的任务（例如任务中心手工建的），不写回
+            return;
+        }
+        try {
+            String text = render(e);
+            com.aihub.system.conversation.HubConversation conv = conversation.openActive(
+                    link.sessionKey(), link.userId(),
+                    com.aihub.system.conversation.HubConversation.CHANNEL_WEB);
+            if (conv == null) {
+                return;
+            }
+            conversation.appendAssistant(conv, text, 0, 0);
+            log.info("任务 {} 的结果已写回网页对话 {}", e.taskNo(), link.sessionKey());
+        } catch (RuntimeException ex) {
+            log.warn("任务 {} 结果写回网页对话失败（sessionKey={}）：{}",
+                    e.taskNo(), link.sessionKey(), ex.getMessage());
         }
     }
 

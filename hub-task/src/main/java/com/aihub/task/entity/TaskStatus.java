@@ -108,8 +108,12 @@ public final class TaskStatus {
                     || to.equals(FAILED) || to.equals(PAUSED);
             case QUEUED -> to.equals(RUNNING) || to.equals(CANCELLED)
                     || to.equals(PAUSED) || to.equals(FAILED);
+            // RUNNING → WAITING_APPROVAL：Agent 在步骤中途要执行高危动作，被审批门挂起。
+            // 这条迁移原本是缺的，于是 WAITING_APPROVAL 在整个系统里没有任何写入方 ——
+            // 一个语义上存在的状态，实际从来不会出现，审批中心那 7 张单全是终态。
             case RUNNING -> to.equals(VERIFYING) || to.equals(FAILED)
-                    || to.equals(CANCELLED) || to.equals(PAUSED);
+                    || to.equals(CANCELLED) || to.equals(PAUSED)
+                    || to.equals(WAITING_APPROVAL);
             case VERIFYING -> to.equals(SUCCESS) || to.equals(FAILED) || to.equals(CANCELLED);
             case PAUSED -> to.equals(QUEUED) || to.equals(CANCELLED) || to.equals(FAILED);
             default -> false;

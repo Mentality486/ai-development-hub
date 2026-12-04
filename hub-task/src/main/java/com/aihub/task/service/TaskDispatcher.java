@@ -107,6 +107,17 @@ public class TaskDispatcher {
      */
     private final org.springframework.beans.factory.ObjectProvider<WorkflowRegistry> workflowRegistryProvider;
 
+    /**
+     * 查审批单状态用。
+     *
+     * <p>审批单住在 hub-approval，而 hub-approval 已经依赖 hub-agent；
+     * 让 hub-task 直接依赖 hub-approval 会把依赖图连成环，所以走 hub-common 的窄接口。
+     * 拿不到实现时（单测）一律当"查不到"，任务继续等，不会误判。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.ApprovalDesk>
+            approvalDeskProvider;
+
+    @org.springframework.beans.factory.annotation.Autowired
     public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
                           TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
                           AgentRunMapper runMapper, AgentExecutionService executionService,
@@ -115,7 +126,9 @@ public class TaskDispatcher {
                           org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
                                   settingReaderProvider,
                           org.springframework.beans.factory.ObjectProvider<WorkflowRegistry>
-                                  workflowRegistryProvider) {
+                                  workflowRegistryProvider,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.ApprovalDesk>
+                                  approvalDeskProvider) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -127,6 +140,27 @@ public class TaskDispatcher {
         this.events = events;
         this.settingReaderProvider = settingReaderProvider;
         this.workflowRegistryProvider = workflowRegistryProvider;
+        this.approvalDeskProvider = approvalDeskProvider;
+    }
+
+    /**
+     * 兼容构造器：不带审批桌。
+     *
+     * <p>保留它是为了让既有单测（{@code TaskDispatcherSwitchTest} 等）不用改；
+     * 缺审批桌时的行为必须仍然正确 —— 只是没有任务会因为审批而被唤回。
+     */
+    public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
+                          TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
+                          AgentRunMapper runMapper, AgentExecutionService executionService,
+                          TaskService taskService, HubProjectMapper projectMapper,
+                          ApplicationEventPublisher events,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.SettingReader>
+                                  settingReaderProvider,
+                          org.springframework.beans.factory.ObjectProvider<WorkflowRegistry>
+                                  workflowRegistryProvider) {
+        this(taskMapper, stepMapper, taskAgentMapper, agentMapper, runMapper, executionService,
+                taskService, projectMapper, events, settingReaderProvider, workflowRegistryProvider,
+                null);
     }
 
     /**
@@ -319,6 +353,13 @@ public class TaskDispatcher {
                     break; // 没有可执行的步骤了
                 }
                 lastRun = executeStep(task, step, agent, cwd);
+                if (lastRun != null && !AgentRun.STATUS_SUCCESS.equals(lastRun.getStatus())) {
+                    String pendingNo = executionService.pendingApprovalOf(lastRun.getId());
+                    if (pendingNo != null) {
+                        suspendForApproval(task, step, pendingNo);
+                        return;
+                    }
+                }
                 if (lastRun == null || !AgentRun.STATUS_SUCCESS.equals(lastRun.getStatus())) {
                     // 单步失败：不再继续后续步骤
                     markStepFailed(step, lastRun);
@@ -410,7 +451,8 @@ public class TaskDispatcher {
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已建立 ACP 会话 " + session.getAcpSessionId()
                     + "，模型 " + safe(session.getModel(), "默认"));
 
-            AgentRun run = executionService.startRun(sessionKey, step.getDescription());
+            AgentRun run = executionService.startRun(sessionKey, step.getDescription(),
+                    task.getId(), task.getTaskNo());
             lastStepError = null;
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已下发执行：" + run.getRunNo());
             AgentRun finished = awaitRun(run.getId(), stepTimeoutMs());
@@ -428,6 +470,14 @@ public class TaskDispatcher {
                             "检测到工作目录之外的改动：" + finished.getOutOfBoundFiles());
                 }
             } else if (finished != null) {
+                // 先问一句"这轮是不是在等审批"。挂起时 Agent 收到的也是 cancelled，
+                // 状态与"被拒/出错"完全一样；不问这一句就会把等审批的任务判成失败，
+                // 后面人点了同意也没有任务可接 —— 这正是修复前那个"批了也没用"的死结。
+                String pendingNo = executionService.pendingApprovalOf(run.getId());
+                if (pendingNo != null) {
+                    lastStepError = null;
+                    return finished;
+                }
                 lastStepError = "执行未成功（" + finished.getStatus() + "）："
                         + safe(finished.getError(), safe(finished.getStopReason(), "无更多信息"));
             }
@@ -663,6 +713,130 @@ public class TaskDispatcher {
         }
         String n = r.output.trim();
         return "改动文件 " + n + " 个";
+    }
+
+    /**
+     * 一个步骤因为等审批而挂起。
+     *
+     * <p>三件事必须一起做，少一件就会留下"看着在执行、实际没人推进"的任务：
+     * <ol>
+     *   <li>步骤退回 PENDING —— 批准之后 {@code selectNextReady} 才会再选中它；
+     *       留在 RUNNING 的话，永远不会有下一步被取出来。
+     *   <li>任务进 WAITING_APPROVAL 并记下单号 —— 这是"待审批"这个状态第一次
+     *       真正被写入；此前它只存在于枚举里。
+     *   <li>不收尾参战记录、不计失败、不触发重试 —— 挂起不是失败。
+     * </ol>
+     */
+    private void suspendForApproval(HubTask task, TaskStep step, String approvalNo) {
+        try {
+            step.setStatus(TaskStep.PENDING);
+            step.setRunId(step.getRunId());
+            stepMapper.updateStatus(step.getId(), TaskStep.PENDING);
+            taskMapper.setPendingApproval(task.getId(), approvalNo);
+            task.setPendingApprovalNo(approvalNo);
+            if (!TaskStatus.WAITING_APPROVAL.equals(TaskStatus.normalize(task.getStatus()))) {
+                taskService.transition(task, TaskStatus.WAITING_APPROVAL);
+            }
+            taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                    "步骤 " + step.getSeq() + " 等待人工审批（" + approvalNo + "），批准后会自动从该步骤继续");
+        } catch (RuntimeException e) {
+            // 挂起本身写不进去时不能装作挂好了：否则任务会永远卡在 RUNNING，
+            // 而当下的失败至少会出现在任务详情里，谁都能看见并点重试。
+            log.warn("任务 {} 无法写入挂起状态：{}", task.getTaskNo(), e.getMessage());
+            failTask(task, "等待审批时写入挂起状态失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 审批有结果了，决定这个任务是继续跑还是收尾。
+     *
+     * <p>由 {@link #sweepApprovals()} 调用。失败原因里必须带上"审批被驳回"这样的字样，
+     * 因为 {@code AutoRetryPolicy} 靠关键词判断"重跑没用" —— 否则每个被驳回的任务
+     * 都会自动重试，再建一张同样会被驳回的单，无限循环。
+     */
+    public void onApprovalDecided(String approvalNo, String status) {
+        HubTask task;
+        try {
+            task = taskMapper.selectAwaitingApproval().stream()
+                    .filter(x -> approvalNo != null && approvalNo.equals(x.getPendingApprovalNo()))
+                    .findFirst()
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("扫挂在审批单 {} 上的任务失败：{}", approvalNo, e.getMessage());
+            return;
+        }
+        if (task == null) {
+            return;
+        }
+        try {
+            taskMapper.setPendingApproval(task.getId(), null);
+        } catch (RuntimeException e) {
+            log.warn("清理任务 {} 的挂起单号失败：{}", task.getTaskNo(), e.getMessage());
+            return;
+        }
+
+        boolean approved = "APPROVED".equals(status);
+        if (approved) {
+            try {
+                taskService.transition(task, TaskStatus.QUEUED);
+                taskService.log(task.getId(), TaskLog.TYPE_STATE,
+                        "审批通过（" + approvalNo + "），任务重新入队，从挂起的步骤继续");
+                dispatchNow(taskMapper.selectById(task.getId()));
+            } catch (RuntimeException e) {
+                log.warn("审批通过后重新入队任务 {} 失败：{}", task.getTaskNo(), e.getMessage());
+                failTask(task, "审批已通过，但重新入队失败：" + e.getMessage());
+            }
+            return;
+        }
+
+        // 驳回 / 过期 / 取消：三种都不该自动重试，原因文案要让 AutoRetryPolicy 认出来
+        String reason = switch (status == null ? "" : status) {
+            case "REJECTED" -> "审批被驳回（" + approvalNo + "），需要人工确认后再处理";
+            case "EXPIRED" -> "审批过期（" + approvalNo + "），有效期内没有人处理";
+            default -> "审批已取消（" + approvalNo + "）";
+        };
+        failTask(task, reason);
+    }
+
+    /**
+     * 扫一遍所有在等审批的任务（每 10 秒）。
+     *
+     * <p>为什么不靠审批模块回调：回调要求审批模块知道调度器，那是反向依赖
+     * （hub-approval 已经依赖 hub-agent）。轮询一张只有几行的表，
+     * 代价可以忽略，依赖图保持单向。
+     *
+     * @return 本轮处理的条数，便于测试断言与排障
+     */
+    @Scheduled(fixedDelay = 10_000, initialDelay = 20_000)
+    public int sweepApprovals() {
+        List<HubTask> waiting;
+        try {
+            waiting = taskMapper.selectAwaitingApproval();
+        } catch (RuntimeException e) {
+            log.warn("扫描等待审批的任务失败（下轮重试）：{}", e.getMessage());
+            return 0;
+        }
+        if (waiting.isEmpty()) {
+            return 0;
+        }
+        com.aihub.common.ApprovalDesk desk = approvalDeskProvider == null
+                ? null : approvalDeskProvider.getIfAvailable();
+        if (desk == null) {
+            return 0;
+        }
+        int handled = 0;
+        for (HubTask t : waiting) {
+            String no = t.getPendingApprovalNo();
+            String status = desk.statusOf(no);
+            // null = 查不到（还没写进库 / 库抖动）。既不能当通过也不能当驳回，
+            // 保持等待比猜一个结果安全 —— 猜错会把用户正在等的事做掉。
+            if (status == null || "PENDING".equals(status)) {
+                continue;
+            }
+            onApprovalDecided(no, status);
+            handled++;
+        }
+        return handled;
     }
 
     private void markStepFailed(TaskStep step, AgentRun run) {

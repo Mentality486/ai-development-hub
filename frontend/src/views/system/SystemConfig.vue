@@ -139,6 +139,11 @@ const groups = [
     title: '记忆注入',
     desc: '决定每次对话时 AI 能"想起"多少内容，直接影响上下文占用',
   },
+  {
+    key: 'chat',
+    title: '对话分流',
+    desc: '决定一句话是被当成闲聊、查状态，还是派给 Agent 去干活',
+  },
 ]
 
 /** 生效值。后端算好回显，前端不重复一套兜底逻辑。 */
@@ -169,6 +174,7 @@ const EFFECTIVE_MAP: Record<string, string> = {
   // 与表里存的 '1' 不完全是一回事（表里写 1 但开关逻辑变了，也该显示真实状态）。
   'memory.auto.enabled': 'memoryAutoEnabled',
   'memory.auto.min-chars': 'memoryAutoMinChars',
+  'intent.llm.enabled': 'intentLlmEnabled',
 }
 
 function effectiveOf(key: string) {
@@ -262,7 +268,7 @@ async function reload() {
     // 带 group 会让后端只算那一组的 items，effective 仍是全量，反而更绕。
     const r = await listSettings()
     items.value = r.items.filter(
-      (i) => i.groupName === 'system' || i.groupName === 'memory',
+      (i) => i.groupName === 'system' || i.groupName === 'memory' || i.groupName === 'chat',
     )
     effective.value = (r.effective ?? {}) as unknown as Record<string, number>
     for (const i of items.value) {

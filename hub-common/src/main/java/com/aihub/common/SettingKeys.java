@@ -36,6 +36,11 @@ public final class SettingKeys {
      */
     public static final String MEMORY_AUTO_MIN_CHARS = "memory.auto.min-chars";
 
+    /**
+     * 规则判不准时是否问一次模型。1 = 开，0 = 关（关掉就纯规则，不花这次调用）。
+     */
+    public static final String INTENT_LLM_ENABLED = "intent.llm.enabled";
+
     private SettingKeys() {
     }
 }

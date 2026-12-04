@@ -58,6 +58,15 @@ public class HubTask {
     private String testResult;
     private String diffStat;
 
+    /**
+     * 正在等待的审批单号，{@code null} 表示没在等。
+     *
+     * <p>挂起时写入、批复（通过/驳回/过期/取消）时清空。放在任务行上而不是只留内存，
+     * 是因为 Hub 重启会把等着的任务丢掉；重启后靠这一列能把它接回队列，
+     * 而不是让用户看到一个永远停在"待审批"的记录。
+     */
+    private String pendingApprovalNo;
+
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
     private Integer timeoutSeconds;

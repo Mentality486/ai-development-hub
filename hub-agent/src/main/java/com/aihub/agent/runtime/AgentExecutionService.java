@@ -292,6 +292,16 @@ public class AgentExecutionService {
      * 让 HTTP 请求挂着既违反"不得无限阻塞"，也没法让前端看进度。
      */
     public AgentRun startRun(String sessionKey, String prompt) {
+        return startRun(sessionKey, prompt, null, null);
+    }
+
+    /**
+     * 发起一次执行，并声明它属于哪个任务。
+     *
+     * <p>任务身份一路传到 {@link PermissionApprover}，审批单上才有"是哪个任务在等"。
+     * 原来这里没有这个参数，审批中心只能显示一条孤零零的命令原文。
+     */
+    public AgentRun startRun(String sessionKey, String prompt, Long taskId, String taskNo) {
         AgentSession session = sessionMapper.selectByKey(sessionKey);
         if (session == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "会话不存在");
@@ -326,9 +336,36 @@ public class AgentExecutionService {
         sessionMapper.updateStatus(session.getId(), AgentSession.STATUS_BUSY, null);
 
         RunContext ctx = new RunContext(run, session, normalisedRoot(session.getCwd()));
+        ctx.bindTask(taskId, taskNo);
         active.put(run.getId(), ctx);
         executor.submit(() -> execute(ctx));
         return run;
+    }
+
+    /**
+     * 这一轮执行是不是被审批挂起了？
+     *
+     * @return 挂起时的审批单号；没挂起（或记录已被清理）返回 {@code null}
+     *
+     * <p>查的是库而不是内存里的 RunContext：Agent 拿到 cancelled 后几秒就收尾，
+     * 上下文已经出表，而调度器两秒轮询一次，很可能正好错过那几秒。
+     * 落库的单号不会错过，这也是它能被信任的原因。
+     */
+    public String pendingApprovalOf(Long runId) {
+        if (runId == null) {
+            return null;
+        }
+        RunContext ctx = active.get(runId);
+        if (ctx != null && ctx.pendingApprovalNo != null) {
+            return ctx.pendingApprovalNo;
+        }
+        try {
+            String no = runMapper.selectPendingApproval(runId);
+            return no == null || no.isBlank() ? null : no;
+        } catch (RuntimeException e) {
+            log.debug("查 run {} 的挂起审批单失败：{}", runId, e.getMessage());
+            return null;
+        }
     }
 
     /** 取消执行：发 session/cancel，等 Agent 自己收尾（比强杀进程干净，能拿到部分结果）。 */
@@ -577,10 +614,24 @@ public class AgentExecutionService {
                         if (approver != null) {
                             var v = approver.decide(params, root,
                                     ctx == null || ctx.run == null ? null : ctx.run.getId(),
-                                    ctx == null || ctx.session == null ? null : ctx.session.getAgentKey());
+                                    ctx == null || ctx.session == null ? null : ctx.session.getAgentKey(),
+                                    ctx == null ? null : ctx.taskId,
+                                    ctx == null ? null : ctx.taskNo);
                             allowed = v.allowed();
                             reason = v.reason();
                             pendingRef = v.pending();
+                            // 挂起单号先落库再回话。
+                            // 顺序很重要：Agent 拿到 cancelled 后几秒内就收尾，
+                            // run 进终态、上下文出表；调度器两秒轮询一次，
+                            // 全靠内存标记会有窗口漏掉，表现是"在等审批"被误判成"没跑成"。
+                            if (pendingRef != null && ctx != null && ctx.run != null) {
+                                ctx.pendingApprovalNo = pendingRef;
+                                try {
+                                    runMapper.setPendingApproval(ctx.run.getId(), pendingRef);
+                                } catch (RuntimeException e) {
+                                    log.warn("记录 run {} 的挂起审批单失败：{}", ctx.run.getId(), e.getMessage());
+                                }
+                            }
                         } else {
                             PermissionPolicy.Decision d = permissionPolicy.decide(params, root);
                             permissionPolicy.auditLog(root, "request_permission", d);
@@ -753,6 +804,17 @@ public class AgentExecutionService {
         final AgentRun run;
         final AgentSession session;
         final String root;
+        /**
+         * 这次执行属于哪个任务，手工在控制台跑的执行没有任务，为 null。
+         *
+         * <p>由 {@code TaskDispatcher} 在 {@code createSession} 之后回填：
+         * 建会话时还不知道 runId，建 run 时又已经过了绑定的时机，
+         * 所以做成可变字段而不是构造参数。
+         */
+        volatile Long taskId;
+        volatile String taskNo;
+        /** 本轮的挂起审批单号，写库的同时留一份在内存，省掉调度器那一次查库。 */
+        volatile String pendingApprovalNo;
         final AtomicInteger seq = new AtomicInteger(0);
         final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
         /** 剥离 Agent 启动噪音；每 run 一个实例，流式回调是顺序的，无需同步。 */
@@ -763,6 +825,11 @@ public class AgentExecutionService {
             this.run = run;
             this.session = session;
             this.root = root;
+        }
+
+        void bindTask(Long taskId, String taskNo) {
+            this.taskId = taskId;
+            this.taskNo = taskNo;
         }
 
         void log(String kind, String content) {

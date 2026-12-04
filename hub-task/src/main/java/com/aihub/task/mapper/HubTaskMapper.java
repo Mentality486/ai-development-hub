@@ -58,6 +58,28 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
                                         @Param("limit") int limit);
 
     /**
+     * 未绑定系统账号的人能看到的任务：只有 {@code user_id IS NULL} 那些。
+     *
+     * <p><b>为什么不复用 {@link #selectRecentForUser}</b>：它的条件是
+     * {@code user_id = #{userId} OR user_id IS NULL}，传 null 进去会变成
+     * {@code user_id = NULL}（SQL 里永不成立），只剩 {@code IS NULL} 那一半 ——
+     * 看起来"恰好"是对的，但这是巧合，不是设计。写清楚更好。
+     *
+     * <p><b>为什么微信查询要走这一条</b>：体检报告 S3 记的是同一个坑的另一面 ——
+     * 原来 {@code answerQuery} 调的是 {@code taskService.list(null, 5)}，
+     * 也就是"全量最近 5 条"。任何一个白名单用户问一句"任务怎么样"，
+     * 看到的都是<b>所有人</b>的任务标题。白名单只解决了"谁能说话"，
+     * 没解决"能看见什么"。
+     */
+    @Select("SELECT * FROM hub_task WHERE user_id IS NULL ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectRecentUnbound(@Param("limit") int limit);
+
+    @Select("SELECT * FROM hub_task WHERE status = #{status} AND user_id IS NULL "
+            + "ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectByStatusUnbound(@Param("status") String status,
+                                        @Param("limit") int limit);
+
+    /**
      * 插入后按自增主键回填对外编号。
      *
      * <p>与 agent_run 同因：内存计数器重启即归零，必然撞 uk_task_no。
@@ -101,6 +123,24 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
      */
     @Select("SELECT * FROM hub_task WHERE status IN ('ANALYZING','RUNNING','VERIFYING')")
     List<HubTask> selectInFlight();
+
+    /**
+     * 记下/清空"正在等哪张审批单"。
+     *
+     * <p>用显式 SQL 而不是 {@code updateById}：后者跳过 null 值，
+     * 于是"把单号清空"这个动作永远写不进库 —— 批复之后任务会一直被当成还在等。
+     */
+    @Update("UPDATE hub_task SET pending_approval_no = #{no}, updated_at = NOW(3) WHERE id = #{id}")
+    int setPendingApproval(@Param("id") Long id, @Param("no") String no);
+
+    /**
+     * 所有还在等审批的任务。
+     *
+     * <p>不看 status 而看单号是否非空：挂起瞬间任务可能还停在 RUNNING（状态迁移
+     * 与写单号是两条语句），只看 WAITING_APPROVAL 会漏掉这一小段时间里的任务。
+     */
+    @Select("SELECT * FROM hub_task WHERE pending_approval_no IS NOT NULL ORDER BY id ASC")
+    List<HubTask> selectAwaitingApproval();
 
     /**
      * 把这个账号发起的任务标记为"发起人已删除"。
@@ -165,9 +205,48 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     /** 各状态计数，供 Dashboard 与任务列表页顶部汇总。 */
     @Select("SELECT status, COUNT(*) AS c FROM hub_task GROUP BY status")
     List<java.util.Map<String, Object>> countByStatus();
+
+    /**
+     * 某人可见口径的计数。
+     *
+     * <p>可见性判据必须和 {@link #selectRecentForUser} 完全一致（
+     * {@code user_id = 我 OR user_id IS NULL}），否则会出现"列表里 3 条、
+     * 上面写着共 12 条"这种自相矛盾的页面。
+     */
+    @Select("SELECT status, COUNT(*) AS c FROM hub_task "
+            + "WHERE (user_id = #{userId} OR user_id IS NULL) GROUP BY status")
+    List<java.util.Map<String, Object>> countByStatusForUser(@Param("userId") Long userId);
+
+    @Select("SELECT status, COUNT(*) AS c FROM hub_task WHERE user_id IS NULL GROUP BY status")
+    List<java.util.Map<String, Object>> countByStatusUnbound();
+
     @Select("SELECT COUNT(*) FROM hub_task WHERE status = 'RUNNING'")
     int countRunning();
 
+    @Select("SELECT COUNT(*) FROM hub_task WHERE status = 'RUNNING' "
+            + "AND (user_id = #{userId} OR user_id IS NULL)")
+    int countRunningForUser(@Param("userId") Long userId);
+
+    @Select("SELECT COUNT(*) FROM hub_task WHERE status = 'RUNNING' AND user_id IS NULL")
+    int countRunningUnbound();
+
     @Select("SELECT COUNT(*) FROM hub_task WHERE DATE(created_at) = CURDATE()")
     int countToday();
+
+    @Select("SELECT COUNT(*) FROM hub_task WHERE DATE(created_at) = CURDATE() "
+            + "AND (user_id = #{userId} OR user_id IS NULL)")
+    int countTodayForUser(@Param("userId") Long userId);
+
+    @Select("SELECT COUNT(*) FROM hub_task WHERE DATE(created_at) = CURDATE() AND user_id IS NULL")
+    int countTodayUnbound();
+
+    /**
+     * 取消前查一眼归属。
+     *
+     * <p>单独写而不是复用 {@code selectByNo} 再在 Java 里判断：取消是不可逆动作，
+     * 判据写在 SQL 里，调用方就没法"先查到再忘记判"。
+     */
+    @Select("SELECT COUNT(*) FROM hub_task WHERE task_no = #{taskNo} "
+            + "AND (user_id = #{userId} OR user_id IS NULL)")
+    int countVisibleByNo(@Param("taskNo") String taskNo, @Param("userId") Long userId);
 }

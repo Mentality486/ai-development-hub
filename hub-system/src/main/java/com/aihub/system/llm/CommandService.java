@@ -46,6 +46,16 @@ public class CommandService {
     /** 每轮送进模型的历史条数。太长会让 token 成本线性上涨，而且早期上下文信噪比很低。 */
     private static final int HISTORY_LIMIT = 20;
 
+    /**
+     * 一次对话里最多跑几轮工具。
+     *
+     * <p>4 轮不是拍脑袋：实测「查天气」1 轮足够（直接调 weather）；
+     * 「查某个报错怎么解」典型是 搜索 → 抓正文 → 作答，3 轮；
+     * 再复杂就该派 Agent 去跑，而不是让小明在这里无限搜。
+     * 设上限的真正目的是防死循环 —— 网页抓不到时模型会反复重试同一个地址。
+     */
+    private static final int MAX_TOOL_TURNS = 4;
+
     /** 最多缓存多少个会话的最近历史。只为省一次查询，不是真源。 */
     private static final int SESSION_LIMIT = 200;
 
@@ -85,6 +95,25 @@ public class CommandService {
     private final MemoryExtractor memoryExtractor;
 
     /**
+     * 小明的工具箱。用 {@code ObjectProvider} 而不是直接注入，理由同 memoryWriter：
+     * 它自己（{@code AgentToolBox}）在 hub-system 里、而派活工具在 hub-channel 里，
+     * 直接注入在单测环境（只跑 hub-system）下会起不来。
+     *
+     * <p><b>可以为 null</b>：为 null 时对话完全走老路，不带工具 ——
+     * 这是刻意的降级，不是遗漏。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.ToolBox> toolBox;
+
+    /**
+     * 规则判不准时问一次模型。
+     *
+     * <p>用 ObjectProvider 而不是直接注入：单测里大量的 {@code new CommandService(...)}
+     * 只关心规则判定，没有这个 bean；直接注入会让那些用例起不来。
+     * 为 null 时等同于「关掉」，一切按规则走。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.aihub.system.llm.IntentJudge> intentJudge;
+
+    /**
      * sessionKey → 最近的历史（读缓存）。
      *
      * <p>写的时候同步更新，读的时候先看这里。<b>任何时候都可以把它清空</b> ——
@@ -108,7 +137,15 @@ public class CommandService {
                           LlmUsageRecorder usageRecorder,
                           com.aihub.system.conversation.ConversationService conversation,
                           org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter> memoryWriter) {
-        this(llmClient, identityService, usageRecorder, conversation, memoryWriter, null);
+        this(llmClient, identityService, usageRecorder, conversation, memoryWriter, null, null, null);
+    }
+
+    public CommandService(LlmClient llmClient, IdentityService identityService,
+                          LlmUsageRecorder usageRecorder,
+                          com.aihub.system.conversation.ConversationService conversation,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter> memoryWriter,
+                          MemoryExtractor memoryExtractor) {
+        this(llmClient, identityService, usageRecorder, conversation, memoryWriter, memoryExtractor, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -116,13 +153,17 @@ public class CommandService {
                           LlmUsageRecorder usageRecorder,
                           com.aihub.system.conversation.ConversationService conversation,
                           org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter> memoryWriter,
-                          MemoryExtractor memoryExtractor) {
+                          MemoryExtractor memoryExtractor,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.system.llm.IntentJudge> intentJudge,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.ToolBox> toolBox) {
         this.llmClient = llmClient;
         this.identityService = identityService;
         this.usageRecorder = usageRecorder;
         this.conversation = conversation;
         this.memoryWriter = memoryWriter;
         this.memoryExtractor = memoryExtractor;
+        this.intentJudge = intentJudge;
+        this.toolBox = toolBox;
     }
 
     /**
@@ -131,7 +172,12 @@ public class CommandService {
      * <p>为什么先做规则判定而不是全都丢给模型：
      * 规则能判的场景（"查任务""列 Agent"）用模型判是浪费，
      * 而且模型偶尔会把明确的命令判成闲聊，用户会觉得"它没听懂"。
-     * 规则命中不了的再交给模型，这样又快又稳。
+     * 规则命中不了的再交给模型 —— 那条路在 {@link #detectSmart}，
+     * 本方法只是其中的<b>规则一半</b>，纯字符串判定、不碰网络。
+     *
+     * <p><b>曾经这里写着"规则命中不了的再交给模型"，而本方法里根本没有模型调用</b>
+     * （体检报告 S6 记的就是这条：注释承诺了不存在的功能，于是大家都以为兜底已经有了）。
+     * 现在把话说清楚：要兜底请调 {@link #detectSmart}。
      */
     public enum Intent {
         CHAT,          // 闲聊、问答
@@ -178,6 +224,19 @@ public class CommandService {
             // 但逐个词穷举永远漏 —— 所以下面还有一条按"动词 + 文件"判断的兜底规则。
             "加一行", "追加", "插入", "改成", "换成", "补上", "去掉", "删掉", "挪到", "移到"
     };
+
+    /**
+     * {@link #WORK_HINTS} 里<b>同时是疑问词</b>的那几个。
+     *
+     * <p>「编译」「测试」既可以是"去编译一下"，也可以是"为什么编译不过"；
+     * 「检查一下」「分析一下」「排查」同理。它们单独命中时不足以判定要动手，
+     * 所以单独列出来 —— 命中这些词时判成 CREATE_TASK，但要交给模型复核一遍
+     * （见 {@code detectSmart}）。体检报告 S6 记录的就是这一类：
+     * 「为什么编译不过」被判成派活，白开 worktree、白跑一次编译。
+     */
+    private static final java.util.Set<String> WEAK_WORK_HINTS = java.util.Set.of(
+            "检查一下", "分析一下", "跑一下", "编译", "测试", "部署",
+            "找一下", "查找", "定位", "排查");
 
     /**
      * 状态词：出现说明用户在问"现在怎么样了"。
@@ -258,6 +317,134 @@ public class CommandService {
         }
         // 看不出要干活，就当聊天
         return new IntentResult(Intent.CHAT, "没有动作词，按对话处理", t);
+    }
+
+    /**
+     * 规则判不准时会「暗示要干活」的软信号。
+     *
+     * <p>这些词不在 {@link #WORK_HINTS} 里（它们单独出现太模糊），
+     * 但一旦出现，说明这句话<b>可能</b>是派活，只是没用到表里的词：
+     * 「看看 pms 最近有什么<b>改动</b>」「<b>那个 bug</b> 再看一下」
+     * 「<b>继续</b>刚才那个」「第一个<b>问题</b>修一下」。
+     *
+     * <p>体检实测（{@code docs/系统体检报告.md} 的 S6）：这类句子全部被判成
+     * CHAT，于是回一段闲聊、什么也没做 —— 用户以为派下去了。
+     * 静默吞掉比明确失败难受得多。
+     */
+    private static final String[] SOFT_WORK_HINTS = {
+            "修一下", "修掉", "修了", "重做", "重新做", "接着改", "继续改",
+            "那个 bug", "那个bug", "这个 bug", "这个bug", "空指针", "报错", "异常了",
+            "跑一遍", "重新跑", "再看一下", "过一遍", "改动"
+    };
+
+    /**
+     * 规则判不准时会「暗示在问事实」的软信号。
+     *
+     * <p>与 {@link #SOFT_WORK_HINTS} 相对：「<b>什么情况</b>」「<b>进展</b>」
+     * 这类问法没用到 {@link #STATUS_HINTS} 里的词，但显然是在问状态。
+     */
+    private static final String[] SOFT_QUERY_HINTS = {
+            "什么情况", "进展", "怎么样了", "变了吗", "影响", "具体情况", "跑完没", "跑完了吗"
+    };
+
+    /**
+     * 规则 + 模型复核的意图判定。生产入口用这个，{@link #detect} 只留给单测与解释用途。
+     *
+     * <p><b>为什么不全交给模型</b>：明确的命令（「把登录接口的返回改一下」）
+     * 由规则判又快又稳还不花钱；而模型偶尔会把明确命令判成闲聊。
+     * 所以只有规则<b>真的犹豫</b>时才问一次 —— 见 {@link #isAmbiguous}。
+     *
+     * <p><b>失败一律保持规则结果</b>：判定是锦上添花，模型超时/没配额
+     * 不该让一句话发不出去。
+     */
+    public IntentResult detectSmart(String text) {
+        IntentResult base = detect(text);
+        IntentResult refined = refine(base, text);
+        return refined == null ? base : refined;
+    }
+
+    /**
+     * 对规则结果做一次复核。不确定或复核失败时原样返回。
+     *
+     * <p>单独成方法而不是塞进 {@link #detectSmart}：调用方（{@code ChannelTaskRouter}）
+     * 需要对 mock 友好 —— 单测里 {@code detectSmart} 返回 null 时能干净地退回 {@code detect}。
+     */
+    public IntentResult refine(IntentResult base, String text) {
+        if (base == null || intentJudge == null) {
+            return base;
+        }
+        String hint = ambiguousHint(base, text);
+        if (hint == null) {
+            return base;
+        }
+        com.aihub.system.llm.IntentJudge judge = intentJudge.getIfAvailable();
+        if (judge == null || !judge.enabled()) {
+            return base;
+        }
+        HubIdentity id = resolveIdentity(null);
+        String provider = id == null ? null : id.getLlmProvider();
+        String model = id == null ? null : id.getLlmModel();
+        String picked = judge.judge(provider, model, text);
+        if (picked == null) {
+            return base;
+        }
+        Intent want = switch (picked) {
+            case com.aihub.system.llm.IntentJudge.CREATE_TASK -> Intent.CREATE_TASK;
+            case com.aihub.system.llm.IntentJudge.QUERY -> Intent.QUERY;
+            default -> Intent.CHAT;
+        };
+        if (want == base.intent()) {
+            return base;
+        }
+        log.info("意图复核推翻了规则：规则说了「{}」({})，模型判为 {} —— 原话：{}",
+                base.intent(), base.reason(), want, text);
+        return new IntentResult(want,
+                "模型复核：" + base.reason() + " 原判 " + base.intent() + "，模型判为 " + want,
+                base.extracted());
+    }
+
+    /**
+     * 这句话的规则判定值不值得再问一次模型。
+     *
+     * @return 命中的软信号（仅用于日志），不值得复核时返回 null
+     */
+    private static String ambiguousHint(IntentResult base, String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String t = text.trim();
+        switch (base.intent()) {
+            case CREATE_TASK -> {
+                // 只有「靠弱动作词判出来的建任务」才可疑：
+                // 「为什么编译不过」里的「编译」就是这一类。
+                // 靠文件+动词判出来的（「在 README.md 末尾加一行」）不动 —— 两个条件同时成立已经够硬。
+                String reason = base.reason() == null ? "" : base.reason();
+                if (reason.startsWith("命中动作词：")) {
+                    String hit = reason.substring("命中动作词：".length()).trim();
+                    if (WEAK_WORK_HINTS.contains(hit)) {
+                        return hit;
+                    }
+                }
+                return null;
+            }
+            case CHAT -> {
+                for (String h : SOFT_WORK_HINTS) {
+                    if (t.contains(h)) {
+                        return h;
+                    }
+                }
+                // 疑问句式又问的是状态，也可能是 QUERY 而不是闲聊
+                for (String h : SOFT_QUERY_HINTS) {
+                    if (t.contains(h)) {
+                        return h;
+                    }
+                }
+                return null;
+            }
+            default -> {
+                return null;
+            }
+        }
     }
 
     /** 常见的代码/文档文件后缀。命中即认为用户在指某个具体文件。 */
@@ -350,9 +537,9 @@ public class CommandService {
         String reply;
         long started = System.currentTimeMillis();
         try {
-            LlmClient.Result r = llmClient.chatStream(provider, model, messages, null, 0.7, onDelta);
+            LlmClient.Result r = runWithTools(provider, model, messages, true, onDelta,
+                    LlmUsage.SCENE_STREAM, userId, projectId, sessionKey);
             reply = r.content();
-            usageRecorder.success(LlmUsage.SCENE_STREAM, userId, projectId, sessionKey, r);
             conversation.appendAssistant(conv, reply, r.promptTokens(), r.completionTokens());
         } catch (RuntimeException e) {
             // 失败也要记账：上游可能已经算了一半再断，那笔钱是真花了的。
@@ -365,6 +552,285 @@ public class CommandService {
         // 答完了再惦记别的：这一句有没有长期价值，交给后台判断
         settle(provider, model, userKey, userText, reply);
         return reply;
+    }
+
+    /**
+     * 跑一轮对话，允许模型中途调用工具。
+     *
+     * <p><b>这就是"小明终于有手了"的地方</b>。在此之前，用户问天气它只能说
+     * "我没有联网能力"，问项目进度它只能说"我这个会话里没有这个项目的状态" ——
+     * 不是它不想答，是它手里一个工具都没有，提示词里写着"不许编造"，
+     * 于是只能如实承认不知道。
+     *
+     * <p><b>为什么要循环而不是调一次</b>：模型很少一次就用对工具。实测它会先搜
+     * "常州明天天气预报"、拿到摘要觉得不够具体、再抓一个网页看正文，
+     * 有时候还要搜第二次换个说法。每多一轮都是"模型要调工具 → 我们执行 →
+     * 结果喂回去"这样一个来回。
+     *
+     * <p><b>为什么轮数上限是 4</b>：不是怕慢，是防死循环 —— 网页抓不到时模型
+     * 可能反复重试同一个地址。4 轮到顶之后强制用非工具模式再问一次，
+     * 逼它基于已有信息作答，而不是抛一个"工具调用次数超限"给用户。
+     *
+     * <p><b>流式的处理方式</b>：正文照常边收边推（用户立刻看到字在动）。
+     * 但如果这一轮模型其实是要调工具（{@code content} 为空、只有 tool_calls），
+     * 就什么都不会推出去 —— 这正是我们希望的行为。工具结果回填后再流式生成最终回答，
+     * 那时用户看到的就是"思考了一下然后开始说"，中间的搜索过程不必展示。
+     *
+     * @param stream 是否流式。工具轮一律非流式（arguments 是分片拼的，边收边跑等于拿半截 JSON）
+     */
+    private LlmClient.Result runWithTools(String provider, String model, List<LlmClient.Msg> messages,
+                                          boolean stream, java.util.function.Consumer<String> onDelta,
+                                          String scene, Long userId, Long projectId, String sessionKey) {
+        List<com.aihub.common.ToolBox.ToolSpec> specs = toolSpecs();
+        if (specs.isEmpty()) {
+            // 没有工具就完全走老路：行为、日志、用量口径都和改造前一致
+            LlmClient.Result r = stream
+                    ? llmClient.chatStream(provider, model, messages, null, 0.7, onDelta)
+                    : llmClient.chat(provider, model, messages, null, 0.7);
+            usageRecorder.success(scene, userId, projectId, sessionKey, r);
+            return r;
+        }
+
+        List<LlmClient.ToolSpec> llmSpecs = new ArrayList<>();
+        for (com.aihub.common.ToolBox.ToolSpec s : specs) {
+            llmSpecs.add(new LlmClient.ToolSpec(s.name(), s.description(), s.parametersJson()));
+        }
+
+        // 让工具知道"谁在问、问的是哪个项目"。
+        // dispatch_agent 必须知道发起人才能决定权限与任务归属，而这个信息
+        // 模型既不该、也不可能提供。用完必须在 finally 里清 ——
+        // 线程池会复用线程，残留的身份会让下一个用户拿到上一个人的项目。
+        com.aihub.common.ToolContext.set(userId, projectId, sessionKey);
+        // 流式时必须边走边挡伪 XML：实测模型会把 <tool_calls> 直接写进正文，
+        // 那些字已经推到用户屏幕上了，事后再从返回值里删是删不掉的 —— 用户已经看见了。
+        ToolMarkupFilter filter = stream && onDelta != null ? new ToolMarkupFilter(onDelta) : null;
+        java.util.function.Consumer<String> delta = filter == null ? onDelta : filter;
+        try {
+            return runToolLoop(provider, model, messages, stream, delta, scene,
+                    userId, projectId, sessionKey, llmSpecs);
+        } finally {
+            if (filter != null) {
+                // 收尾：把压在缓冲区里的尾巴吐出去。
+                // 少了这一步，回答的最后几个字（正好落在"可能是半个标记"的判定里）
+                // 会永久丢失 —— 表现为回答被截断，且不会报任何错。
+                filter.flush();
+            }
+            com.aihub.common.ToolContext.clear();
+        }
+    }
+
+    /**
+     * 流式过滤：一旦看到工具标记的开头，就停止转发，直到标记结束。
+     *
+     * <p>为什么不能等收完再过滤：前端是逐字渲染的，伪 XML 到达时就上屏了。
+     * 这里只做"截断"，不做"改写" —— 用户看到的是干净的半句话，
+     * 而不是半句话后面跟着一串 {@code <parameter name="url">}。
+     *
+     * <p>难点是标记可能被切成多个 chunk（{@code "<tool_"} + {@code "calls>"}），
+     * 所以要保留一个尾巴缓冲区，确认不是标记开头才放行。
+     */
+    private static final class ToolMarkupFilter implements java.util.function.Consumer<String> {
+        /** 可能是标记开头的字符；不足这么长就压着不放。 */
+        private static final String OPEN = "<tool_calls";
+        private final java.util.function.Consumer<String> sink;
+        /** 标记开始前的待发文本（用来判断末尾是不是半个标记）。 */
+        private final StringBuilder pending = new StringBuilder();
+        /** 已经进入标记内部：丢弃一切，直到看到结束标记。 */
+        private boolean inside;
+        /** inside 状态下用来匹配结束标记的窗口。 */
+        private final StringBuilder closing = new StringBuilder();
+
+        ToolMarkupFilter(java.util.function.Consumer<String> sink) {
+            this.sink = sink;
+        }
+
+        @Override
+        public void accept(String piece) {
+            if (piece == null || piece.isEmpty()) {
+                return;
+            }
+            if (inside) {
+                closing.append(piece);
+                if (closing.indexOf("</tool_calls>") >= 0) {
+                    inside = false;
+                    closing.setLength(0);
+                } else if (closing.length() > 64) {
+                    // 只留够匹配的窗口，别无限涨
+                    closing.delete(0, closing.length() - 64);
+                }
+                return;
+            }
+            pending.append(piece);
+            String text = pending.toString();
+            int at = text.indexOf(OPEN);
+            if (at >= 0) {
+                // 标记前面的正文照常发出去，标记本身丢掉
+                if (at > 0) {
+                    sink.accept(text.substring(0, at));
+                }
+                pending.setLength(0);
+                inside = true;
+                closing.setLength(0);
+                return;
+            }
+            // 末尾可能是半个 "<tool_calls"：留着等下一片，其余的立刻发
+            int keep = 0;
+            for (int n = Math.min(OPEN.length() - 1, text.length()); n > 0; n--) {
+                if (OPEN.startsWith(text.substring(text.length() - n))) {
+                    keep = n;
+                    break;
+                }
+            }
+            int cut = text.length() - keep;
+            if (cut > 0) {
+                sink.accept(text.substring(0, cut));
+                pending.delete(0, cut);
+            }
+        }
+
+        /** 流结束时把缓冲区剩下的发出去。没进标记的尾巴是真内容，不能吞。 */
+        void flush() {
+            if (!inside && pending.length() > 0) {
+                sink.accept(pending.toString());
+                pending.setLength(0);
+            }
+        }
+    }
+
+    private LlmClient.Result runToolLoop(String provider, String model, List<LlmClient.Msg> messages,
+                                         boolean stream, java.util.function.Consumer<String> onDelta,
+                                         String scene, Long userId, Long projectId, String sessionKey,
+                                         List<LlmClient.ToolSpec> llmSpecs) {
+        // 工作副本：工具轮会往里追加 assistant(tool_calls) 与 tool(result)
+        List<LlmClient.Msg> work = new ArrayList<>(messages);
+        LlmClient.Result last = null;
+        for (int turn = 0; turn < MAX_TOOL_TURNS; turn++) {
+            // 最后一轮不再给工具：逼模型基于已拿到的信息作答，
+            // 而不是无限要求"再搜一次"
+            boolean offerTools = turn < MAX_TOOL_TURNS - 1;
+            List<LlmClient.ToolSpec> offer = offerTools ? llmSpecs : null;
+
+            LlmClient.Turn t;
+            if (stream && turn == 0) {
+                // 第一轮用流式：绝大多数对话根本不会调工具，
+                // 一上来就非流式会让所有普通聊天都变慢，这是不能接受的退化
+                t = llmClient.chatStreamTools(provider, model, work, offer, null, 0.7, onDelta);
+            } else {
+                t = llmClient.chatTools(provider, model, work, offer, null, 0.7);
+            }
+            usageRecorder.success(scene, userId, projectId, sessionKey, t.result());
+            last = t.result();
+
+            if (!t.wantsTools()) {
+                // 模型自己认为答完了。但它可能把"我还想调工具"写成了正文 ——
+                // 最后一轮 offer=null 时没有真正的工具通道，模型会照着提示词里
+                // 描述的格式吐出 <tool_calls><invoke ...></invoke></tool_calls>。
+                // 那段东西绝不能进聊天窗口，所以这里也要过一遍 scrub。
+                String content = scrubToolMarkup(t.result().content());
+                boolean scrubbed = !content.equals(t.result().content() == null ? "" : t.result().content());
+                if (stream && turn > 0 && onDelta != null && !content.isBlank() && !scrubbed) {
+                    // 前面几轮是工具轮（非流式），最终这段答案要补给前端，
+                    // 否则用户只看到"思考中"然后突然结束。
+                    // 被 scrub 过的内容不补推：流式那一段已经推过伪 XML 了，
+                    // 再补推一遍等于让用户看两次。
+                    onDelta.accept(content);
+                }
+                if (scrubbed) {
+                    return new LlmClient.Result(content, t.result().provider(), t.result().model(),
+                            t.result().promptTokens(), t.result().completionTokens(),
+                            t.result().cachedTokens(), t.result().durationMs());
+                }
+                return last;
+            }
+
+            // 把模型这一轮的"我要调工具"原样记进历史，再逐条回填结果。
+            // 少了 assistant 这条，下一轮的 tool 消息在上游看来没有归属，直接 400。
+            work.add(LlmClient.Msg.assistantToolCalls(
+                    t.result().content() == null ? "" : t.result().content(), t.toolCalls()));
+            for (LlmClient.ToolCall c : t.toolCalls()) {
+                String out = executeTool(c.name(), c.arguments());
+                work.add(LlmClient.Msg.toolResult(c.id(), out));
+            }
+        }
+        // 轮数用尽：不抛错，把最后一次的内容给用户。可能是空的 ——
+        // 那就说明模型一直在要工具却始终没给出答案，如实告诉用户比假装成功好。
+        String fallback = scrubToolMarkup(last == null ? "" : last.content());
+        if (fallback.isBlank()) {
+            fallback = "我反复查了几次都没拿到能回答你的信息。换个说法，或者直接告诉我具体网址/项目名，我再试。";
+        }
+        if (stream && onDelta != null) {
+            onDelta.accept(fallback);
+        }
+        return new LlmClient.Result(fallback,
+                last == null ? provider : last.provider(),
+                last == null ? model : last.model(),
+                last == null ? 0 : last.promptTokens(),
+                last == null ? 0 : last.completionTokens(),
+                last == null ? 0 : last.cachedTokens(),
+                last == null ? 0 : last.durationMs());
+    }
+
+    /**
+     * 刮掉模型模仿工具调用格式吐出来的伪 XML。
+     *
+     * <p>实测：工具轮数用尽、而最后一轮仍然不带工具时，模型会把"我还想调工具"
+     * 这件事<b>写成正文</b>推给用户，样子是：
+     * <pre>
+     * &lt;tool_calls&gt;
+     * &lt;invoke name="fetch_url"&gt;
+     * &lt;parameter name="url"&gt;https://wttr.in/...&lt;/parameter&gt;
+     * &lt;/invoke&gt;
+     * &lt;/tool_calls&gt;
+     * </pre>
+     * 用户在聊天窗口里看到的就是这坨东西。它不是模型坏了 —— 它照着提示词里
+     * 描述的工具格式在"假装调用"，因为真实通道已经关了。
+     *
+     * <p>处理方式：整段 &lt;tool_calls&gt;…&lt;/tool_calls&gt; 删掉；
+     * 如果删完什么都不剩，就换成一句人话。
+     */
+    private static String scrubToolMarkup(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String cleaned = text
+                .replaceAll("(?s)<tool_calls>.*?</tool_calls>", "")
+                .replaceAll("(?s)<invoke\\s+name=.*?</invoke>", "")
+                .replaceAll("(?s)<parameter\\s+name=.*?</parameter>", "")
+                .replaceAll("(?m)^\\s*</?(tool_calls|invoke|parameter)[^>]*>\\s*$", "")
+                .trim();
+        if (cleaned.isBlank()) {
+            return "我查了几次，还是没拿到能直接回答你的信息。换个说法，或者给我一个具体网址，我再试一次。";
+        }
+        return cleaned;
+    }
+
+    /** 当前可用的工具声明。toolBox 为空（单测、或配置关掉）时返回空列表，走老路。 */    private List<com.aihub.common.ToolBox.ToolSpec> toolSpecs() {
+        com.aihub.common.ToolBox b = toolBox == null ? null : toolBox.getIfAvailable();
+        if (b == null) {
+            return List.of();
+        }
+        try {
+            List<com.aihub.common.ToolBox.ToolSpec> l = b.tools();
+            return l == null ? List.of() : l;
+        } catch (RuntimeException e) {
+            log.warn("取工具清单失败，本次不带工具：{}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 执行一次工具调用。失败也返回文字 —— 模型要看到原因才知道下一步怎么走。 */
+    private String executeTool(String name, String arguments) {
+        com.aihub.common.ToolBox b = toolBox == null ? null : toolBox.getIfAvailable();
+        if (b == null) {
+            return "这个环境没有可用的工具。";
+        }
+        try {
+            String out = b.execute(name, arguments);
+            return out == null || out.isBlank() ? "（工具没有返回内容）" : out;
+        } catch (RuntimeException e) {
+            log.warn("工具 {} 执行失败：{}", name, e.getMessage());
+            return "工具「" + name + "」执行失败：" + e.getMessage();
+        }
     }
 
     /**
@@ -519,11 +985,24 @@ public class CommandService {
      * 也能说话，比让整个对话 500 要好 —— 但要 warn，因为那说明库里没身份。
      */
     private HubIdentity resolveIdentity(Long userId) {
+        if (identityService == null) {
+            // 单测里只测规则/复核逻辑，身份服务传的是 null。
+            // 没有它时按「用默认 provider/model」处理，别在这里炸掉整条消息。
+            return null;
+        }
         try {
             return userId == null ? identityService.current() : identityService.forUser(userId);
         } catch (RuntimeException e) {
             log.warn("取用户 {} 的 AI 身份失败，退回兜底身份：{}", userId, e.getMessage());
-            return identityService.current();
+            // 兜底本身也可能失败（连兜底身份都读不出来）——
+            // 原来这里直接再抛一次，会把「意图复核」这种锦上添花的步骤
+            // 变成整条消息处理不掉的异常。
+            try {
+                return identityService.current();
+            } catch (RuntimeException again) {
+                log.warn("兜底身份也取不到，本次不带系统身份：{}", again.getMessage());
+                return null;
+            }
         }
     }
 
@@ -577,8 +1056,10 @@ public class CommandService {
         long started = System.currentTimeMillis();
         LlmClient.Result r;
         try {
-            r = llmClient.chat(provider, model, messages, null, 0.7);
-            usageRecorder.success(LlmUsage.SCENE_ONESHOT, userId, projectId, sessionKey, r);
+            // 微信这条链路也带工具：用户在这里问天气、问项目现状的频率一点不比网页低，
+            // 而且这里更没法"点个按钮去查" —— 它只会说一句"我没有这个能力"。
+            r = runWithTools(provider, model, messages, false, null,
+                    LlmUsage.SCENE_ONESHOT, userId, projectId, sessionKey);
             conversation.appendAssistant(conv, r.content(), r.promptTokens(), r.completionTokens());
         } catch (RuntimeException e) {
             usageRecorder.failure(LlmUsage.SCENE_ONESHOT, userId, projectId, sessionKey,

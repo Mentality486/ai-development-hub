@@ -50,6 +50,16 @@ public class SettingService {
     public static final String MEMORY_TOTAL_CHARS = SettingKeys.MEMORY_TOTAL_CHARS;
     public static final String MEMORY_AUTO_ENABLED = SettingKeys.MEMORY_AUTO_ENABLED;
     public static final String MEMORY_AUTO_MIN_CHARS = SettingKeys.MEMORY_AUTO_MIN_CHARS;
+    /**
+     * 意图复核开关。
+     *
+     * <p>读取方是 {@code hub-system} 的 {@code IntentJudge}，写入方是系统配置页。
+     * 这里再导出一次是为了让 {@code SettingController} 能统一走
+     * {@code SettingService.XXX} 这层门面，而不是每个控制器自己 import
+     * {@code SettingKeys} —— 两种写法混用久了，总有人写错一个键名然后
+     * 页面显示"已保存"而实际读的还是默认值。
+     */
+    public static final String INTENT_LLM_ENABLED = SettingKeys.INTENT_LLM_ENABLED;
 
     private static final List<String> WEIGHT_KEYS = List.of(
             W_CAPABILITY, W_SUCCESS, W_LOAD, W_PREFERENCE, W_COST);

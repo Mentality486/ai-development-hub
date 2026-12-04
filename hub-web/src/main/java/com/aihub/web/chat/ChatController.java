@@ -495,7 +495,7 @@ public class ChatController {
     /** 意图判定预览。不真正执行，只告诉用户"我理解你要干什么"。 */
     @PostMapping("/api/chat/intent")
     public R<Map<String, Object>> intent(@RequestBody Map<String, String> body) {
-        CommandService.IntentResult r = commandService.detect(body.get("text"));
+        CommandService.IntentResult r = commandService.detectSmart(body.get("text"));
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("intent", r.intent().name());
         m.put("reason", r.reason());

@@ -26,6 +26,13 @@ public class LlmUsage {
      */
     public static final String SCENE_REMEMBER = "remember";
 
+    /**
+     * 规则判不准时问模型「这句话要干什么」的那次调用。
+     *
+     * <p>同样单独记：它也是后台自发的，混进 stream/oneshot 会让账单对不上。
+     */
+    public static final String SCENE_INTENT = "intent";
+
     private Long id;
     private String provider;
     private String model;

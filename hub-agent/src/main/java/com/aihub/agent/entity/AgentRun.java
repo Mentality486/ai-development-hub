@@ -41,6 +41,15 @@ public class AgentRun {
     private Integer deletedLines;
     private String outOfBoundFiles;
 
+    /**
+     * 本轮在等哪张审批单，{@code null} 表示没在等。
+     *
+     * <p>落库而不是只记在内存：Agent 拿到 cancelled 后通常几秒内就结束本轮，
+     * run 立刻进终态、上下文出表。调度器两秒轮询一次，靠内存标记会有窗口漏掉，
+     * 表现是"明明在等审批，却被判成执行未成功"。
+     */
+    private String pendingApprovalNo;
+
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
     private Long durationMs;

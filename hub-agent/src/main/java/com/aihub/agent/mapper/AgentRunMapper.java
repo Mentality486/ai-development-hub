@@ -35,6 +35,19 @@ public interface AgentRunMapper extends BaseMapper<AgentRun> {
     int updateRunNo(@Param("id") Long id, @Param("runNo") String runNo);
 
     /**
+     * 记下本轮在等哪张审批单。
+     *
+     * <p>必须在回话之前落库：Agent 收到 cancelled 后几秒内就收尾，
+     * run 进终态、上下文出表，调度器两秒一次轮询很容易错过内存标记，
+     * 表现就是"在等审批的任务被判成执行未成功"。
+     */
+    @Update("UPDATE agent_run SET pending_approval_no = #{no}, updated_at = NOW(3) WHERE id = #{id}")
+    int setPendingApproval(@Param("id") Long id, @Param("no") String no);
+
+    @Select("SELECT pending_approval_no FROM agent_run WHERE id = #{id}")
+    String selectPendingApproval(@Param("id") Long id);
+
+    /**
      * 统计口径：成功/失败只算终态，取消与超时不算成功也不算失败。
      *
      * <p>参数必须整体以 {@code run.} 前缀引用：`#{inTok}` 这种别名 MyBatis 解析不出

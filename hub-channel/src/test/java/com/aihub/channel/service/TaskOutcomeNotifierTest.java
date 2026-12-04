@@ -51,7 +51,8 @@ class TaskOutcomeNotifierTest {
     private final ConversationService conversation = mock(ConversationService.class);
 
     private final TaskOutcomeNotifier notifier =
-            new TaskOutcomeNotifier(sessionMapper, channelMapper, credentialMapper, sendService, conversation);
+            new TaskOutcomeNotifier(sessionMapper, channelMapper, credentialMapper, sendService,
+                    conversation, new WebTaskLink());
 
     private static final String SESSION_KEY = "4f2a9c1e8b7d6a5f4c3e2b1a0f9e8d7c6b5a4f3e";
     private static final String EXTERNAL_USER = "o9cq80zrI0cKUi-0AcpOFYiPQKic@im.wechat";

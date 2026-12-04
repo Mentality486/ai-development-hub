@@ -73,7 +73,9 @@ public class SettingController {
                 "memoryTotalChars", settingService.intValue(SettingService.MEMORY_TOTAL_CHARS, 3000),
                 // 自动沉淀：表里存 1/0，这里回布尔，页面上直接是一个开关
                 "memoryAutoEnabled", settingService.boolValue(SettingService.MEMORY_AUTO_ENABLED, true),
-                "memoryAutoMinChars", settingService.intValue(SettingService.MEMORY_AUTO_MIN_CHARS, 12)));
+                "memoryAutoMinChars", settingService.intValue(SettingService.MEMORY_AUTO_MIN_CHARS, 12),
+                // 意图复核：同样是布尔项，回显"实际生效值"而不是表里的 '1'/'0'
+                "intentLlmEnabled", settingService.boolValue(SettingService.INTENT_LLM_ENABLED, true)));
         return R.ok(data);
     }
 
