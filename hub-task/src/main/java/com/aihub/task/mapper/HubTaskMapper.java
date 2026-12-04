@@ -147,6 +147,19 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     int setCommitSha(@Param("id") Long id, @Param("sha") String sha);
 
     /**
+     * 记下合并回默认分支的结果。
+     *
+     * <p>显式 SQL 而不是 {@code updateById}：合并失败时 {@code mergeSha} 是 null，
+     * 而 {@code updateById} 跳过 null 字段 —— 那会把"这次没合成"写成"没动过"，
+     * 两种含义完全不同（前者要人处理，后者只是没开开关）。
+     */
+    @Update("UPDATE hub_task SET merge_status = #{status}, merge_sha = #{sha}, "
+            + "merge_note = #{note}, merged_at = #{at}, updated_at = NOW(3) WHERE id = #{id}")
+    int setMergeResult(@Param("id") Long id, @Param("status") String status,
+                       @Param("sha") String sha, @Param("note") String note,
+                       @Param("at") java.time.LocalDateTime at);
+
+    /**
      * 记下"这个任务的工作区已经被回收"。
      *
      * <p>显式 SQL 是因为 {@code updateById} 跳过 null，而"回收过了"这个动作

@@ -95,8 +95,7 @@ class PermissionPolicyTest {
 
     @Test
     @DisplayName("工作区内构建/测试命令放行 —— 需求模块七列为默认允许")
-    void allowsBuildCommands() throws Exception {
-        for (String cmd : new String[]{
+    void allowsBuildCommands() throws Exception {        for (String cmd : new String[]{
                 "mvn -DskipTests compile",
                 "mvn test",
                 "npm run build",
@@ -254,5 +253,45 @@ class PermissionPolicyTest {
         assertEquals(3, PermissionPolicy.splitSegments("a && b; c").size());
         // 引号内的分隔符不算切点
         assertEquals(1, PermissionPolicy.splitSegments("grep 'a;b' x.txt").size());
+    }
+
+    /**
+     * 快进合并与 push 必须分档。
+     *
+     * <p>对应 TASK-10113 的真实死法：Agent 第一步就去
+     * {@code git merge --ff-only origin/v2.x} 同步上游，而修复前 merge 与 push
+     * 同为 PUBLISH —— 撞上审批、没人及时点、30 分钟过期，任务直接判失败，
+     * 一个字节的需求都没做。
+     */
+    @Test
+    @DisplayName("git merge --ff-only 不该按 push 挡：它只挪分支指针，不丢提交")
+    void allowsFastForwardMergeButStillFlagsIt() throws Exception {
+        JsonNode p = MAPPER.readTree("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"git merge --ff-only origin/v2.x"}}}
+                """.formatted());
+        PermissionPolicy.Decision d = policy.decide(p, ROOT);
+        // 仍然不是"随便跑"——它要批，但档位不能是出仓库那一档，
+        // 否则信任级别放行机制对它完全无效。
+        assertEquals(PermissionPolicy.Risk.LOCAL_INFRA, d.risk());
+    }
+
+    @Test
+    @DisplayName("普通 git merge 仍按高危处理：它会产生新提交、可能留冲突现场")
+    void stillBlocksPlainMerge() throws Exception {
+        JsonNode p = MAPPER.readTree("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"git merge origin/v2.x"}}}
+                """.formatted());
+        PermissionPolicy.Decision d = policy.decide(p, ROOT);
+        assertFalse(d.allowed());
+        assertEquals(PermissionPolicy.Risk.DESTRUCTIVE, d.risk());
+    }
+
+    @Test
+    @DisplayName("push 依然是出仓库那一档，不受 merge 改动影响")
+    void pushStaysPublish() throws Exception {
+        JsonNode p = MAPPER.readTree("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"git push origin main"}}}
+                """.formatted());
+        assertEquals(PermissionPolicy.Risk.PUBLISH, policy.decide(p, ROOT).risk());
     }
 }

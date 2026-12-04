@@ -442,7 +442,7 @@ public class PermissionPolicy {
             // 有子命令规则时：命中子命令即拦；子命令表为空时：只看开关
             if (subHit || (r.subcommands().isEmpty() && flagHit)) {
                 String rule = subHit ? lowerProgram + " " + hitSub : r.label();
-                return new Danger(rule, segment.trim(), ruleRisk(lowerProgram, hitSub, r.label()));
+                return new Danger(rule, segment.trim(), ruleRisk(lowerProgram, hitSub, r.label(), segment));
             }
         }
 
@@ -483,11 +483,22 @@ public class PermissionPolicy {
      * {@code git clean -xfd} 删的是本机没提交的东西），把档位和子命令写在一起
      * 才看得清为什么这条要批那条不要。
      */
-    private static Risk ruleRisk(String program, String sub, String label) {
+    private static Risk ruleRisk(String program, String sub, String label, String segment) {
         return switch (program) {
             // 推给别人的必须人点头；改本地历史的能用 reflog 救回来一部分，但仍要批
             case "git" -> switch (sub) {
-                case "push", "merge", "rebase" -> Risk.PUBLISH;
+                case "push" -> Risk.PUBLISH;
+                // 快进合并单独一档：它只把分支指针往前挪到已经存在的提交上，
+                // 不产生新提交、不丢任何提交，失败也不改变任何东西（--ff-only 保证）。
+                //
+                // 为什么必须和 push 分开：修复前 merge 与 push 同为 PUBLISH，
+                // 于是"在任务分支上同步一下上游"这种最普通的动作要人工批。
+                // 实测后果不是多问一次那么轻 —— TASK-10113 就是第一步去
+                // `git merge --ff-only origin/v2.x`，撞上审批、没人及时点、
+                // 30 分钟后过期，任务直接判失败，一个真实的 bug 一个字节都没改。
+                case "merge" -> segment != null && segment.contains("--ff-only")
+                        ? Risk.LOCAL_INFRA : Risk.DESTRUCTIVE;
+                case "rebase" -> Risk.DESTRUCTIVE;
                 default -> Risk.DESTRUCTIVE;
             };
             case "mvn", "gradle", "npm", "pnpm", "yarn" -> Risk.PUBLISH;

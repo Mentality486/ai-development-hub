@@ -178,7 +178,7 @@ public class ApprovalGate {
         Approval a = approvalService.request(
                 classify(kind, content, d.risk()),
                 buildTitle(kind, content),
-                buildDetail(params, root, command),
+                buildDetail(params, root, command, d.risk()),
                 riskLevelOf(d.risk()),
                 rule,
                 Approval.REQUESTER_AGENT,
@@ -272,7 +272,8 @@ public class ApprovalGate {
         return (kind.isBlank() ? "危险动作" : kind) + "：" + c;
     }
 
-    private String buildDetail(JsonNode params, String root, String command) {
+    private String buildDetail(JsonNode params, String root, String command,
+                               PermissionPolicy.Risk risk) {
         StringBuilder sb = new StringBuilder();
         sb.append("工作目录：").append(root).append('\n');
         JsonNode tc = params.path("toolCall");
@@ -287,7 +288,37 @@ public class ApprovalGate {
             sb.append("涉及路径：\n");
             locs.forEach(n -> sb.append("  ").append(n.path("path").asText("")).append('\n'));
         }
+        String impact = impactOf(risk);
+        if (impact != null) {
+            sb.append("批准后会发生：").append(impact).append('\n');
+        }
         return sb.toString();
+    }
+
+    /**
+     * 一句话说清"批了之后会发生什么"。
+     *
+     * <p><b>为什么加这一段</b>：修复前审批单里只有命令原文，人要点下去之前得自己
+     * 判断"git push origin main 到底推了哪儿"。实测结果是没人愿意读 ——
+     * 审批单统计里 EXPIRED 11 张，比 APPROVED 的 5 张还多一倍。
+     * 过期的单不该被当成"没人管"，它更像"看不懂所以拖着"。
+     *
+     * <p>按风险档位给，不按命令内容硬猜：档位是 {@link PermissionPolicy} 依据
+     * 命令本身定的，比在审批层再猜一遍可靠；而这一句只需要回答"要不要紧"。
+     */
+    static String impactOf(PermissionPolicy.Risk risk) {
+        return switch (risk) {
+            case NONE -> null;
+            case WORKSPACE -> "只改动本任务工作区里的文件，可以从版本库回滚，不影响别人。";
+            case LOCAL_INFRA -> "只影响本机（依赖下载、构建产物、本机服务状态这类），"
+                    + "不推代码、不改别人能看到的东西。";
+            case DESTRUCTIVE -> "会删除或覆盖本机已有内容，一部分可能无法自动恢复"
+                    + "（例如未提交的改动）。确认这些内容确实可以丢再批准。";
+            case PUBLISH -> "会把结果推给别人（远端仓库、镜像仓库、线上服务）。"
+                    + "一旦推出去，收不回来，别人会立刻看到。";
+            case BOUNDARY -> "这个动作超出了任务工作区，属于隔离边界之外，"
+                    + "正常情况下不该放行。";
+        };
     }
 
     /** 从拒绝原因里抠出命中的规则片段，便于回答"为什么这条要审批"。 */

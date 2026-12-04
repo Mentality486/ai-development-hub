@@ -30,4 +30,10 @@ public class WorktreeRemoverImpl implements WorktreeRemover {
     public void remove(String projectPath, String taskNo, boolean force) {
         worktreeService.remove(projectPath, taskNo, force);
     }
+
+    @Override
+    public MergeResult mergeBack(String projectPath, String taskNo, String targetBranch) {
+        WorktreeService.MergeResult r = worktreeService.mergeBack(projectPath, taskNo, targetBranch);
+        return new MergeResult(r.merged(), r.message());
+    }
 }

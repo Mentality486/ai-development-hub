@@ -102,6 +102,37 @@ public class TaskDeliveryService {
     /** 项目配置里"允许本地提交"的键名，与 {@code ProjectService.executionPolicy} 保持一致。 */
     public static final String CONFIG_ALLOW_LOCAL_COMMIT = "allowLocalCommit";
 
+    /** 项目配置里"允许合并回默认分支"的键名。 */
+    public static final String CONFIG_ALLOW_MERGE_MAIN = "allowMergeMain";
+
+    /**
+     * 这个项目允不允许任务完成后自动把改动合并回默认分支。
+     *
+     * <p>默认 false，和 {@code ProjectService.executionPolicy} 的默认值一致。
+     * <b>这里和 {@link #allowLocalCommit} 的默认值故意相反</b>：本地提交只是把改动
+     * 记在任务分支上，不碰任何人正在用的东西；合并会真的改变主工作副本的 HEAD，
+     * 那是一个必须由人打开开关的动作。读不到配置时也按 false 处理 ——
+     * 合并这种事，"读不到就允许"是最不该有的默认。
+     */
+    public boolean allowMergeMain(Long projectId) {
+        if (projectId == null) {
+            return false;
+        }
+        com.aihub.project.mapper.ProjectConfigMapper m = configMapperProvider == null
+                ? null : configMapperProvider.getIfAvailable();
+        if (m == null) {
+            return false;
+        }
+        try {
+            com.aihub.project.entity.ProjectConfig c = m.selectByKey(projectId, CONFIG_ALLOW_MERGE_MAIN);
+            return c != null && c.asBoolean();
+        } catch (RuntimeException e) {
+            log.warn("读项目 {} 的 allow_merge_main 失败，按默认（不合并）处理：{}",
+                    projectId, e.getMessage());
+            return false;
+        }
+    }
+
     /**
      * 抓取工作区当前的全部改动。
      *

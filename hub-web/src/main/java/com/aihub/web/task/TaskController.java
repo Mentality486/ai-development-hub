@@ -266,6 +266,32 @@ public class TaskController {
         return R.ok(view(taskService.getByNo(taskNo)));
     }
 
+    /**
+     * 手工把任务的改动合并回项目默认分支。
+     *
+     * <p>按 S9 的语义，任务成功时会自动尝试合并一次，但那个动作受项目配置
+     * {@code allowMergeMain} 约束（默认关），而且"目标分支上有别人的新提交、
+     * 快进不了"是需要人处理一下再重试的正常情况。
+     *
+     * <p><b>人点的不受那个开关约束</b>：开关管的是"别自动替我合并"，
+     * 而这里是人自己按下去的，含义完全不同。其余判据照旧（必须是本系统
+     * 创建的 worktree、项目要填默认分支、任务得是成功的）。
+     */
+    @PostMapping("/{taskNo}/merge")
+    public R<Map<String, Object>> merge(@PathVariable String taskNo) {
+        HubTask t = requireVisible(taskNo);
+        Map<String, Object> result = dispatcher.mergeNow(t);
+        String status = String.valueOf(result.get("status"));
+        audit.ok(AuditLog.ACTION_UPDATE, AuditLog.TARGET_TASK, taskNo,
+                "手工合并任务 " + taskNo + " → " + status);
+        if ("FAILED".equals(status)) {
+            // 失败原因必须回到界面上：只说"合并失败"等于让人去翻日志。
+            return R.fail(com.aihub.common.ErrorCode.INTERNAL_ERROR,
+                    String.valueOf(result.get("note")));
+        }
+        return R.ok(result);
+    }
+
     /** 视图：给前端的字段集合，附带中文标签，避免前端各自维护状态字典。 */
     private Map<String, Object> view(HubTask t) {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -294,6 +320,12 @@ public class TaskController {
         // 本地提交号：没有它，任务"成功"之后就只剩一堆散落在工作区里的改动，
         // 用户拿到的是"改了 3 个文件"这句统计，而不是能落地的成果。
         m.put("commitSha", t.getCommitSha());
+        // 合并回默认分支的结果。这三个字段是"成果到底进没进主分支"的唯一答案，
+        // 没有它们，用户只能从"任务成功"去猜，而修复前猜错的概率是 100%。
+        m.put("mergeStatus", t.getMergeStatus());
+        m.put("mergeSha", t.getMergeSha());
+        m.put("mergeNote", t.getMergeNote());
+        m.put("mergedAt", t.getMergedAt());
         m.put("worktreeCleanedAt", t.getWorktreeCleanedAt());
         m.put("startedAt", t.getStartedAt());
         m.put("finishedAt", t.getFinishedAt());

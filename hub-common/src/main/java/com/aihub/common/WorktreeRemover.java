@@ -30,6 +30,40 @@ public interface WorktreeRemover {
      */
     void remove(String projectPath, String taskNo, boolean force);
 
+    /**
+     * 把任务分支合并回目标分支。
+     *
+     * <p>参数里有 {@code targetBranch} 而不是由实现方自己猜：合并目标是<b>项目配置里填的
+     * 默认分支</b>，各项目不一样（master / main / v2.x 都见过）。实现方写死任何一条
+     * 都会在别的项目上合错地方。
+     *
+     * @param projectPath  项目主工作副本
+     * @param taskNo       worktree 目录名（不是正式任务号）
+     * @param targetBranch 项目配置的默认分支
+     * @return 合并结果；实现方不做合并时返回 {@link MergeResult#SKIPPED}
+     */
+    MergeResult mergeBack(String projectPath, String taskNo, String targetBranch);
+
+    /**
+     * 合并结果。
+     *
+     * @param merged  是否真的合进去了
+     * @param message 给人看的一句话（成功说合到了哪，失败说为什么）
+     */
+    record MergeResult(boolean merged, String message) {
+        public static MergeResult ok(String message) {
+            return new MergeResult(true, message);
+        }
+
+        public static MergeResult fail(String message) {
+            return new MergeResult(false, message);
+        }
+
+        /** 拿不到实现方时的结果：什么都没做，也不假装做了。 */
+        public static final MergeResult SKIPPED =
+                new MergeResult(false, "当前环境没有 git 实现，未执行合并");
+    }
+
     /** 拿不到实现时的空对象：什么都不做，不做任何删除。 */
     WorktreeRemover NONE = new WorktreeRemover() {
         @Override
@@ -40,6 +74,12 @@ public interface WorktreeRemover {
         @Override
         public void remove(String projectPath, String taskNo, boolean force) {
             // 空实现：没有实现方时绝不删除任何东西
+        }
+
+        @Override
+        public MergeResult mergeBack(String projectPath, String taskNo, String targetBranch) {
+            // 空实现：没有实现方时绝不合并
+            return MergeResult.SKIPPED;
         }
     };
 }

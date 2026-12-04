@@ -1,8 +1,7 @@
 import http from './index'
 
 /** 任务状态：与后端 TaskStatus 的十个常量一一对应。 */
-export type TaskStatus =
-  | 'CREATED'
+export type TaskStatus =  | 'CREATED'
   | 'ANALYZING'
   | 'WAITING_APPROVAL'
   | 'QUEUED'
@@ -12,6 +11,9 @@ export type TaskStatus =
   | 'FAILED'
   | 'CANCELLED'
   | 'PAUSED'
+
+/** 合并回默认分支的结果。与后端 TaskDispatcher 写入 hub_task.merge_status 的三个值一致。 */
+export type MergeStatus = 'MERGED' | 'SKIPPED' | 'FAILED'
 
 export interface TaskView {
   id: number
@@ -39,6 +41,17 @@ export interface TaskView {
   diffStat?: string | null
   /** 本地提交号。任务成功后改动落在任务分支的这个提交上，没有 push。 */
   commitSha?: string | null
+  /**
+   * 合并回项目默认分支的结果。三种取值各有各的处置，不能合并成一个布尔：
+   * `MERGED` 已经进主分支了；`SKIPPED` 是没开开关或没有提交，什么也没发生；
+   * `FAILED` 需要人去处理，改动还留在任务分支上。
+   */
+  mergeStatus?: MergeStatus | null
+  /** 合并后的提交号（快进合并后主分支的 HEAD）。 */
+  mergeSha?: string | null
+  /** 合并失败或跳过时说明原因，成功时也可能带一句。 */
+  mergeNote?: string | null
+  mergedAt?: string | null
   /** 工作区回收时间。回收后 worktreePath 指向的目录已经不在了。 */
   worktreeCleanedAt?: string | null
   startedAt?: string | null
@@ -48,8 +61,7 @@ export interface TaskView {
   maxRetry: number
 }
 
-export interface TaskStepView {
-  id: number
+export interface TaskStepView {  id: number
   seq: number
   title: string
   description: string
@@ -167,6 +179,17 @@ export function resumeTask(taskNo: string): Promise<unknown> {
 
 export function retryTask(taskNo: string): Promise<unknown> {
   return http.post(`/tasks/${taskNo}/retry`)
+}
+
+/**
+ * 手工把任务分支合回项目默认分支。
+ *
+ * <p>只在任务已 SUCCESS 且自动合并没做成（`mergeStatus` 为 FAILED 或 SKIPPED）时
+ * 有意义 —— 自动合并会先检查项目的 `allowMergeMain` 开关，手工这一下不看开关，
+ * 等于人明确点了头。
+ */
+export function mergeTask(taskNo: string): Promise<{ status: string; note?: string; sha?: string }> {
+  return http.post<{ status: string; note?: string; sha?: string }>(`/tasks/${taskNo}/merge`)
 }
 
 /** 状态 → Element Plus 的 tag 类型。终态与进行中在视觉上要一眼分得开。 */

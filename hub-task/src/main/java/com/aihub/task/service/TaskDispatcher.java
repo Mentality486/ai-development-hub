@@ -141,6 +141,16 @@ public class TaskDispatcher {
     private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter>
             memoryWriterProvider;
 
+    /**
+     * git 侧的能力（清理工作区、把改动合并回默认分支）。
+     *
+     * <p>和 {@code WorktreeRecycler} 用同一个窄接口 {@code WorktreeRemover}：
+     * 实现住在 hub-runtime，而 hub-task 不能依赖 hub-runtime（那会成环）。
+     * 单测里拿不到实现时返回 {@code SKIPPED} —— 不合并，也不假装合并了。
+     */
+    private final org.springframework.beans.factory.ObjectProvider<com.aihub.common.WorktreeRemover>
+            worktreeRemoverProvider;
+
     @org.springframework.beans.factory.annotation.Autowired
     public TaskDispatcher(HubTaskMapper taskMapper, TaskStepMapper stepMapper,
                           TaskAgentMapper taskAgentMapper, AgentRegistryMapper agentMapper,
@@ -156,7 +166,9 @@ public class TaskDispatcher {
                           org.springframework.beans.factory.ObjectProvider<TaskDeliveryService>
                                   deliveryServiceProvider,
                           org.springframework.beans.factory.ObjectProvider<com.aihub.common.MemoryWriter>
-                                  memoryWriterProvider) {
+                                  memoryWriterProvider,
+                          org.springframework.beans.factory.ObjectProvider<com.aihub.common.WorktreeRemover>
+                                  worktreeRemoverProvider) {
         this.taskMapper = taskMapper;
         this.stepMapper = stepMapper;
         this.taskAgentMapper = taskAgentMapper;
@@ -171,6 +183,7 @@ public class TaskDispatcher {
         this.approvalDeskProvider = approvalDeskProvider;
         this.deliveryServiceProvider = deliveryServiceProvider;
         this.memoryWriterProvider = memoryWriterProvider;
+        this.worktreeRemoverProvider = worktreeRemoverProvider;
     }
 
     /**
@@ -191,7 +204,7 @@ public class TaskDispatcher {
                                   deliveryServiceProvider) {
         this(taskMapper, stepMapper, taskAgentMapper, agentMapper, runMapper, executionService,
                 taskService, projectMapper, events, settingReaderProvider, workflowRegistryProvider,
-                approvalDeskProvider, deliveryServiceProvider, null);
+                approvalDeskProvider, deliveryServiceProvider, null, null);
     }
 
     /**
@@ -501,9 +514,17 @@ public class TaskDispatcher {
                 task.setDiffStat(capt.diffStat());
             }
 
+            // 合并回默认分支。放在这里而不是"回收工作区的时候"：
+            // 回收是几小时后另一个定时器干的事，那时任务分支可能已经被删、
+            // 项目配置也可能已经改了 —— 合并该紧跟着产出它的那一刻做。
+            //
+            // 注意它必须在 captureDelivery 之后：那一步才在任务分支上留下提交，
+            // 没有提交就没有东西可合。
+            MergeOutcome merged = mergeBackToDefault(task, cwd, capt);
+
             taskService.transition(task, TaskStatus.SUCCESS);
             task.setFinishedAt(java.time.LocalDateTime.now());
-            task.setResultSummary(buildResultSummary(task, agent, lastRun, bo, review, capt));
+            task.setResultSummary(buildResultSummary(task, agent, lastRun, bo, review, capt, merged));
             taskMapper.updateById(task);
             // 重试成功的任务，库里那条上一轮的错误信息必须抹掉。
             // updateById 对 null 字段是忽略的（FieldStrategy.NOT_NULL），
@@ -1352,7 +1373,7 @@ public class TaskDispatcher {
     }
 
     private String buildResultSummary(HubTask task, AgentRegistry agent, AgentRun lastRun, BuildOutcome bo,
-                                      ReviewPlanner.Outcome review, Capture capt) {
+                                      ReviewPlanner.Outcome review, Capture capt, MergeOutcome merged) {
         StringBuilder sb = new StringBuilder();
         sb.append("任务 ").append(task.getTaskNo()).append(" 由 ").append(agent.getDisplayName())
                 .append("（").append(agent.getAgentKey()).append("）执行完成。\n");
@@ -1380,6 +1401,18 @@ public class TaskDispatcher {
                         .append("（只提交到任务分支，没有 push）\n");
             } else if (capt.commitNote() != null && !capt.commitNote().isBlank()) {
                 sb.append("本地提交：未提交 —— ").append(capt.commitNote()).append('\n');
+            }
+        }
+        // 合并结果单独一行。它是"成果到底进没进主分支"的唯一答案，
+        // 而修复前这一行根本不存在 —— 用户只能从"任务成功"去猜，猜错的概率是 100%。
+        if (merged != null) {
+            sb.append("合并回默认分支：");
+            switch (merged.status() == null ? "" : merged.status()) {
+                case "MERGED" -> sb.append("已合并（").append(merged.note()).append("）\n");
+                case "FAILED" -> sb.append("未成功 —— ").append(merged.note())
+                        .append("。改动仍在任务分支上，确认后可以手工合并\n");
+                default -> sb.append("未执行 —— ").append(merged.note())
+                        .append("；改动在任务分支 task/").append(taskNoOfWorktree(task)).append(" 上\n");
             }
         }
         if (lastRun != null && lastRun.getOutput() != null && !lastRun.getOutput().isBlank()) {
@@ -1483,6 +1516,180 @@ public class TaskDispatcher {
 
     /** 交付物抓取摘要，供执行报告引用。 */
     private record Capture(String files, String diffStat, String commitSha, String commitNote) {
+    }
+
+    /**
+     * 把任务的改动合并回<b>项目配置里填的默认分支</b>。
+     *
+     * <p><b>修的是什么</b>：修复前全仓没有任何合并代码 —— 任务"成功"之后，改动停在
+     * {@code ~/ai-hub/worktrees/<slug>} 的 {@code task/<slug>} 分支上，而那个分支
+     * 还会被 {@code WorktreeService.remove} 里的 {@code git branch -D} 无条件删掉。
+     * 于是成果和分支一起消失，用户手里只剩一句「改动文件 3 个」。
+     *
+     * <p><b>为什么目标分支取自项目配置</b>：需求原文是"合并回项目管理里填写的本地分支"。
+     * 各项目填的并不一样（master / main / v2.x 都见过），写死任何一个都会在别的项目上
+     * 合错地方 —— 而界面上还会写着"已合并"。
+     *
+     * <p><b>为什么默认不合并</b>：{@code allowMergeMain} 默认 false。本地提交不会碰
+     * 任何人正在用的东西，合并会真的改变主工作副本的 HEAD —— 那必须是人开的开关。
+     *
+     * <p>整体 best-effort：合并失败不改任务状态。任务是否成功由编译和测试判定过了，
+     * 而"合不进去"（目标分支上有别人的新提交）是需要人看一眼的正常情况，
+     * 不构成把一次真干成了活的执行判死。失败会如实记进 {@code merge_status}。
+     */
+    private MergeOutcome mergeBackToDefault(HubTask task, String cwd, Capture capt) {
+        // 没有提交就没有可合的东西。这一步先挡掉，避免在正常情况下天天产生
+        // 「任务分支不存在」这类噪音 —— 那个错误只在真出问题（分支被手工删了）时才有意义。
+        if (capt == null || capt.commitSha() == null || capt.commitSha().isBlank()) {
+            return skip(task, "没有可合并的提交");
+        }
+        return doMerge(task, cwd, false);
+    }
+
+    /**
+     * 合并的实际动作。
+     *
+     * @param manual 是不是人点的。人点的不受 {@code allowMergeMain} 约束 ——
+     *               那个开关管的是"别自动替我合并"
+     */
+    private MergeOutcome doMerge(HubTask task, String cwd, boolean manual) {
+        try {
+            if (!manual) {
+                TaskDeliveryService svc = deliveryServiceProvider == null
+                        ? null : deliveryServiceProvider.getIfAvailable();
+                if (svc != null && !svc.allowMergeMain(task.getProjectId())) {
+                    return skip(task, "项目配置未开启「允许合并到主分支」");
+                }
+            }
+            com.aihub.common.WorktreeRemover wt = worktreeRemoverProvider == null
+                    ? null : worktreeRemoverProvider.getIfAvailable();
+            if (wt == null) {
+                return skip(task, "当前环境没有 git 实现");
+            }
+            if (cwd == null || cwd.isBlank()) {
+                return skip(task, "任务没有记录工作区路径，找不到要合并的分支");
+            }
+            // 只合我们自己的 worktree。用户手工指定 cwd（直接在他的工作副本里跑）时
+            // 绝不能合并 —— 那等于替他改他自己正在用的目录。
+            if (!wt.managed(cwd)) {
+                return skip(task, "工作区不是本系统创建的 worktree，不做合并");
+            }
+            HubProject project = task.getProjectId() == null
+                    ? null : projectMapper.selectById(task.getProjectId());
+            if (project == null) {
+                return skip(task, "任务没有关联项目，不知道该合并回哪里");
+            }
+            String repoPath = project.getLocalPath();
+            if (repoPath == null || repoPath.isBlank()) {
+                return skip(task, "项目没有填写本地路径：" + project.getName());
+            }
+            String target = project.getDefaultBranch();
+            if (target == null || target.isBlank()) {
+                return skip(task, "项目没有填写默认分支：" + project.getName());
+            }
+
+            // worktree 目录名是建它时的 slug（web-1-1733…），不是 TASK-10115。
+            // 拿任务号去合会报"分支不存在"—— 这与 WorktreeRecycler 里的取法必须一致。
+            String slug = Path.of(cwd).getFileName().toString();
+            taskService.log(task.getId(), TaskLog.TYPE_STATE,
+                    "开始合并：" + "task/" + slug + " → " + target + "（项目 " + project.getName() + "）");
+
+            com.aihub.common.WorktreeRemover.MergeResult r =
+                    wt.mergeBack(repoPath, slug, target);
+            if (r.merged()) {
+                String sha = com.aihub.common.GitInfo.headSha(repoPath);
+                taskMapper.setMergeResult(task.getId(), "MERGED", sha, r.message(),
+                        java.time.LocalDateTime.now());
+                taskService.log(task.getId(), TaskLog.TYPE_STATE, r.message());
+                return new MergeOutcome("MERGED", r.message());
+            }
+            // 没合上：如实记下来。用户看到的必须是"改动还在任务分支上"，
+            // 而不是一个看起来一切正常的成功任务。
+            taskMapper.setMergeResult(task.getId(), "FAILED", null, r.message(),
+                    java.time.LocalDateTime.now());
+            taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                    "未能合并回 " + target + "：" + r.message());
+            return new MergeOutcome("FAILED", r.message());
+        } catch (RuntimeException e) {
+            log.warn("任务 {} 合并回默认分支失败：{}", task.getTaskNo(), e.getMessage());
+            try {
+                taskMapper.setMergeResult(task.getId(), "FAILED", null,
+                        truncate(e.getMessage(), 400), java.time.LocalDateTime.now());
+                taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                        "合并回默认分支出错：" + e.getMessage());
+            } catch (RuntimeException ignored) {
+                // 记不下来也不能让收尾流程挂掉
+            }
+            return new MergeOutcome("FAILED", String.valueOf(e.getMessage()));
+        }
+    }
+
+    /** 记一条"按配置/环境不合并"，返回给报告用。 */
+    private MergeOutcome skip(HubTask task, String why) {
+        try {
+            taskMapper.setMergeResult(task.getId(), "SKIPPED", null, why, null);
+        } catch (RuntimeException e) {
+            log.debug("记录跳过合并失败：{}", e.getMessage());
+        }
+        taskService.log(task.getId(), TaskLog.TYPE_STATE, "未合并回默认分支：" + why);
+        return new MergeOutcome("SKIPPED", why);
+    }
+
+    /** 合并结果，供执行报告引用。 */
+    private record MergeOutcome(String status, String note) {
+    }
+
+    /**
+     * 手工再合一次（给接口用）。
+     *
+     * <p>为什么需要这个入口：自动合并按 {@code allowMergeMain} 默认是关的，
+     * 而"目标分支上有别人的新提交、快进不了"又是需要人处理一下再重试的正常情况。
+     * 没有这个入口，用户唯一的办法是去命令行手打 {@code git merge} ——
+     * 而任务分支名（{@code task/web-1-1733…}）恰恰是他不该被迫去记的东西。
+     *
+     * <p>它<b>不受 {@code allowMergeMain} 约束</b>：那个开关管的是"别自动替我合并"，
+     * 而这里是人自己点的，含义完全不同。其余判据（必须是托管 worktree、
+     * 项目要填默认分支）照样生效。
+     *
+     * @return {@code {status, note, sha}}
+     */
+    public java.util.Map<String, Object> mergeNow(HubTask task) {
+        if (task == null) {
+            return java.util.Map.of("status", "FAILED", "note", "任务不存在");
+        }
+        if (!com.aihub.task.entity.TaskStatus.SUCCESS.equals(task.getStatus())) {
+            // 只让成功过的任务合并：失败任务的改动可能只做了一半，
+            // 合进主分支等于把半成品送上线。
+            return java.util.Map.of("status", "FAILED",
+                    "note", "只有成功的任务才能合并（当前状态："
+                            + com.aihub.task.entity.TaskStatus.label(task.getStatus()) + "）");
+        }
+        MergeOutcome o = doMerge(task, task.getWorktreePath(), true);
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("status", o.status());
+        m.put("note", o.note());
+        HubTask fresh = taskMapper.selectById(task.getId());
+        m.put("sha", fresh == null ? null : fresh.getMergeSha());
+        return m;
+    }
+
+    /**
+     * worktree 目录名（= 任务分支名去掉前缀）。
+     *
+     * <p>目录名是建它时的 slug（{@code web-1-1733…}、{@code wx-2-1796…}），
+     * <b>不是</b> {@code TASK-10115}。用任务号去拼分支名会拼出一个不存在的分支 ——
+     * 这与 {@code WorktreeRecycler.taskNoOf} 的取法必须是同一个。
+     */
+    private static String taskNoOfWorktree(HubTask task) {
+        String p = task.getWorktreePath();
+        if (p == null || p.isBlank()) {
+            return "(未知)";
+        }
+        try {
+            return Path.of(p).getFileName().toString();
+        } catch (RuntimeException e) {
+            return "(未知)";
+        }
     }
 
     private static int nz(Integer v) {

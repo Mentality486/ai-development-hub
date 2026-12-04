@@ -125,9 +125,126 @@ public class WorktreeService {
             }
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "清理 worktree 失败：" + err);
         }
-        // 顺带删掉任务分支：留着会让下次同名任务撞上"分支已存在"
-        exec(List.of("git", "-C", repo.toString(), "branch", "-D", "task/" + safeTaskNo), repo);
-        log.info("已清理任务 {} 的 worktree 与分支", safeTaskNo);
+        // 分支不能无条件删。
+        //
+        // 修复前这里是无条件 `git branch -D task/<slug>`，注释写的是"留着会让下次
+        // 同名任务撞上分支已存在"。后果实测到了：TASK-10115 的 diff_stat 写着
+        // "已本地提交 017d3ac5"，而那个 commit 在主仓库里根本找不到 —— 它落在
+        // 任务分支上，而分支被这一行删掉了。于是"任务成功"之后，成果随工作区一起消失，
+        // 用户拿到的只有一句统计。
+        //
+        // 现在的判据：这个分支的内容是否已经全在主副本的 HEAD 里。
+        //   - 是（merge-base --is-ancestor 成立）：删掉不会丢任何东西，照删；
+        //   - 否：里面有没合进去的提交，必须留着 —— 那是这个任务唯一留下的成果。
+        // 判据用 HEAD 而不是项目配置的默认分支，是因为 remove 不知道项目配置，
+        // 而"主副本当前所在的分支"恰好就是用户真正在用的那条。
+        boolean merged = exec(List.of("git", "-C", repo.toString(), "merge-base",
+                "--is-ancestor", "task/" + safeTaskNo, "HEAD"), repo).code() == 0;
+        if (merged) {
+            exec(List.of("git", "-C", repo.toString(), "branch", "-D", "task/" + safeTaskNo), repo);
+            log.info("已清理任务 {} 的 worktree 与分支（分支内容已在主副本里）", safeTaskNo);
+        } else {
+            log.info("已清理任务 {} 的 worktree，保留分支 task/{}（里面有还没合并的提交）",
+                    safeTaskNo, safeTaskNo);
+        }
+    }
+
+    /**
+     * 把任务分支合并回项目配置的默认分支。
+     *
+     * <p><b>为什么合并目标必须由调用方给</b>：需求原文是"合并回项目管理里填写的本地分支"，
+     * 而不同项目填的默认分支并不一样（有的是 master，有的是 main，有的是 v2.x）。
+     * 在这里写死任何一个都会在别的项目上直接错 —— 错的方式还很难看：要么报
+     * "分支不存在"，要么合进了用户根本不在用的那条分支，而界面上写着"已合并"。
+     *
+     * <p><b>为什么只做快进（--ff-only）</b>：非快进合并会产生合并提交，还可能冲突 ——
+     * 一旦冲突，主工作副本就停在半合并状态（带 <<<<<<< 标记、index 里有冲突项），
+     * 而这是用户自己天天在用的目录，不能让它被我们弄成那样。快进合并不产生新提交、
+     * 失败也不改变任何东西，出错时把判断交回给人。代价是目标分支上有别人的新提交时
+     * 合不了 —— 那时会明确说"需要人工处理"，而不是偷偷做一个合并提交。
+     *
+     * <p><b>为什么要求主副本先切到目标分支</b>：合并动的是"当前分支"。若主副本在别的
+     * 分支上而我们替它 checkout，等于悄悄改动了用户的工作现场（他的未提交改动会跟着走）。
+     * 这种情况宁可拒绝并说清楚要切到哪条分支。
+     *
+     * @param projectPath  项目主工作副本
+     * @param taskNo       worktree 目录名（不是正式任务号，见 {@link #mergeTargetOf}）
+     * @param targetBranch 项目配置里的默认分支
+     */
+    public MergeResult mergeBack(String projectPath, String taskNo, String targetBranch) {
+        Path repo = requireGitRepo(projectPath);
+        String safeTaskNo = sanitize(taskNo);
+        String branch = "task/" + safeTaskNo;
+        String target = targetBranch == null ? "" : targetBranch.trim();
+
+        if (target.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "项目没有填写默认分支，无法确定要合并回哪里。"
+                            + "请到「项目管理」把这个项目的默认分支补上（例如 master 或 main）——"
+                            + "本系统不会替你猜");
+        }
+        if (revParse(repo, branch) == null) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "任务分支不存在：" + branch + "。可能是任务还没提交过改动，或者工作区已经被清理掉了");
+        }
+        if (revParse(repo, target) == null) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "目标分支不存在：" + target + "。请核对「项目管理」里这个项目的默认分支"
+                            + "（现在填的就是这个名字），或确认仓库里是否真的叫这个");
+        }
+        String head = com.aihub.common.GitInfo.branchOf(repo.toString());
+        if (head == null) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "主工作副本处于游离 HEAD 状态（不在任何分支上），无法合并。请先切到 " + target);
+        }
+        if (!head.equals(target)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID,
+                    "主工作副本当前在 " + head + " 分支，而合并目标分支是 " + target
+                            + "。合并只作用于当前分支，请先 git checkout " + target + " 再试"
+                            + "（这里不替你切，是因为切分支会把你未提交的改动一起带走）");
+        }
+        // 这里**不**因为主副本有未提交改动就提前拒绝。
+        //
+        // 原来的版本是"主副本只要不干净就整体拦下"，实测下来这条太保守、等于把功能
+        // 废掉了：开发机的主副本几乎永远有未提交改动，而 git 自己在真正危险的场景
+        // 已经保护得很干净 —— 改动的是无关文件时快进照样成功且 dirty 内容原样保留；
+        // 改动的是即将被合并的文件时 git 会拒绝，且拒绝后工作区一个字节都没动。
+        // 所以这里让 git 去判，只在它拒绝时把 stderr 翻译成人话。
+        Exec m = exec(List.of("git", "-C", repo.toString(), "merge", "--ff-only", branch), repo);
+        if (m.code() != 0) {
+            String err = (m.stderr() + m.stdout()).trim();
+            if (err.contains("would be overwritten by merge")
+                    || err.contains("Please commit your changes")
+                    || err.contains("unstaged changes")) {
+                return new MergeResult(false, branch, target, null,
+                        "主工作副本里，有几个文件既有你的未提交改动、又要被这次合并改写"
+                                + "（git 原文：" + firstLine(err) + "）。"
+                                + "这些文件没有被动过。提交或 git stash 之后再试即可；"
+                                + "其它文件不受影响");
+            }
+            return new MergeResult(false, branch, target, null,
+                    "不能快进合并：" + err + "。目标分支上已经有别的提交，需要人工处理"
+                            + "（例如先把 " + branch + " rebase 到最新 " + target + " 再合）");
+        }
+        String sha = com.aihub.common.GitInfo.headSha(repo.toString());
+        boolean upToDate = (m.stdout() + m.stderr()).contains("Already up to date")
+                || (m.stdout() + m.stderr()).contains("Already up-to-date");
+        String msg = upToDate
+                ? "无需合并：" + target + " 已经包含 " + branch + " 的全部提交"
+                : "已把 " + branch + " 快进合并到 " + target;
+        log.info("任务 {}：{}（{}）", safeTaskNo, msg, sha);
+        return new MergeResult(true, branch, target, sha, msg);
+    }
+
+    /** 解析一个 ref 的 sha；不存在返回 null（不抛异常，调用方自己决定怎么说）。 */
+    private String revParse(Path repo, String ref) {
+        Exec e = exec(List.of("git", "-C", repo.toString(), "rev-parse", "--verify", "--quiet",
+                ref + "^{commit}"), repo);
+        if (e.code() != 0) {
+            return null;
+        }
+        String s = e.stdout().trim();
+        return s.isEmpty() ? null : s;
     }
 
     /** 列出某仓库当前的所有 worktree（含主工作副本）。 */
@@ -226,11 +343,32 @@ public class WorktreeService {
         }
     }
 
+    /** git 的错误信息第一行够用了 —— 后面是 "Aborting" / 提示语，塞进审批单只会变噪音。 */
+    static String firstLine(String s) {
+        if (s == null) {
+            return "";
+        }
+        int i = s.indexOf('\n');
+        return (i < 0 ? s : s.substring(0, i)).trim();
+    }
+
     /** 创建结果。 */
     public record WorktreeResult(String path, String branch, String repoPath) {
     }
 
     /** 一条 worktree 记录。 */
     public record WorktreeInfo(String path, String branch) {
+    }
+
+    /**
+     * 合并结果。
+     *
+     * @param merged 是否真的合进去了（false 表示不能快进，原因在 message 里）
+     * @param from   源分支（task/xxx）
+     * @param to     目标分支（项目配置的默认分支）
+     * @param sha    合并后目标分支的 HEAD；失败时为 null
+     * @param message 给人看的一句话
+     */
+    public record MergeResult(boolean merged, String from, String to, String sha, String message) {
     }
 }

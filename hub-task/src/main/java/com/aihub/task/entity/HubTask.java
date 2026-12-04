@@ -85,6 +85,23 @@ public class HubTask {
      */
     private LocalDateTime worktreeCleanedAt;
 
+    /**
+     * 合并回默认分支的结果：{@code MERGED} / {@code SKIPPED} / {@code FAILED}。
+     *
+     * <p>null 表示这个任务跑的时候还没有这个能力（历史任务），不是"没合并"。
+     * 三种取值的区别是给人看的：MERGED 是真进主分支了，SKIPPED 是按配置不合并
+     * 或没有改动，FAILED 是试过但快进不了 —— 需要人看一眼。
+     */
+    private String mergeStatus;
+
+    /** 合并后目标分支的 HEAD；只有 {@code MERGED} 时非空。 */
+    private String mergeSha;
+
+    /** 一句话说明合到了哪个分支 / 为什么没合。 */
+    private String mergeNote;
+
+    private LocalDateTime mergedAt;
+
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
     private Integer timeoutSeconds;

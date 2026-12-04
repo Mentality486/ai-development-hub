@@ -186,6 +186,176 @@ class WorktreeServiceTest {
         assertThrows(BusinessException.class, () -> WorktreeService.sanitize(null));
     }
 
+    // ---------------------------------------------------------------- 合并回默认分支
+
+    /**
+     * 快进合并把任务分支上的提交送进主副本。
+     *
+     * <p>这条用例对应修复前的死局：任务"成功"了，改动躺在 worktree 里，
+     * 而 worktree 一被回收、分支一被删，成果就没了 —— 用户手里只剩一句
+     * 「改动文件 3 个」。所以断言必须落在主副本的文件内容上，
+     * 而不是只断言返回值说 merged=true。
+     */
+    @Test
+    @DisplayName("快进合并：任务分支的改动真的落到主副本上")
+    void mergesBackIntoDefaultBranch() throws Exception {
+        Path own = newRepo("merge-ok");
+        String branch = currentBranch(own);
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "TASK-M1", null, true);
+        Path wt = Path.of(r.path());
+        Files.writeString(wt.resolve("README.md"), "# changed by task\n", StandardCharsets.UTF_8);
+        git(wt, "add", ".");
+        git(wt, "commit", "-q", "-m", "task change");
+
+        WorktreeService.MergeResult m = service.mergeBack(own.toString(), "TASK-M1", branch);
+        assertTrue(m.merged(), "应合并成功：" + m.message());
+        assertEquals("# changed by task\n",
+                Files.readString(own.resolve("README.md"), StandardCharsets.UTF_8),
+                "主副本内容应已更新 —— 只报 merged=true 而文件没变等于没合");
+        assertEquals("task/TASK-M1", m.from());
+        assertEquals(branch, m.to());
+        service.remove(own.toString(), "TASK-M1", true);
+    }
+
+    @Test
+    @DisplayName("目标分支上有别人的新提交时不做合并提交，只回一句要人工处理")
+    void refusesNonFastForwardMerge() throws Exception {
+        Path own = newRepo("merge-ff");
+        String branch = currentBranch(own);
+        service.create(own.toString(), "TASK-M2", null, true);
+        Path wt = tmpRoot.resolve("worktrees/TASK-M2");
+        Files.writeString(wt.resolve("README.md"), "# task\n", StandardCharsets.UTF_8);
+        git(wt, "add", ".");
+        git(wt, "commit", "-q", "-m", "task change");
+
+        // 主分支在任务期间又往前走了一步 —— 这就是快进不了的典型现场
+        Files.writeString(own.resolve("other.txt"), "new\n", StandardCharsets.UTF_8);
+        git(own, "add", ".");
+        git(own, "commit", "-q", "-m", "someone else");
+
+        WorktreeService.MergeResult m = service.mergeBack(own.toString(), "TASK-M2", branch);
+        assertFalse(m.merged(), "不该合进去");
+        assertTrue(m.message().contains("人工处理"), "要讲清下一步怎么做：" + m.message());
+        // 关键：主副本不能被弄成半合并状态
+        assertEquals("new\n", Files.readString(own.resolve("other.txt"), StandardCharsets.UTF_8));
+        assertFalse(Files.exists(own.resolve("README.md.orig")));
+        assertEquals("# demo\n", Files.readString(own.resolve("README.md"), StandardCharsets.UTF_8),
+                "主副本不该有任何任务改动的痕迹");
+        service.remove(own.toString(), "TASK-M2", true);
+    }
+
+    @Test
+    @DisplayName("主副本不在目标分支上时拒绝，并指名要切到哪条分支")
+    void refusesWhenMainCopyOnAnotherBranch() throws Exception {
+        Path own = newRepo("merge-branch");
+        String branch = currentBranch(own);
+        // 任务分支得真实存在，否则会先撞上"分支不存在"那条校验，
+        // 就验证不到"主副本在别的分支上"这个分支了。
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "TASK-M3", null, true);
+        Path wt = Path.of(r.path());
+        Files.writeString(wt.resolve("README.md"), "# task\n", StandardCharsets.UTF_8);
+        git(wt, "add", ".");
+        git(wt, "commit", "-q", "-m", "task change");
+
+        git(own, "checkout", "-q", "-b", "somewhere-else");
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.mergeBack(own.toString(), "TASK-M3", branch));
+        assertTrue(e.getMessage().contains(branch), "提示里要带上目标分支名：" + e.getMessage());
+        assertTrue(e.getMessage().contains("checkout"), e.getMessage());
+        service.remove(own.toString(), "TASK-M3", true);
+    }
+
+    @Test
+    @DisplayName("项目没填默认分支就拒绝，绝不替用户猜 master 还是 main")
+    void refusesWhenTargetBranchMissing() throws Exception {
+        Path own = newRepo("merge-notarget");
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.mergeBack(own.toString(), "TASK-M4", "  "));
+        assertTrue(e.getMessage().contains("默认分支"), e.getMessage());
+        assertTrue(e.getMessage().contains("项目管理"), "要指出去哪儿补：" + e.getMessage());
+    }
+
+    @Test
+    @DisplayName("任务分支不存在时给出可读原因，而不是甩一段 git 报错")
+    void reportsMissingTaskBranch() throws Exception {
+        Path own = newRepo("merge-nobranch");
+        String branch = currentBranch(own);
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.mergeBack(own.toString(), "TASK-M5", branch));
+        assertTrue(e.getMessage().contains("task/TASK-M5"), e.getMessage());
+        assertTrue(e.getMessage().contains("不存在"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("主副本有不相关的未提交改动时照样能合并 —— 否则这台机器上永远合不了")
+    void mergesEvenWhenUnrelatedFileIsDirty() throws Exception {
+        Path own = newRepo("merge-dirty-ok");
+        String branch = currentBranch(own);
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "TASK-M6", null, true);
+        Path wt = Path.of(r.path());
+        Files.writeString(wt.resolve("README.md"), "# changed by task\n", StandardCharsets.UTF_8);
+        git(wt, "add", ".");
+        git(wt, "commit", "-q", "-m", "task change");
+
+        // 主副本里另有一个文件没提交。原来的实现会因此整体拒绝合并。
+        Files.writeString(own.resolve("notes.txt"), "my own work in progress\n", StandardCharsets.UTF_8);
+        WorktreeService.MergeResult m = service.mergeBack(own.toString(), "TASK-M6", branch);
+
+        assertTrue(m.merged(), "无关文件不干净不应挡住合并：" + m.message());
+        assertEquals("# changed by task\n",
+                Files.readString(own.resolve("README.md"), StandardCharsets.UTF_8));
+        assertEquals("my own work in progress\n",
+                Files.readString(own.resolve("notes.txt"), StandardCharsets.UTF_8),
+                "用户没提交的改动必须原样留着，不能被合并卷走或覆盖");
+        service.remove(own.toString(), "TASK-M6", true);
+    }
+
+    @Test
+    @DisplayName("改动的正是要合并的那个文件时，交给 git 拒绝，并把原因翻成人话")
+    void refusesWhenSameFileIsLocallyModified() throws Exception {
+        Path own = newRepo("merge-dirty-same");
+        String branch = currentBranch(own);
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "TASK-M7", null, true);
+        Path wt = Path.of(r.path());
+        Files.writeString(wt.resolve("README.md"), "# changed by task\n", StandardCharsets.UTF_8);
+        git(wt, "add", ".");
+        git(wt, "commit", "-q", "-m", "task change");
+
+        Files.writeString(own.resolve("README.md"), "# my uncommitted edit\n", StandardCharsets.UTF_8);
+        WorktreeService.MergeResult m = service.mergeBack(own.toString(), "TASK-M7", branch);
+
+        assertFalse(m.merged(), "同文件冲突必须拒绝：" + m.message());
+        assertTrue(m.message().contains("没有被动过"), "要让人放心，说明没被弄乱：" + m.message());
+        assertEquals("# my uncommitted edit\n",
+                Files.readString(own.resolve("README.md"), StandardCharsets.UTF_8),
+                "拒绝之后用户那份改动必须一字不差地留着");
+        service.remove(own.toString(), "TASK-M7", true);
+    }
+
+    /** 每条合并用例自己开一个仓库：合并不像建/删 worktree 那样能干净回滚。 */
+    private static Path newRepo(String name) throws Exception {
+        Path p = tmpRoot.resolve(name);
+        Files.createDirectories(p);
+        Files.writeString(p.resolve("README.md"), "# demo\n", StandardCharsets.UTF_8);
+        git(p, "init", "-q");
+        git(p, "config", "user.email", "test@example.com");
+        git(p, "config", "user.name", "Test");
+        git(p, "add", ".");
+        git(p, "commit", "-q", "-m", "init");
+        return p;
+    }
+
+    /** git init 的默认分支名随系统配置变（master / main），用例里不能写死。 */
+    private static String currentBranch(Path repo) throws Exception {
+        Process p = new ProcessBuilder("git", "-C", repo.toString(), "rev-parse", "--abbrev-ref", "HEAD")
+                .start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        if (!p.waitFor(30, TimeUnit.SECONDS) || p.exitValue() != 0) {
+            throw new IllegalStateException("取当前分支失败：" + out);
+        }
+        return out;
+    }
+
     // ---------------------------------------------------------------- 工具
 
     private static boolean hasGit() {

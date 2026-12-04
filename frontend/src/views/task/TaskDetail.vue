@@ -213,6 +213,22 @@
               <code v-if="task?.commitSha" class="path">{{ task.commitSha.substring(0, 8) }}</code>
               <span v-else>—</span>
             </dd>
+            <!--
+              合并回主分支：三种结果读起来必须不一样。
+              SKIPPED 和 FAILED 都"没合进去"，但前者是没开开关（不用管），
+              后者是试过没成（要人处理），混在一起显示就会漏掉该处理的单。
+            -->
+            <dt>合并回主分支</dt>
+            <dd>
+              <span class="pill" :class="'pill--' + mergeTone(task?.mergeStatus)">{{ mergeLabel(task?.mergeStatus) }}</span>
+              <code v-if="task?.mergeSha" class="path">{{ task.mergeSha.substring(0, 8) }}</code>
+              <div v-if="task?.mergeNote" class="fact-note">{{ task.mergeNote }}</div>
+              <div v-if="canMergeManually" class="fact-note">
+                <el-button link type="primary" size="small" :loading="merging" @click="onMerge">
+                  现在合并
+                </el-button>
+              </div>
+            </dd>
             <dt>工作目录</dt>
             <dd>
               <code class="path">{{ task?.worktreePath || '—' }}</code>
@@ -263,9 +279,11 @@ import {
   getTask,
   getTaskDelivery,
   isActive,
+  mergeTask,
   pauseTask,
   resumeTask,
   retryTask,
+  type MergeStatus,
   type TaskDeliveryView,
   type TaskDetailView
 } from '@/api/task'
@@ -443,6 +461,68 @@ async function onRetry() {
     load()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '重试失败')
+  }
+}
+
+/**
+ * 手工合并：自动合并的门槛是项目开了 `allowMergeMain`，而人点这一下等于自己点头，
+ * 所以这里不再看开关，但要让人清楚"这是把改动真的落进主分支"。
+ */
+const merging = ref(false)
+
+async function onMerge() {
+  if (!task.value) return
+  try {
+    await ElMessageBox.confirm(
+      '把任务分支快进合并到项目默认分支。合并后主分支上的内容会变，确认继续？',
+      '合并回主分支',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  merging.value = true
+  try {
+    await mergeTask(task.value.taskNo)
+    ElMessage.success('已合并')
+    load()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '合并失败')
+  } finally {
+    merging.value = false
+  }
+}
+
+/** 只有任务已经成功、有提交、且这次没合进去时，手工合并才有意义。 */
+const canMergeManually = computed(() => {
+  const t = task.value
+  if (!t || t.status !== 'SUCCESS' || !t.commitSha) return false
+  return t.mergeStatus !== 'MERGED'
+})
+
+function mergeLabel(s?: MergeStatus | null): string {
+  switch (s) {
+    case 'MERGED':
+      return '已合并'
+    case 'SKIPPED':
+      return '未合并'
+    case 'FAILED':
+      return '合并失败'
+    default:
+      return '—'
+  }
+}
+
+function mergeTone(s?: MergeStatus | null): string {
+  switch (s) {
+    case 'MERGED':
+      return 'ok'
+    case 'SKIPPED':
+      return 'mute'
+    case 'FAILED':
+      return 'bad'
+    default:
+      return 'mute'
   }
 }
 
