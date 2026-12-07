@@ -9,6 +9,8 @@ import com.aihub.system.llm.LlmClient;
 import com.aihub.web.security.WhoAmI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -574,7 +576,8 @@ public class ChatController {
     @PostMapping(value = "/v1/chat/completions", produces = MediaType.APPLICATION_JSON_VALUE)
     public Object completions(@RequestBody Map<String, Object> body,
                               @RequestHeader(value = "X-Hub-Token", required = false) String hubToken,
-                              @RequestHeader(value = "Authorization", required = false) String authorization) {
+                              @RequestHeader(value = "Authorization", required = false) String authorization,
+                              HttpServletResponse response) {
         // 鉴权：优先走 Spring Security 的 JWT（/v1 不在 permitAll 里），
         // 另外给网关留一个共享口令的入口，因为网关通常不具备拿 JWT 的能力。
         //
@@ -596,8 +599,8 @@ public class ChatController {
             } else {
                 log.warn("OpenAI 兼容接口拒绝了未携带正确网关口令的请求");
             }
-            return Map.of("error", Map.of("message", "网关口令缺失或错误",
-                    "type", "invalid_request_error", "code", "unauthorized"));
+            return gatewayError(response, HttpStatus.UNAUTHORIZED, "unauthorized",
+                    "invalid_request_error", "网关口令缺失或错误");
         }
 
         String model = str(body.get("model"), "xiaoming");
@@ -640,7 +643,8 @@ public class ChatController {
             }
         }
         if (lastUser.isBlank()) {
-            return Map.of("error", Map.of("message", "messages 里没有 user 内容", "type", "invalid_request_error"));
+            return gatewayError(response, HttpStatus.BAD_REQUEST, "no_user_message",
+                    "invalid_request_error", "messages 里没有 user 内容");
         }
         // 下面的流式回调里要用，必须是 effectively final
         final String userText = lastUser;
@@ -682,8 +686,8 @@ public class ChatController {
                 }
             } catch (RuntimeException e) {
                 log.warn("OpenAI 兼容接口调用失败：{}", e.getMessage());
-                return Map.of("error", Map.of("message", String.valueOf(e.getMessage()),
-                        "type", "api_error"));
+                return gatewayError(response, HttpStatus.INTERNAL_SERVER_ERROR, "internal_error",
+                        "api_error", String.valueOf(e.getMessage()));
             }
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("id", id);
@@ -750,6 +754,33 @@ public class ChatController {
             }
         });
         return emitter;
+    }
+
+    /**
+     * 统一构造错误响应。
+     *
+     * <p>修复前这里直接 {@code return Map.of("error", ...)}，Spring 一律按 200 回。
+     * 于是"口令错了""消息里没内容""模型调用炸了"三种失败，在调用方看来都是成功，
+     * 只有读 body 里那个 error 字段才知道出事。任何按状态码判断的调用方
+     * （WeClaw 就是）都会当成正常回复，然后把一句错误提示当成 AI 的回答发出去。
+     *
+     * <p>错误体保持 OpenAI 的形状 —— 换掉状态码是纠错，换掉体形是把兼容性弄坏。
+     *
+     * <p>为什么用 {@link HttpServletResponse#setStatus} 而不是返回 {@code ResponseEntity}：
+     * 这个方法要同时返回普通 JSON 和 {@code SseEmitter}。一旦返回类型写成
+     * {@code ResponseEntity}，Spring 会改用 ResponseEntity 的处理器，它拿 body 去找
+     * {@code HttpMessageConverter}，SseEmitter 会被当普通对象序列化成一段 JSON ——
+     * 流式对话直接坏掉，而且只在真用流式时才现形。改状态码不该弄坏流式。
+     */
+    private static Map<String, Object> gatewayError(
+            HttpServletResponse response, HttpStatus status,
+            String code, String type, String message) {
+        response.setStatus(status.value());
+        Map<String, Object> err = new LinkedHashMap<>();
+        err.put("message", message);
+        err.put("type", type);
+        err.put("code", code);
+        return Map.of("error", err);
     }
 
     @SuppressWarnings("unchecked")
