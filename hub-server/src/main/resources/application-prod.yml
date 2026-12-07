@@ -24,6 +24,8 @@ spring:
 
 server:
   port: ${SERVER_PORT:18080}
+  # 同 application.yml：默认只监听本机，要跨机器访问显式设 SERVER_ADDRESS。
+  address: ${SERVER_ADDRESS:127.0.0.1}
   shutdown: graceful
 
 hub:

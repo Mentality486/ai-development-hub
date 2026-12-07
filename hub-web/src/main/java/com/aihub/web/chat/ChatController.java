@@ -63,6 +63,14 @@ public class ChatController {
      */
     private final GatewayIdentity gatewayIdentity;
 
+    /**
+     * 网关口令校验器。
+     *
+     * <p>放在字段上而不是每次读环境变量：{@code System.getenv} 每次调用都要
+     * 复制一份环境块，而这里每条网关消息都要验一次。
+     */
+    private final GatewayToken gatewayToken;
+
     /** 流式对话用独立线程池：不能占用 Tomcat 的工作线程，否则并发几个对话就把容器打满。 */
     private final ExecutorService streamExecutor = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "llm-stream");
@@ -77,7 +85,8 @@ public class ChatController {
                           com.aihub.system.conversation.ConversationService conversationService,
                           com.aihub.system.llm.ModelCatalog modelCatalog,
                           com.aihub.system.llm.ProviderAdminService providerAdminService,
-                          GatewayIdentity gatewayIdentity) {
+                          GatewayIdentity gatewayIdentity,
+                          GatewayToken gatewayToken) {
         this.commandService = commandService;
         this.identityService = identityService;
         this.channelIdentityService = channelIdentityService;
@@ -87,6 +96,7 @@ public class ChatController {
         this.modelCatalog = modelCatalog;
         this.providerAdminService = providerAdminService;
         this.gatewayIdentity = gatewayIdentity;
+        this.gatewayToken = gatewayToken;
     }
 
     /**
@@ -571,20 +581,23 @@ public class ChatController {
         // 口令接受两种携带方式：X-Hub-Token 与 Authorization: Bearer。
         // 后者是 WeClaw 的 HTTP agent 天然会发的（它把配置里的 api_key 放 Bearer 里），
         // 只认前者会逼着用户改网关配置，白白多一个出错点。
-        String expected = System.getenv("HUB_GATEWAY_TOKEN");
-        if (expected != null && !expected.isBlank()) {
-            // 配了口令就必须匹配：宁可拒绝合法调用，也不能让未授权请求通过。
-            String provided = hubToken;
-            if (provided == null || provided.isBlank()) {
-                if (authorization != null && authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
-                    provided = authorization.substring(7).trim();
-                }
-            }
-            if (provided == null || !expected.equals(provided)) {
+        //
+        // 【2026-12-07】改成"没配也拒绝"的 fail-closed，并把单值比较换成
+        // GatewayToken（定长比较 + 支持同时接受两把口令以轮换）。
+        //
+        // 修复前是 if (配了) 才校验 —— 也就是说忘了配等于完全敞开。而这个接口
+        // 能指挥本地 Agent 干活、还能把改动合并回主干，是最不该敞开的一个。
+        // 现在没有任何口令就一律 401，宁可让部署方多配一行，也不留这个后门。
+        String provided = GatewayToken.extract(hubToken, authorization);
+        if (!gatewayToken.verify(provided)) {
+            if (!gatewayToken.configured()) {
+                log.warn("收到了 /v1 请求，但服务端没有配置 {}，已拒绝。"
+                        + "在 deploy/.env 里配一个再重启服务即可。", GatewayToken.ENV_TOKEN);
+            } else {
                 log.warn("OpenAI 兼容接口拒绝了未携带正确网关口令的请求");
-                return Map.of("error", Map.of("message", "网关口令缺失或错误",
-                        "type", "invalid_request_error", "code", "unauthorized"));
             }
+            return Map.of("error", Map.of("message", "网关口令缺失或错误",
+                    "type", "invalid_request_error", "code", "unauthorized"));
         }
 
         String model = str(body.get("model"), "xiaoming");

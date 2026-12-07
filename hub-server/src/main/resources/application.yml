@@ -13,6 +13,20 @@ spring:
 
 server:
   port: 18080
+  # 默认只监听本机。
+  #
+  # 修复前是 Spring 的默认值（0.0.0.0），于是 18080 对整个局域网敞开 ——
+  # 实测 ss -ltnp 显示 `*:18080`，而审计日志里确实出现过 10.7.0.x 与
+  # Cloudflare 的 2a06:98c0:3600::103 在访问。那个接口能指挥本地 Agent 干活、
+  # 还能把改动合并回主干，不该是"谁都能连"的。
+  #
+  # 前端（vite preview 15173）与 cloudflared 隧道都在同一台机器上，
+  # 走 127.0.0.1 完全够用。
+  #
+  # 只有真需要跨机器访问时才改 SERVER_ADDRESS=0.0.0.0，改之前请确认
+  # HUB_GATEWAY_TOKEN 已经配好 —— 没配的话网关接口一律 401（fail-closed），
+  # 但管理后台的登录页仍然暴露在外。
+  address: ${SERVER_ADDRESS:127.0.0.1}
   servlet:
     context-path: /
 
