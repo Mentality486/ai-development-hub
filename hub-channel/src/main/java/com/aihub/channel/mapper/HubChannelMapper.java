@@ -34,6 +34,27 @@ public interface HubChannelMapper extends BaseMapper<HubChannel> {
                      @Param("error") String error);
 
     /**
+     * 刷新心跳。轮询每成功一轮就调一次。
+     *
+     * <p><b>这个方法是给"已连接"这个状态续命的。</b>以前 {@code last_heartbeat_at}
+     * 只在 {@link #updateStatus} 里被顺带写一次，而 {@code updateStatus} 只在
+     * 扫码成功、退出登录、token 失效这三个时刻被调 —— 也就是说，一条渠道只要
+     * 连上过，它的心跳就永远停在扫码那一刻，页面显示"已连接 · 47 小时前"，
+     * 而实际上轮询可能早就断了。反过来看更糟：它可能一直好好地连着，
+     * 却因为心跳太旧被人当成挂了。
+     *
+     * <p>如果原来是 ERROR，说明之前判过失效而现在又能连通了 —— 顺手纠正回
+     * CONNECTED 并清掉错误。注意 SET 子句的顺序：MySQL 是左到右依次求值，
+     * 把 {@code last_error} 的 CASE 放在 {@code status} 之前，它读到的才是旧值；
+     * 反过来写的话，改完 status 再判 'ERROR' 就永远不成立，错误信息会留在页面上。
+     */
+    @Update("UPDATE hub_channel SET "
+            + "last_error = CASE WHEN status = 'ERROR' THEN NULL ELSE last_error END, "
+            + "status = CASE WHEN status = 'ERROR' THEN 'CONNECTED' ELSE status END, "
+            + "last_heartbeat_at = NOW(3), updated_at = NOW(3) WHERE id = #{id}")
+    int touchHeartbeat(@Param("id") Long id);
+
+    /**
      * 某个系统账号名下的微信渠道。
      *
      * <p>多微信号之后，"这个人的微信连着哪个机器人"不能再靠

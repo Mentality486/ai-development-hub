@@ -202,6 +202,11 @@ public class WeChatPoller {
             try {
                 pollOnce(cred);
                 backoff = 2000L;
+                // 一轮长轮询完整跑完（包含网络往返、游标落库）才敢说"还连着"。
+                // 以前这里什么都不写，于是渠道的 last_heartbeat_at 永远停在扫码那一刻：
+                // 页面显示「已连接 · 47 小时前」，用户根本没法判断微信到底还通不通。
+                // 顺带把「之前判过 ERROR、现在又连通了」纠正回 CONNECTED。
+                touchHeartbeat(cred);
             } catch (TokenExpiredException e) {
                 log.warn("微信凭据 {} 已失效：{}（需要重新扫码登录）", credentialId, e.getMessage());
                 credentialMapper.markExpired(cred.getId(), e.getMessage());
@@ -231,6 +236,20 @@ public class WeChatPoller {
             }
         }
         log.info("微信轮询线程已退出（凭据 {}）", credentialId);
+    }
+
+    /**
+     * 把"这一轮真的通了"写进渠道心跳。
+     *
+     * <p>失败只记日志：心跳写不进去不应该让一条本来正常的轮询线程退出 ——
+     * 那等于因为看板画不出来就把业务停了。
+     */
+    private void touchHeartbeat(ChannelCredential cred) {
+        try {
+            channelMapper.touchHeartbeat(cred.getChannelId());
+        } catch (RuntimeException e) {
+            log.debug("刷新微信渠道心跳失败（不影响轮询）：{}", e.getMessage());
+        }
     }
 
     private ChannelCredential reload(Long credentialId) {

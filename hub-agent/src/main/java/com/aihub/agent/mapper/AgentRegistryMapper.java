@@ -68,4 +68,32 @@ public interface AgentRegistryMapper extends BaseMapper<AgentRegistry> {
      */
     @Update("UPDATE agent_registry SET last_error = #{error}, updated_at = NOW() WHERE id = #{id}")
     int updateLastError(@Param("id") Long id, @Param("error") String error);
+
+    /**
+     * 写入当前并发占用数。
+     *
+     * <p><b>这个字段以前没有任何写入方</b>：{@code current_sessions} 建表就有、
+     * 仪表盘和调度打分都在读它，但全仓找不到一处 UPDATE。于是它恒为 0，
+     * 而"忙碌数""可用数""负载 x/y"三个指标全部失真 —— 一个已经满载的 Agent
+     * 在页面上仍然显示"空闲"，调度器也会继续把活派过去。
+     *
+     * <p>真正的占用事实在 {@code agent_session}（{@code status='BUSY'} 的行数），
+     * 这里写的是它的投影。为什么不干脆删掉这一列：它被用在打分和看板上，
+     * 每次读都去 COUNT 一遍会让列表页变成 N+1 查询。所以保留列，但必须有写入方。
+     */
+    @Update("UPDATE agent_registry SET current_sessions = #{n}, updated_at = NOW() WHERE id = #{id}")
+    int updateCurrentSessions(@Param("id") Long id, @Param("n") int n);
+
+    /**
+     * 只在"当前状态确实是 from"时才改成 to。
+     *
+     * <p>用条件 UPDATE 而不是先读后写：探测线程和调度线程会同时改这一行，
+     * 先读后写会把对方刚写的结果覆盖掉（典型后果是刚探测出的 ERROR 被
+     * 一次并发的心跳刷回 ONLINE，于是页面显示在线、实际根本跑不起来）。
+     *
+     * <p>同时刷新 last_heartbeat_at —— 有真实执行在推进，本身就是"活着"的证据。
+     */
+    @Update("UPDATE agent_registry SET status = #{to}, last_heartbeat_at = NOW(), updated_at = NOW() "
+            + "WHERE id = #{id} AND status = #{from}")
+    int transitionStatus(@Param("id") Long id, @Param("from") String from, @Param("to") String to);
 }

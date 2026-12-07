@@ -168,6 +168,16 @@ public class AgentExecutionService {
     }
 
     /**
+     * 占用投影。
+     *
+     * <p>用字段注入而不是构造器参数：{@code hub-agent} 是被上层依赖的模块，
+     * 加构造器参数会让所有调用方跟着改；而且这里缺了它业务照样能跑
+     * （只是仪表盘上的占用数字不动），不该因为一个展示组件而起不来。
+     */
+    @Autowired(required = false)
+    private com.aihub.agent.service.AgentOccupancy occupancy;
+
+    /**
      * Hub 重启后收拾上一轮留下的残局。
      *
      * <p>两件事都必须做，缺一件就会出「状态卡在 RUNNING」的假象：
@@ -281,6 +291,8 @@ public class AgentExecutionService {
             log.debug("session/close 不受支持或被忽略: {}", e.getMessage());
         }
         sessionMapper.closeSession(session.getId(), AgentSession.STATUS_CLOSED);
+        // 关掉会话也可能把最后一个占用的槽位释放掉
+        markBusy(session.getAgentId());
     }
 
     // ------------------------------------------------------------ 执行
@@ -334,12 +346,32 @@ public class AgentExecutionService {
 
         sessionMapper.bumpRunCount(session.getId());
         sessionMapper.updateStatus(session.getId(), AgentSession.STATUS_BUSY, null);
+        // 立刻把"占用"写回注册表，不等定时巡检。
+        //
+        // 巡检是两分钟一轮的兜底，而这里才是事实发生的时刻。只靠巡检的话，
+        // 一个刚开跑的任务在最长两分钟内仍然显示"在线空闲"，调度器会照旧
+        // 把第二张活派给同一个 Agent，撞出一句「已达最大并发」。
+        // 失败不影响执行：状态展示是次要的，跑任务才是主要的。
+        markBusy(session.getAgentId());
 
         RunContext ctx = new RunContext(run, session, normalisedRoot(session.getCwd()));
         ctx.bindTask(taskId, taskNo);
         active.put(run.getId(), ctx);
         executor.submit(() -> execute(ctx));
         return run;
+    }
+
+    /**
+     * 把"这个 Agent 现在有几个活在跑"同步回注册表。
+     *
+     * <p>具体判定在 {@link com.aihub.agent.service.AgentOccupancy} —— 定时巡检也用它，
+     * 两条路必须同一套规则，否则"及时"和"兜底"会互相打架、状态来回抖。
+     * 这里只是转一手，并吞掉异常：状态展示是次要的，跑任务才是主要的。
+     */
+    private void markBusy(Long agentId) {
+        if (occupancy != null) {
+            occupancy.sync(agentId);
+        }
     }
 
     /**
@@ -494,6 +526,9 @@ public class AgentExecutionService {
             }
             sessionMapper.updateStatus(session.getId(), AgentSession.STATUS_ACTIVE, run.getError());
             active.remove(run.getId());
+            // 这一轮结束了，占用要立刻降回来。
+            // 停在 BUSY 是最坏的"卡住"：进程好好的、页面显示忙碌、调度器再也不派活。
+            markBusy(session.getAgentId());
 
             ctx.log(AgentRunLog.KIND_LIFECYCLE, "执行记录已归档，耗时 "
                     + (run.getDurationMs() / 1000.0) + " 秒");
