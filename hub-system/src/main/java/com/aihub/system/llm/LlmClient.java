@@ -247,6 +247,42 @@ public class LlmClient {
         return b + "/chat/completions";
     }
 
+    /**
+     * 把异常翻成一句能指路的话。
+     *
+     * <p>为什么需要它：{@code java.net.ConnectException} 的 {@code getMessage()}
+     * 返回 <b>null</b> —— 异常对象本身不带 message，细节在后者的 cause 里。
+     * 修复前这里是 {@code e.getMessage()}，于是"网关没起"这种最常见、
+     * 最容易修的故障，在所有地方（日志、hub_llm_usage.error、用户看到的回复）
+     * 都呈现为「大模型工具轮调用失败（7ms）：null」。看到 null 的人只会怀疑
+     * 代码有 bug，不会想到去 `ss -ltnp | grep 3425`。
+     *
+     * <p>所以这里至少要说清"连不上哪儿"。上游地址是要给的：它是配置项，
+     * 不是密钥，而运维第一件要做的事正是核对它。
+     */
+    private static String reason(Throwable e, String url) {
+        String msg = e.getMessage();
+        if (e instanceof java.net.http.HttpConnectTimeoutException) {
+            return "连接 " + url + " 超时（对端没响应）";
+        }
+        if (e instanceof java.net.ConnectException) {
+            return "连不上 " + url + "（对端没有在监听，或端口不对）";
+        }
+        if (e instanceof java.net.UnknownHostException) {
+            return "域名解析失败：" + (msg == null ? url : msg);
+        }
+        if (e instanceof java.net.http.HttpTimeoutException) {
+            return "请求 " + url + " 超时（对端已连接但迟迟不返回）";
+        }
+        if (msg != null && !msg.isBlank()) {
+            // 有些包装异常的 message 只有类名，那样等于没说
+            String cls = e.getClass().getSimpleName();
+            return msg.equals(cls) ? cls + "（无详细信息）" : msg;
+        }
+        // 没有 message 也没有已知类型：至少给出类名，别只给 null
+        return e.getClass().getSimpleName() + "（无详细信息，见服务端日志的堆栈）";
+    }
+
     private ObjectNode buildBody(Target t, List<Msg> messages, boolean stream, Integer maxTokens, Double temperature) {
         return buildBody(t, messages, stream, maxTokens, temperature, null);
     }
@@ -381,7 +417,7 @@ public class LlmClient {
             Thread.currentThread().interrupt();
             throw new LlmException("大模型调用被中断", e);
         } catch (Exception e) {
-            throw new LlmException("大模型调用失败（" + (System.currentTimeMillis() - start) + "ms）：" + e.getMessage(), e);
+            throw new LlmException("大模型调用失败（" + (System.currentTimeMillis() - start) + "ms）：" + reason(e, url(t)), e);
         }
     }
 
@@ -449,7 +485,7 @@ public class LlmClient {
             Thread.currentThread().interrupt();
             throw new LlmException("大模型工具轮调用被中断", e);
         } catch (Exception e) {
-            throw new LlmException("大模型工具轮调用失败（" + (System.currentTimeMillis() - start) + "ms）：" + e.getMessage(), e);
+            throw new LlmException("大模型工具轮调用失败（" + (System.currentTimeMillis() - start) + "ms）：" + reason(e, url(t)), e);
         }
     }
 
@@ -608,7 +644,7 @@ public class LlmClient {
             Thread.currentThread().interrupt();
             throw new LlmException("大模型流式调用被中断", e);
         } catch (Exception e) {
-            throw new LlmException("大模型流式调用失败：" + e.getMessage(), e);
+            throw new LlmException("大模型流式调用失败：" + reason(e, url(t)), e);
         }
     }
 
