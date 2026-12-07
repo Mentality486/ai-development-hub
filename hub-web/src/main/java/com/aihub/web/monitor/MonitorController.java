@@ -1,6 +1,7 @@
 package com.aihub.web.monitor;
 
 import com.aihub.common.R;
+import com.aihub.monitor.service.LogRetentionJob;
 import com.aihub.monitor.service.MonitorService;
 import com.aihub.monitor.service.StartupSelfCheck;
 import com.aihub.monitor.vo.Alert;
@@ -8,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,10 +27,13 @@ public class MonitorController {
 
     private final MonitorService monitorService;
     private final StartupSelfCheck selfCheck;
+    private final LogRetentionJob logRetentionJob;
 
-    public MonitorController(MonitorService monitorService, StartupSelfCheck selfCheck) {
+    public MonitorController(MonitorService monitorService, StartupSelfCheck selfCheck,
+                             LogRetentionJob logRetentionJob) {
         this.monitorService = monitorService;
         this.selfCheck = selfCheck;
+        this.logRetentionJob = logRetentionJob;
     }
 
     /**
@@ -69,5 +74,20 @@ public class MonitorController {
     @GetMapping("/alerts")
     public R<List<Alert>> alerts() {
         return R.ok(monitorService.alerts());
+    }
+
+    /**
+     * 手工触发一次日志保留期清理。
+     *
+     * <p>为什么要这个入口：清理挂在每天凌晨 03:40，而验证一段"每天三点半才跑"
+     * 的代码只能等到第二天 —— 这种代码基本等于没被验证过。
+     * 有了这个端点就能当场跑、当场看删了多少条。
+     *
+     * <p>只删超过保留期的数据，跑几次结果一样，所以不做幂等保护；
+     * 但它删的是日志，权限上仍归在管理端（登录 + 管理员）。
+     */
+    @PostMapping("/log-retention/prune")
+    public R<Map<String, Integer>> pruneLogs() {
+        return R.ok(logRetentionJob.prune());
     }
 }

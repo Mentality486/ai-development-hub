@@ -54,6 +54,13 @@ public class PermissionInterceptor implements HandlerInterceptor {
         RULES.put("/api/approvals", new String[]{"approval:view", "approval:decide"});
         RULES.put("/api/memories", new String[]{"memory:view", "memory:manage"});
         RULES.put("/api/monitor", new String[]{"monitor:view", null});
+        // 手工触发日志清理要单独提一档。
+        //
+        // /api/monitor 整条前缀的写权限是 null（监控页只看，没有写操作），
+        // 于是任何能看监控的人都能 POST 这个清理端点 —— 它删的虽然是过期日志，
+        // 但"能删数据"和"能看数字"不该是同一个门槛。
+        // 前缀比 /api/monitor 长，matchRule 最长优先会先命中这条。
+        RULES.put("/api/monitor/log-retention", new String[]{"monitor:view", "setting:manage"});
         RULES.put("/api/audit", new String[]{"audit:view", null});
         RULES.put("/api/settings", new String[]{"setting:view", "setting:manage"});
         RULES.put("/api/identity", new String[]{"identity:view", "identity:manage"});

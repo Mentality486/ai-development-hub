@@ -48,6 +48,32 @@ public final class SettingKeys {
      */
     public static final String WORKTREE_RETENTION_HOURS = "system.worktree.retention-hours";
 
+    /**
+     * 执行日志（{@code agent_run_log}）保留多少天。
+     *
+     * <p>这张表是 Agent 每一条输出记录，三张日志表里增长最快的一个：
+     * 实测四天 3527 行。它是排查「那一次到底发生了什么」的唯一依据，
+     * 太短会让复盘无从下手；但它也最不值钱 —— 结论已经落在
+     * {@code hub_task} 和交付物表里，这里留的是过程。
+     */
+    public static final String RUN_LOG_RETENTION_DAYS = "system.run-log.retention-days";
+
+    /**
+     * 任务日志（{@code hub_task_log}）保留多少天。
+     *
+     * <p>比执行日志重要一层：它是给用户看的推进过程（派了谁、卡在哪一步、
+     * 为什么失败），任务详情页直接读它。所以默认留得比执行日志久。
+     */
+    public static final String TASK_LOG_RETENTION_DAYS = "system.task-log.retention-days";
+
+    /**
+     * 对话消息（{@code hub_conversation_message}）保留多少天。
+     *
+     * <p><b>只清已经结束的对话</b>：进行中的对话无论多久以前开的都不删，
+     * 否则用户翻聊天记录时会突然少一段 —— 那比占几 MB 磁盘糟得多。
+     */
+    public static final String CONVERSATION_RETENTION_DAYS = "system.conversation.retention-days";
+
     private SettingKeys() {
     }
 }
