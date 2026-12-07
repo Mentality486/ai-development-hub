@@ -103,6 +103,22 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     int bumpRetry(@Param("id") Long id);
 
     /**
+     * 补上完成时间。
+     *
+     * <p><b>为什么不能靠 {@code updateById}</b>：那个方法会按主键把整个实体写回去，
+     * 而调用点手里这份对象可能已经过期（并发下别人刚改过状态），会把刚写入的
+     * {@code status} 覆盖掉。这里只改一列。
+     *
+     * <p><b>为什么只补不覆盖</b>：{@code finished_at IS NULL} 是条件的一部分。
+     * 有些路径（自动重试后再次成功）在一个任务上会多次进入终态，
+     * 那时"第一次失败的时间"没有意义，第一次真正完成的时间才有 ——
+     * 所以谁先写上就留着谁，后来的不覆盖。
+     */
+    @Update("UPDATE hub_task SET finished_at = #{at}, updated_at = NOW(3) "
+            + "WHERE id = #{id} AND finished_at IS NULL")
+    int markFinished(@Param("id") Long id, @Param("at") java.time.LocalDateTime at);
+
+    /**
      * 清空错误信息。
      *
      * <p><b>为什么不能用 {@code updateById} 传 null</b>（踩过两次）：MyBatis-Plus 的

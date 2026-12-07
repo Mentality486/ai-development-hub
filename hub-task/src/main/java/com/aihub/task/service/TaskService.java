@@ -815,16 +815,35 @@ public class TaskService {
                     "任务状态已被其它操作改变，请刷新后重试");
         }
         t.setStatus(to);
-        // 进终态就把它挂着的待审批单作废。
-        //
-        // 不做这一步的后果不是"多几行脏数据"：TASK-10112 已经 SUCCESS 了，
-        // 那 6 张 PENDING 单还在，点「批准」会走 TaskDispatcher.onApprovalDecided ——
-        // 按单号找不到还能被唤醒的任务，直接 return；而单子已经被标成 APPROVED。
-        // 界面显示"已批准"、任务毫无变化，人只会以为系统坏了。
-        //
-        // 放在 transition 里而不是每个调用点各写一遍：收尾路径有四条
-        // （正常完成、无可用 Agent、重试耗尽、人工取消），漏掉任何一条都会留下死单。
         if (TaskStatus.terminal(to)) {
+            // 进终态就把 finished_at 补上 —— 不管从哪条路进来的。
+            //
+            // 为什么挪到这里：原来只有 TaskDispatcher 的两条路径自己 setFinishedAt，
+            // 人工取消（cancel）和"没有可调度的 Agent"这两条都没设。
+            // 后果不是"少一个时间戳"：回收器的候选集按 finished_at 筛
+            // （worktree_cleaned_at IS NULL AND finished_at IS NOT NULL AND finished_at < ?），
+            // finished_at 为 NULL 的行永远进不了候选集，它的 worktree 就永远回收不掉。
+            // 实测就是这样留下两条：TASK-10012（FAILED）与 TASK-10020（CANCELLED），
+            // 目录早就不在了，记录还挂着。
+            //
+            // 用条件 SQL 而不是 updateById：后者会把内存里这份可能已经过期的其他字段
+            // 整行写回去，覆盖掉刚刚 transition 成功写入的 status。
+            //
+            // 只在原来为 null 时补：FAILED 经重试后再次进终态是常态，
+            // 那条路上第一次的时间没有意义，后来那次才有。
+            if (t.getFinishedAt() == null) {
+                t.setFinishedAt(java.time.LocalDateTime.now());
+                taskMapper.markFinished(t.getId(), t.getFinishedAt());
+            }
+            // 挂着的待审批单一起作废。
+            //
+            // 不做这一步的后果不是"多几行脏数据"：TASK-10112 已经 SUCCESS 了，
+            // 那 6 张 PENDING 单还在，点「批准」会走 TaskDispatcher.onApprovalDecided ——
+            // 按单号找不到还能被唤醒的任务，直接 return；而单子已经被标成 APPROVED。
+            // 界面显示"已批准"、任务毫无变化，人只会以为系统坏了。
+            //
+            // 放在 transition 里而不是每个调用点各写一遍：收尾路径有四条
+            // （正常完成、无可用 Agent、重试耗尽、人工取消），漏掉任何一条都会留下死单。
             try {
                 approvalCloser().cancelPendingForTask(t.getId(),
                         // label() 本身就带"已"（「已完成」「已取消」「已失败」），
