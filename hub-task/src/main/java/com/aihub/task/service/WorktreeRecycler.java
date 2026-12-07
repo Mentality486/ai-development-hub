@@ -9,6 +9,7 @@ import com.aihub.task.entity.HubTask;
 import com.aihub.task.entity.TaskLog;
 import com.aihub.task.mapper.HubTaskMapper;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,10 +33,24 @@ import org.springframework.stereotype.Component;
  * <p><b>为什么只回收终态且留够时间的任务</b>：刚失败的任务用户往往要去看现场，
  * 立刻删掉等于把现场毁了。默认留 24 小时（可配），到期才动。
  *
- * <p><b>为什么必须先有本地提交才敢删</b>：删工作区就是删掉那些改动本身。
- * 若项目不允许本地提交、或提交失败，那么工作区里那堆未提交改动是<b>唯一</b>的成果，
- * 删掉就真没了。所以：交付物表里有 commit_sha 才回收，否则一律跳过并记日志 ——
- * 宁可留着占几百 MB，也不能把用户唯一的一份成果删掉。
+ * <p><b>为什么以前必须先有本地提交才敢删，现在又改了</b>：删工作区就是删掉那些改动本身 ——
+ * 若项目不允许本地提交、或提交失败，工作区里那堆未提交改动是<b>唯一</b>的成果，
+ * 删掉就真没了。这条顾虑是对的，但原来的实现把它推广过头了：判据是"交付物表里有
+ * commit_sha 才回收"，于是一个<b>干干净净、什么都没改</b>的工作区也永远删不掉。
+ * 实测 8 个工作区全是 {@code git status --porcelain} 零行，其中 5 个没有提交，
+ * 白占着几百 MB，而回收器每小时都在跳过它们。
+ *
+ * <p>现在的判据是"<b>删掉会不会丢东西</b>"，两条路都行：
+ * <ol>
+ *   <li>有本地提交 —— 改动在分支上，工作区里剩下的只是检出内容；</li>
+ *   <li>没有提交，但工作区里也没有任何未提交改动 —— 那是个空壳，删掉不丢任何东西。</li>
+ * </ol>
+ * 第 2 条只有 git 能判断（{@code git status --porcelain}），所以问
+ * {@link WorktreeRemover#clean}，回收器自己不跑 git。判不出来时它返回 false，
+ * 也就是按"不干净"处理 —— 说干净说错一次的代价是不可逆的。
+ *
+ * <p><b>仍然绝不强删有改动的工作区</b>：那是用户（或 Agent）唯一的一份成果。
+ * 这样的任务会一直留在候选集里、每小时被跳过一次，宁可占磁盘也不动它。
  */
 @Component
 public class WorktreeRecycler {
@@ -84,11 +99,25 @@ public class WorktreeRecycler {
         }
         int hours = retentionHours();
         LocalDateTime before = LocalDateTime.now().minusHours(hours);
-        List<HubTask> candidates;
+        List<HubTask> candidates = new ArrayList<>();
         try {
-            candidates = taskMapper.selectRecyclableWorktrees(before, BATCH);
+            candidates.addAll(taskMapper.selectRecyclableWorktrees(before, BATCH));
         } catch (RuntimeException e) {
             log.warn("查出可回收工作区失败（下轮重试）：{}", e.getMessage());
+            return 0;
+        }
+        // 第二条腿：没有本地提交、但工作区可能已经是空壳的任务。
+        //
+        // 为什么不合并成一条 SQL：那条查询的 commit 条件是防饥饿的护栏（见
+        // selectRecyclableWorktrees 的注释），单独去掉它会让真有未提交改动的任务
+        // 每轮占满名额、把正常的挤掉。两条查询各占各的名额，脏的只堵这一条腿。
+        try {
+            candidates.addAll(taskMapper.selectRecyclableWorktreesWithoutCommit(before, BATCH));
+        } catch (RuntimeException e) {
+            // 这条查不出来不影响前面那批 —— 它们已经在 candidates 里了
+            log.warn("查出没有提交的可回收工作区失败（下轮重试）：{}", e.getMessage());
+        }
+        if (candidates.isEmpty()) {
             return 0;
         }
         int done = 0;
@@ -117,18 +146,25 @@ public class WorktreeRecycler {
                 // 一旦有人写进了别的路径，自动清理就成了删用户代码的工具。
                 return false;
             }
-            // 有没有把成果留下来？
+            // 有没有把成果留下来？两条路都能证明"删掉不丢东西"：
+            //   1. 有本地提交 —— 改动在分支上，工作区剩下的只是检出内容；
+            //   2. 没有提交，但工作区里也没有任何未提交改动 —— 那是个空壳。
+            // 第 2 条是这次补的。原来的判据只有第 1 条，本意是怕删掉用户唯一那份成果，
+            // 但把"干净的空壳"也一并判死了：项目关掉自动提交时 commit_sha 恒为 NULL，
+            // 于是工作区哪怕一个改动都没有也永远删不掉。实测 8 个工作区全干净、
+            // 5 个没有提交，白占着磁盘，而回收器每小时都在跳过它们。
             TaskDeliveryService delivery = deliveryProvider == null
                     ? null : deliveryProvider.getIfAvailable();
             String commitSha = delivery == null ? null : committedSha(delivery, task.getId());
             if (commitSha == null) {
-                // 正常情况下走不到这里：SQL 已经把"没有本地提交"的任务排除在候选集之外
-                // （详见 selectRecyclableWorktrees 的注释 —— 留在取数之后会饿死后面的任务）。
-                // 这条是兜底：交付物被人手工删掉之类的意外。
-                // 只打 log 不写任务日志：这个分支每轮都会命中同一批任务，
-                // 写进 hub_task_log 就是每小时重复一条同样的话，把真正有用的记录埋掉。
-                log.warn("任务 {} 的工作区暂不回收：查不到本地提交（路径 {}）", task.getTaskNo(), path);
-                return false;
+                // 没有提交不等于有成果。真正该怕的是"有没提交的改动"，这只有 git 知道，
+                // 所以判据问 wt.clean(路径) 而不是自己猜。判不出来时它返回 false（按脏处理）——
+                // 说"干净"说错一次的代价是不可逆的。
+                if (!wt.clean(path)) {
+                    log.warn("任务 {} 的工作区里还有未提交的改动，不回收（路径 {}）",
+                            task.getTaskNo(), path);
+                    return false;
+                }
             }
             HubProject project = task.getProjectId() == null
                     ? null : projectMapper.selectById(task.getProjectId());
@@ -140,13 +176,17 @@ public class WorktreeRecycler {
                         task.getTaskNo());
                 return false;
             }
-            // force=true：改动已提交在任务分支上，工作区里剩下的只是检出内容，
-            // 不走 force 的话 git 会因为"有未跟踪文件"拒绝删除（例如 target/）。
-            wt.remove(project.getLocalPath(), taskNoOf(task, path), true);
+            // force=true 只在真的有提交时用。
+            //
+            // 有提交时：改动已经在分支上，工作区里剩下的只是检出内容，不走 force 的话
+            // git 会因为"有未跟踪文件"拒绝删除（例如 target/）。
+            // 没有提交时：能走到这里说明已经确认过工作区是干净的，此时仍有未跟踪文件
+            // 就只可能是构建产物，但**不该由我们替用户决定**它们能不能删 ——
+            // 那是 Agent 或用户自己放进去的东西，force=false 让 git 自己判断，
+            // 报错就留着，下轮再看。宁可多留一轮，也不要一次删错。
+            wt.remove(project.getLocalPath(), taskNoOf(task, path), commitSha != null);
             taskMapper.setWorktreeCleanedAt(task.getId(), LocalDateTime.now());
-            taskService.log(task.getId(), TaskLog.TYPE_STATE,
-                    "工作区已回收（" + path + "）。改动保留在分支 " + nz(task.getBranchName())
-                            + " 的提交 " + commitSha.substring(0, Math.min(8, commitSha.length())) + " 上");
+            taskService.log(task.getId(), TaskLog.TYPE_STATE, recordText(path, task, commitSha));
             return true;
         } catch (RuntimeException e) {
             log.warn("回收任务 {} 的工作区失败：{}", task.getTaskNo(), e.getMessage());
@@ -191,5 +231,22 @@ public class WorktreeRecycler {
 
     private static String nz(String s) {
         return s == null ? "-" : s;
+    }
+
+    /**
+     * 回收之后写进任务日志的那句话。
+     *
+     * <p>有提交和没提交要说清楚，因为"改动在哪"的答案完全不同：有提交时说分支与提交号，
+     * 人可以直接 {@code git show} 去看；没提交时不能含糊地说"改动保留在分支上" ——
+     * 那会让人以为有东西可找，其实什么也没改。这是 TASK-10115 那类事故的另一种形态：
+     * 报告说得很像成果还在，实际什么都没有。
+     */
+    private static String recordText(String path, HubTask task, String commitSha) {
+        if (commitSha == null) {
+            return "工作区已回收（" + path + "）。这个任务没有产生本地提交，"
+                    + "回收前已确认工作区里没有未提交的改动，所以没有内容丢失";
+        }
+        return "工作区已回收（" + path + "）。改动保留在分支 " + nz(task.getBranchName())
+                + " 的提交 " + commitSha.substring(0, Math.min(8, commitSha.length())) + " 上";
     }
 }

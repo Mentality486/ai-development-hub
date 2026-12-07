@@ -70,10 +70,11 @@ class WorktreeRecyclerTest {
 
     @Test
     void refusesWhenNoCommitExists() {
-        // 没有本地提交 = 工作区里那堆改动是唯一的成果。
+        // 没有本地提交、工作区里还有改动 = 那堆改动是唯一的成果。
         // 宁可留着占几百 MB，也不能把用户唯一的一份成果删掉。
         HubTask t = task(2L, "/home/wangchong/ai-hub/worktrees/wx-2-123");
         when(remover.managed(anyString())).thenReturn(true);
+        when(remover.clean(anyString())).thenReturn(false);
         TaskDelivery d = new TaskDelivery();
         d.setCommitSha(null);
         when(delivery.of(2L)).thenReturn(d);
@@ -87,10 +88,88 @@ class WorktreeRecyclerTest {
     void refusesWhenDeliveryRowMissing() {
         HubTask t = task(3L, "/home/wangchong/ai-hub/worktrees/wx-3");
         when(remover.managed(anyString())).thenReturn(true);
+        when(remover.clean(anyString())).thenReturn(false);
         when(delivery.of(3L)).thenReturn(null);
         assertFalse(recycler.recycleOne(t, remover));
         verify(remover, never()).remove(anyString(), anyString(), anyBoolean());
         verify(projectMapper, never()).selectById(any());
+    }
+
+    @Test
+    void cleanWorktreeWithoutCommitIsRecycled() {
+        // 这条是本次修复的核心：没有提交、但工作区里一个改动都没有的空壳，
+        // 原来永远删不掉（判据只看 commit_sha）。实测 8 个工作区全干净、
+        // 5 个没有提交，白占着磁盘而回收器每小时跳过它们。
+        HubTask t = task(20L, "/home/wangchong/ai-hub/worktrees/wx-2-1796384628219");
+        when(remover.managed(anyString())).thenReturn(true);
+        when(remover.clean(anyString())).thenReturn(true);
+        when(delivery.of(20L)).thenReturn(null);
+        when(projectMapper.selectById(any())).thenReturn(project());
+
+        assertTrue(recycler.recycleOne(t, remover));
+        verify(remover).remove(eq("/home/wangchong/projects/mgiot-pms"),
+                eq("wx-2-1796384628219"), eq(false));
+        verify(taskMapper).setWorktreeCleanedAt(eq(20L), any(LocalDateTime.class));
+    }
+
+    @Test
+    void cleanCheckIsOnlyConsultedWhenThereIsNoCommit() {
+        // 有提交时不该再跑一次 git status —— 那是一次多余的子进程，
+        // 而且会让"有提交"这条正常路径多出一个可能失败的点。
+        HubTask t = task(21L, "/home/wangchong/ai-hub/worktrees/wx-21");
+        when(remover.managed(anyString())).thenReturn(true);
+        when(delivery.of(21L)).thenReturn(committed("deadbeef"));
+        when(projectMapper.selectById(any())).thenReturn(project());
+
+        assertTrue(recycler.recycleOne(t, remover));
+        verify(remover, never()).clean(anyString());
+    }
+
+    @Test
+    void unreadableCleanCheckKeepsTheWorktree() {
+        // clean() 判不出来时会抛或返回 false。两种都不能删 ——
+        // "说干净"说错一次的代价不可逆，说"不干净"只是多占几天磁盘。
+        HubTask t = task(22L, "/home/wangchong/ai-hub/worktrees/wx-22");
+        when(remover.managed(anyString())).thenReturn(true);
+        when(remover.clean(anyString())).thenThrow(new RuntimeException("git 不支持"));
+        when(delivery.of(22L)).thenReturn(null);
+
+        assertFalse(recycler.recycleOne(t, remover));
+        verify(remover, never()).remove(anyString(), anyString(), anyBoolean());
+    }
+
+    @Test
+    void bothCandidateQueriesContribute() {
+        // 两条腿各自取数：只跑一条的话，"没有提交但干净"那批永远进不来。
+        HubTask withCommit = task(30L, "/home/wangchong/ai-hub/worktrees/wx-30");
+        HubTask withoutCommit = task(31L, "/home/wangchong/ai-hub/worktrees/wx-31");
+        when(taskMapper.selectRecyclableWorktrees(any(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(withCommit));
+        when(taskMapper.selectRecyclableWorktreesWithoutCommit(
+                any(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(withoutCommit));
+        when(remover.managed(anyString())).thenReturn(true);
+        when(remover.clean(anyString())).thenReturn(true);
+        when(delivery.of(30L)).thenReturn(committed("aaa"));
+        when(delivery.of(31L)).thenReturn(null);
+        when(projectMapper.selectById(any())).thenReturn(project());
+
+        assertEquals(2, recycler.recycle());
+    }
+
+    @Test
+    void secondQueryFailureDoesNotLoseFirstBatch() {
+        // 第二条查询挂了，第一条已经取到的那批不能跟着丢。
+        HubTask withCommit = task(32L, "/home/wangchong/ai-hub/worktrees/wx-32");
+        when(taskMapper.selectRecyclableWorktrees(any(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of(withCommit));
+        when(taskMapper.selectRecyclableWorktreesWithoutCommit(
+                any(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenThrow(new RuntimeException("db hiccup"));
+        when(remover.managed(anyString())).thenReturn(true);
+        when(delivery.of(32L)).thenReturn(committed("bbb"));
+        when(projectMapper.selectById(any())).thenReturn(project());
+
+        assertEquals(1, recycler.recycle());
     }
 
     @Test

@@ -84,6 +84,33 @@ class WorktreeRecyclerStarvationTest {
     }
 
     @Test
+    void secondQueryMustExplicitlyExcludeCommits() {
+        // 后补的"没有提交"那条腿必须真的只捞没有提交的。
+        //
+        // 为什么单独一条用例盯它：两条查询是"各占各的名额"这个设计的关键。
+        // 如果第二条查询漏写 NOT EXISTS，它就会把有提交的任务也捞进来，
+        // 同一批任务在两处各占一次名额 —— 等于 BATCH 被悄悄改成 10，
+        // 而且某天有人删掉第一条查询时不会有人发现（两条看起来差不多）。
+        Select select = AnnotationUtils.findAnnotation(
+                findMethod(HubTaskMapper.class, "selectRecyclableWorktreesWithoutCommit"),
+                Select.class);
+        assertNotNull(select, "selectRecyclableWorktreesWithoutCommit 必须带 @Select");
+        String sql = String.join(" ", select.value()).toLowerCase();
+
+        assertTrue(sql.contains("not exists") && sql.contains("hub_task_delivery"),
+                "第二条查询必须把'交付物表里有提交'的排除掉，否则两条查询会捞到同一批任务：\n"
+                        + sql);
+        assertTrue(sql.contains("commit_sha is null"),
+                "第二条查询的判据是 commit_sha 为空：\n" + sql);
+        assertTrue(sql.contains("worktree_cleaned_at") && sql.contains("limit"),
+                "第二条查询同样要排除已回收、并且带 LIMIT：\n" + sql);
+        assertTrue(sql.contains("'success'") && sql.contains("'failed'")
+                        && sql.contains("'cancelled'"),
+                "两条查询都只能碰终态任务 —— 把 RUNNING 的工作区删掉等于让下一步在空目录里跑：\n"
+                        + sql);
+    }
+
+    @Test
     void skippingAnIneligibleTaskWritesNoTaskLog() {
         when(taskMapper.selectRecyclableWorktrees(any(LocalDateTime.class), anyInt()))
                 .thenReturn(List.of(task(9L, "TASK-9", "/home/wangchong/ai-hub/worktrees/aaa")));

@@ -19,6 +19,27 @@ public interface WorktreeRemover {
     boolean managed(String worktreePath);
 
     /**
+     * 这个工作区里还有没有未提交的改动。
+     *
+     * <p><b>为什么要问这一句</b>：回收器原来的判据是"交付物表里有 commit_sha 才删"。
+     * 这条规则是怕删掉用户唯一的一份成果，方向没错，但把另一大半情况也一并判死了 ——
+     * 项目关掉自动提交、或者 Agent 压根没改文件时，工作区里干干净净什么都没有，
+     * 照样被当成"可能藏着成果"永远留着。实测 8 个工作区里 5 个是这种空壳，
+     * 白占着磁盘，而回收器每小时都在跳过它们。
+     *
+     * <p>真正该怕的不是"没有提交"，而是"有没提交的改动"。这两件事只有 git 能区分，
+     * 所以判据必须由实现方回答，{@code hub-task} 里不许自己跑 git ——
+     * 那正是当初把依赖图搞乱的原因。
+     *
+     * <p><b>判不出来时怎么办</b>：实现方应当保守地返回 {@code false}（当作不干净）。
+     * 说"干净"的代价是不可逆的，说"不干净"只是多占几天磁盘。
+     *
+     * @param worktreePath 工作区目录
+     * @return true 表示可以安全删除（没有任何未提交内容，目录不存在也算没有东西可丢）
+     */
+    boolean clean(String worktreePath);
+
+    /**
      * 用 {@code git worktree remove} 正规清理。
      *
      * <p>不能换成 {@code rm -rf}：worktree 在仓库的 {@code .git/worktrees/} 下有登记，
@@ -68,6 +89,12 @@ public interface WorktreeRemover {
     WorktreeRemover NONE = new WorktreeRemover() {
         @Override
         public boolean managed(String worktreePath) {
+            return false;
+        }
+
+        @Override
+        public boolean clean(String worktreePath) {
+            // 空实现：判不出来就不让它过，宁可多占磁盘
             return false;
         }
 

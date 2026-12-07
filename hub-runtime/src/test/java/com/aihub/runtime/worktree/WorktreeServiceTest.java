@@ -332,6 +332,207 @@ class WorktreeServiceTest {
         service.remove(own.toString(), "TASK-M7", true);
     }
 
+    // ------------------------------------------------------------ 判干净
+
+    /**
+     * 这组用例盯的是回收器的新判据。
+     *
+     * <p>它决定"这个工作区能不能删"，说错一次的代价是不可逆的，所以不能只靠 mock：
+     * {@code git status --porcelain} 对各种文件状态的反应必须实测 ——
+     * 尤其是构建产物（被 gitignore 的 {@code target/}）到底算不算"有改动"，
+     * 这件事靠猜会猜反。
+     */
+
+    @Test
+    @DisplayName("干净的工作区判为可删 —— 构建产物不算改动")
+    void cleanReturnsTrueForCleanWorktree() throws Exception {
+        // .gitignore 必须在开 worktree 之前提交：worktree 是从 HEAD 检出来的，
+        // 建完再往主副本加文件，worktree 里那版根本看不到它，
+        // target/ 就成了"未跟踪文件"而不是"被忽略的构建产物"，用例会指向错误的结论。
+        Path own = newRepo("clean-ok");
+        Files.writeString(own.resolve(".gitignore"), "target/\n", StandardCharsets.UTF_8);
+        git(own, "add", ".gitignore");
+        git(own, "commit", "-q", "-m", "ignore target");
+
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "CLEAN-1", null, true);
+        Path wt = Path.of(r.path());
+        try {
+            // 关键：造一堆构建产物。实测的现场里就有跑过 mvn package 与前端构建的
+            // 工作区（416MB），如果把这些当"改动"，新判据等于没放宽。
+            Files.createDirectories(wt.resolve("target"));
+            Files.writeString(wt.resolve("target/app.jar"), "x".repeat(1000),
+                    StandardCharsets.UTF_8);
+
+            assertTrue(service.clean(wt.toString()),
+                    "被 gitignore 的构建产物不算未提交改动，否则新判据等于没放宽");
+        } finally {
+            service.remove(own.toString(), "CLEAN-1", true);
+        }
+    }
+
+    @Test
+    @DisplayName("改过的文件判为不可删")
+    void cleanReturnsFalseWhenFileModified() throws Exception {
+        Path own = newRepo("clean-dirty");
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "CLEAN-2", null, true);
+        Path wt = Path.of(r.path());
+        try {
+            Files.writeString(wt.resolve("README.md"), "# changed\n", StandardCharsets.UTF_8);
+            assertFalse(service.clean(wt.toString()),
+                    "有未提交改动就是不可删 —— 那是这个任务唯一的一份成果");
+        } finally {
+            service.remove(own.toString(), "CLEAN-2", true);
+        }
+    }
+
+    @Test
+    @DisplayName("未跟踪的新文件也算不可删")
+    void cleanReturnsFalseForUntrackedFile() throws Exception {
+        Path own = newRepo("clean-untracked");
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "CLEAN-3", null, true);
+        Path wt = Path.of(r.path());
+        try {
+            Files.writeString(wt.resolve("New.java"), "class New {}\n", StandardCharsets.UTF_8);
+            assertFalse(service.clean(wt.toString()),
+                    "新文件不在 git 里，删掉就找不回来，必须算脏");
+        } finally {
+            service.remove(own.toString(), "CLEAN-3", true);
+        }
+    }
+
+    @Test
+    @DisplayName("目录已经不存在时判为可删 —— 没有东西可丢")
+    void cleanOnMissingPathIsClean() throws Exception {
+        Path own = newRepo("clean-missing");
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "CLEAN-4", null, true);
+        Path wt = Path.of(r.path());
+        // 模拟"有人手工把目录删了"：实测有三个任务就是这么变成死链的，
+        // 它们原来因为 git worktree remove 报 not a working tree 永远回收不掉。
+        deleteRecursively(wt);
+        assertTrue(service.clean(wt.toString()),
+                "目录都没了，没有东西可丢，应当允许走收尾流程");
+    }
+
+    @Test
+    @DisplayName("托管目录里但不是 git 工作区时，判不出来就按不可删处理")
+    void cleanTreatsUnreadableDirectoryAsDirty() throws Exception {
+        // 真实会遇到的形态：目录在托管根下，但里面的 .git 文件没了（被人手工删过、
+        // 或者 cp 了一份出来）。这时 `git status` 返回 128，我们判不出"干不干净"。
+        //
+        // 判不出来必须按"不干净"处理：说"干净"的代价是删除，而删除不可逆。
+        Path own = newRepo("clean-not-a-repo");
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "CLEAN-5", null, true);
+        Path wt = Path.of(r.path());
+        Files.deleteIfExists(wt.resolve(".git"));
+
+        assertFalse(service.clean(wt.toString()),
+                "git 都读不出来，不能据此判断可以删");
+    }
+
+    @Test
+    @DisplayName("托管范围之外的路径一律判为不可删")
+    void cleanRefusesPathOutsideManagedRoot() {
+        assertFalse(service.clean(repo.toString()),
+                "不归我们管的路径不回答'干净' —— 这个答案会被用来决定要不要删");
+        assertFalse(service.clean(null));
+        assertFalse(service.clean("  "));
+    }
+
+    @Test
+    @DisplayName("目录已不存在时 remove 会清掉悬空登记而不是报错")
+    void removeToleratesAlreadyPrunedWorktree() throws Exception {
+        Path own = newRepo("prune-missing");
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "PRUNE-1", null, true);
+        Path wt = Path.of(r.path());
+        deleteRecursively(wt);
+        // 关键：目录删掉之后还要把登记也 prune 掉，才复现出线上那三个死链的形态。
+        //
+        // 只删目录是不够的 —— 实测 `git worktree remove` 对"登记还在、目录没了"
+        // 自己就能成功（exit 0），所以那样写的用例测的是 git 自带的行为，
+        // 根本碰不到我们这条恢复分支（第一版就是这样，把恢复分支删掉照样全绿）。
+        //
+        // 登记没了之后 `git worktree remove` 才会报
+        // `fatal: '...' is not a working tree`，而线上正是这个错误让三个任务
+        // 每小时失败一次、详情页永远显示一个不存在的路径。
+        git(own, "worktree", "prune");
+
+        service.remove(own.toString(), "PRUNE-1", false);
+
+        Process list = new ProcessBuilder("git", "-C", own.toString(), "worktree", "list")
+                .redirectErrorStream(true).start();
+        String out = new String(list.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        list.waitFor(30, TimeUnit.SECONDS);
+        assertFalse(out.contains("PRUNE-1"),
+                "回收之后不应该还留着这条登记：" + out);
+    }
+
+    @Test
+    @DisplayName("目录已不存在、但分支上有未合并提交时，remove 不许删分支")
+    void removeKeepsBranchWhenMergedCheckFails() throws Exception {
+        // TASK-10115 那条教训的另一半。当时是无条件 git branch -D 把成果删了，
+        // 而现在这条路径连目录都不在了，更容易让人以为"什么都没有"而顺手删掉。
+        Path own = newRepo("prune-keep-branch");
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "PRUNE-2", null, true);
+        Path wt = Path.of(r.path());
+        Files.writeString(wt.resolve("README.md"), "# work in task branch\n",
+                StandardCharsets.UTF_8);
+        git(wt, "add", ".");
+        git(wt, "commit", "-q", "-m", "task work");
+        deleteRecursively(wt);
+        git(own, "worktree", "prune");
+
+        service.remove(own.toString(), "PRUNE-2", false);
+
+        Process p = new ProcessBuilder("git", "-C", own.toString(), "branch", "--list",
+                "task/PRUNE-2").redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        p.waitFor(30, TimeUnit.SECONDS);
+        assertTrue(out.contains("task/PRUNE-2"),
+                "分支里有没合进主副本的提交，删掉就等于把成果删了：" + out);
+    }
+
+    @Test
+    @DisplayName("目录已不存在、分支内容也确实已合并时，remove 要顺手删掉分支")
+    void removeDropsMergedBranchEvenWhenWorktreeIsGone() throws Exception {
+        // 上一条的正面：两条路径（正常删目录 / 从 not a working tree 里恢复）
+        // 走的是同一个 dropBranchIfMerged，规则必须一样。
+        //
+        // 缺这条用例时，把恢复分支里的 dropBranchIfMerged 删掉照样全绿 ——
+        // 那意味着"已合并的分支"只能靠正常删目录那条路清理，而线上那三个死链
+        // 永远走不到那条路，分支就会一条条积在那里（实测 mgiot-pms 里 13 条
+        // task/* 分支有 9 条是这样留下的孤儿）。
+        Path own = newRepo("prune-drop-branch");
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "PRUNE-3", null, true);
+        Path wt = Path.of(r.path());
+        // 不做任何提交 → 分支和主副本 HEAD 是同一个点，merge-base --is-ancestor 成立
+        deleteRecursively(wt);
+        git(own, "worktree", "prune");
+
+        service.remove(own.toString(), "PRUNE-3", false);
+
+        Process p = new ProcessBuilder("git", "-C", own.toString(), "branch", "--list",
+                "task/PRUNE-3").redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        p.waitFor(30, TimeUnit.SECONDS);
+        assertTrue(out.isEmpty(),
+                "分支内容已经在主副本里了，留着只会越积越多：" + out);
+    }
+
+    private static void deleteRecursively(Path dir) throws IOException {
+        if (!Files.exists(dir)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                    // 删不掉就留着，断言会说明问题
+                }
+            });
+        }
+    }
+
     /** 每条合并用例自己开一个仓库：合并不像建/删 worktree 那样能干净回滚。 */
     private static Path newRepo(String name) throws Exception {
         Path p = tmpRoot.resolve(name);

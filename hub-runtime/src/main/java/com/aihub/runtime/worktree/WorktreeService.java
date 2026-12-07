@@ -118,6 +118,27 @@ public class WorktreeService {
         Exec out = exec(cmd, repo);
         if (out.code() != 0) {
             String err = out.stderr().trim();
+            if (err.contains("is not a working tree")) {
+                // 这个路径不在仓库的 worktree 登记里 —— 目录可能早就被人手工删了、
+                // 或者登记被 prune 过（实测有三个任务是这种死链：任务详情页永远
+                // 显示一个不存在的路径，回收器每小时都失败一次）。
+                //
+                // 这里没有东西可删，该做的是清掉可能残留的登记、再按"已合并才删"
+                // 的老规矩处理分支，然后当作成功 —— 否则这些任务永远回收不掉。
+                //
+                // 注意：这条分支是<b>从错误里恢复</b>，不是在删之前预判。
+                // 实测过 `git worktree remove` 对"登记还在、目录不见了"的情况
+                // 自己就能成功（exit 0），只有"根本没登记"才报这个错。
+                // 与其猜，不如让它先试，试完再看错误。
+                Exec pruned = exec(List.of("git", "-C", repo.toString(), "worktree", "prune"), repo);
+                if (pruned.code() != 0) {
+                    log.warn("清理悬空 worktree 登记失败：{}", firstLine(pruned.stderr()));
+                }
+                dropBranchIfMerged(repo, safeTaskNo);
+                log.info("任务 {} 的工作区不在登记里（目录多半已被人手工删掉），已清掉残留登记",
+                        safeTaskNo);
+                return;
+            }
             if (err.contains("contains modified or untracked files")) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID,
                         "工作区里还有未提交的改动，不能直接清理，" + target
@@ -132,12 +153,20 @@ public class WorktreeService {
         // "已本地提交 017d3ac5"，而那个 commit 在主仓库里根本找不到 —— 它落在
         // 任务分支上，而分支被这一行删掉了。于是"任务成功"之后，成果随工作区一起消失，
         // 用户拿到的只有一句统计。
-        //
-        // 现在的判据：这个分支的内容是否已经全在主副本的 HEAD 里。
-        //   - 是（merge-base --is-ancestor 成立）：删掉不会丢任何东西，照删；
-        //   - 否：里面有没合进去的提交，必须留着 —— 那是这个任务唯一留下的成果。
-        // 判据用 HEAD 而不是项目配置的默认分支，是因为 remove 不知道项目配置，
-        // 而"主副本当前所在的分支"恰好就是用户真正在用的那条。
+        dropBranchIfMerged(repo, safeTaskNo);
+    }
+
+    /**
+     * 只有在分支内容已经全在主副本 HEAD 里时才删它。
+     *
+     * <p>判据用 HEAD 而不是项目配置的默认分支，是因为 remove 不知道项目配置，
+     * 而"主副本当前所在的分支"恰好就是用户真正在用的那条。
+     *
+     * <p>抽成方法是因为现在有两个调用点：正常删目录之后，以及目录已经不存在、
+     * 只需 prune 悬空登记那条路径。两处规则必须一样 —— 后者更容易被当成
+     * "反正目录都没了、分支也一起删了吧"，而那正是 TASK-10115 丢掉成果的形态。
+     */
+    private void dropBranchIfMerged(Path repo, String safeTaskNo) {
         boolean merged = exec(List.of("git", "-C", repo.toString(), "merge-base",
                 "--is-ancestor", "task/" + safeTaskNo, "HEAD"), repo).code() == 0;
         if (merged) {
@@ -280,6 +309,49 @@ public class WorktreeService {
         return worktreePath != null && !worktreePath.isBlank()
                 && Path.of(worktreePath).toAbsolutePath().normalize()
                         .startsWith(root().toAbsolutePath().normalize());
+    }
+
+    /**
+     * 这个工作区里还有没有未提交的改动。
+     *
+     * <p><b>为什么要单独问一句</b>：回收器原来的判据是"有 commit_sha 才敢删"，
+     * 方向是对的（怕删掉用户唯一那份成果），但它把"干净的空壳"也一起判死了。
+     * 实测 8 个工作区全是干净的，其中 5 个没有提交，照样一年都删不掉。
+     *
+     * <p>真正危险的是"有未提交的改动"，不是"没有提交"。这两件事只有 git 能回答：
+     * {@code git status --porcelain} 输出为空就说明这个工作区里除了已提交的内容
+     * 什么都没有，删掉不会丢任何东西。
+     *
+     * <p><b>为什么不把未跟踪文件单独放宽</b>：构建产物（{@code target/}、
+     * {@code node_modules/}）在正常项目里都在 {@code .gitignore} 里，
+     * {@code --porcelain} 根本不会列出来 —— 实测那 8 个工作区里有跑过
+     * {@code mvn package} 的、跑过前端构建的（416MB），输出全是空。
+     * 所以按"有任何输出就算脏"这条简单规则走，既拦得住真改动，也不会被垃圾文件卡住。
+     * 反过来给构建产物开白名单才是危险的：判错一次的代价是不可逆的。
+     *
+     * <p><b>判不出来时按不干净处理</b>：git 报错、超时、路径不在托管范围内 ——
+     * 一律返回 false。说"干净"说错一次就删掉了别人的成果，说"不干净"只是多占几天磁盘。
+     *
+     * @param worktreePath 工作区目录
+     * @return true 表示删掉不会丢任何东西（目录已经不存在也算 true）
+     */
+    public boolean clean(String worktreePath) {
+        if (worktreePath == null || worktreePath.isBlank() || !managed(worktreePath)) {
+            // 不归我们管的路径不回答"干净" —— 这个答案会被用来决定要不要删
+            return false;
+        }
+        Path wt = Path.of(worktreePath).toAbsolutePath().normalize();
+        if (!Files.isDirectory(wt)) {
+            // 目录都没了，没有东西可丢。这条同时救掉那批"被人手工删过目录"的死链任务：
+            // 它们原来因为 git worktree remove 报 "not a working tree" 永远回收不掉。
+            return true;
+        }
+        Exec out = exec(List.of("git", "-C", wt.toString(), "status", "--porcelain"), wt);
+        if (out.code() != 0) {
+            log.warn("判断工作区 {} 是否干净失败，按不干净处理：{}", wt, firstLine(out.stderr()));
+            return false;
+        }
+        return out.stdout() == null || out.stdout().isBlank();
     }
 
     // ---------------------------------------------------------------- 内部

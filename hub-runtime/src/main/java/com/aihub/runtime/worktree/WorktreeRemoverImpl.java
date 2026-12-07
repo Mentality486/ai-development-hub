@@ -27,6 +27,11 @@ public class WorktreeRemoverImpl implements WorktreeRemover {
     }
 
     @Override
+    public boolean clean(String worktreePath) {
+        return worktreeService.clean(worktreePath);
+    }
+
+    @Override
     public void remove(String projectPath, String taskNo, boolean force) {
         worktreeService.remove(projectPath, taskNo, force);
     }

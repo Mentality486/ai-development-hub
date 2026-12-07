@@ -206,6 +206,36 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
                                             @Param("limit") int limit);
 
     /**
+     * 找出"没有本地提交、但工作区可能已经空了"的任务，供回收器第二条腿用。
+     *
+     * <p><b>为什么需要第二条查询</b>：上面那条查询要求"有 commit_sha"，
+     * 而项目关掉自动提交时 {@code commit_sha} 永远是 NULL —— 工作区哪怕干干净净
+     * 也永远进不了候选集。实测 8 个工作区全是干净的（{@code git status --porcelain}
+     * 零行），其中 5 个就卡在这里，占着几百 MB 一直删不掉。
+     *
+     * <p><b>为什么不干脆把上面那条查询的 commit 条件去掉</b>：那会重新踩回饥饿的坑。
+     * 一个真有未提交改动的任务会永远留在候选集里，它按 {@code finished_at} 排序，
+     * 每次都能占满 {@code LIMIT 5}，把后面能删的任务挤掉 —— TASK-10115 就这么饿过 40 分钟。
+     *
+     * <p>所以两条腿各占各的名额：这条只捞"没有提交"的，脏的会被
+     * {@code WorktreeRemover.clean} 挡在删之前，占的也只是这条腿的 5 个位置，
+     * 不会影响"有提交"那批正常回收。
+     *
+     * <p><b>注意这里没法判干净</b>：SQL 判断不了工作区里有没有未提交改动，
+     * 那要跑 git。所以这条查询取的是"可能有戏"的超集，真正的判据在 Java 侧。
+     */
+    @Select("SELECT t.* FROM hub_task t WHERE t.status IN ('SUCCESS','FAILED','CANCELLED') "
+            + "AND t.worktree_path IS NOT NULL AND t.worktree_path <> '' "
+            + "AND t.worktree_cleaned_at IS NULL AND t.finished_at IS NOT NULL "
+            + "AND t.finished_at < #{before} "
+            + "AND (t.commit_sha IS NULL OR t.commit_sha = '') "
+            + "AND NOT EXISTS (SELECT 1 FROM hub_task_delivery d WHERE d.task_id = t.id "
+            + "     AND d.commit_sha IS NOT NULL AND d.commit_sha <> '') "
+            + "ORDER BY t.finished_at ASC, t.id ASC LIMIT #{limit}")
+    List<HubTask> selectRecyclableWorktreesWithoutCommit(@Param("before") java.time.LocalDateTime before,
+                                                         @Param("limit") int limit);
+
+    /**
      * 把这个账号发起的任务标记为"发起人已删除"。
      *
      * <p><b>为什么不直接删任务</b>：任务是既成事实 —— 它可能改过代码、开过分支、
