@@ -63,5 +63,23 @@ export default defineConfig({
       '/api': { target: 'http://127.0.0.1:18080', changeOrigin: true },
       '/v1': { target: 'http://127.0.0.1:18080', changeOrigin: true }
     }
+  },
+  /**
+   * preview 是跑构建产物那条路，**它不会继承 server.proxy**。
+   *
+   * 这一点很容易漏：改成 preview 托管之后，页面能打开、静态资源正常、
+   * 登录按钮点下去却一直转圈 —— 因为 /api/auth/login 打到了 15173 自己身上，
+   * 而那里只有静态文件处理中间件。开发时用 server.proxy 一切正常，
+   * 所以这个坑只在"按生产方式跑"的时候才现形。
+   *
+   * 两份配置必须同时存在且内容一致，改一处要改两处。
+   */
+  preview: {
+    host: '127.0.0.1',
+    port: 15173,
+    proxy: {
+      '/api': { target: 'http://127.0.0.1:18080', changeOrigin: true },
+      '/v1': { target: 'http://127.0.0.1:18080', changeOrigin: true }
+    }
   }
 })

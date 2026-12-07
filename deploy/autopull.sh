@@ -125,16 +125,23 @@ one_round() {
     #     而 systemd 那边看到"已有后端在运行"就会启动失败 ——
     #     表现是 autopull 自己起了一个、systemd 认为服务挂了，
     #     重启机器后又变成两套逻辑抢 18080。
-    #   - 没装服务：维持原来的 setsid 手动起法。
+    #   - 没装服务：原来用 setsid 手动起。这条现在**直接拒绝**，
+    #     不再留"手动起"的分支。
+    #
+    #     为什么把退路堵死：这条路就是野进程的来源。实测它造出过一个
+    #     不受 systemd 管的 java，占着 18080 服务了 18 小时，而 unit 那边
+    #     记着 failed —— health 是 UP 的，所以谁也没发现。
+    #     自动更新脚本更不该做这种带判断的事：它无人值守，
+    #     一旦造出野进程，就没人会及时看见。
+    #     没装服务时正确做法是明确报错，让人去装服务或手动处理。
     if systemctl --user list-unit-files aihub-hub.service >/dev/null 2>&1 \
        && systemctl --user cat aihub-hub.service >/dev/null 2>&1; then
       say "通过 systemd 重启后端…"
       systemctl --user restart aihub-hub || { bad "systemd 重启失败"; return 1; }
     else
-      pkill -f "hub-server-0.1.0" 2>/dev/null || true
-      sleep 2
-      rm -f "$RUNTIME/hub.pid"
-      setsid nohup bash deploy/start.sh backend >>"$LOG" 2>&1 < /dev/null &
+      bad "没有装 aihub-hub.service，拒绝用 setsid 手动起（那会产生不受 systemd 管的野进程）"
+      note "先装服务： bash deploy/install-service.sh backend   然后重跑本轮"
+      return 1
     fi
     sleep 12
     if curl -s --noproxy '*' --max-time 8 http://127.0.0.1:18080/api/health | grep -q '"status":"UP"'; then

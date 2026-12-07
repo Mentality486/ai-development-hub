@@ -60,8 +60,118 @@ start_storage() {
   return 1
 }
 
+# ---------- 运行形态判定 ----------
+# 一条硬规则：只要这台机器上有 systemd 且 unit 已经装好，进程就必须由 systemd 拉起。
+# 任何别的地方（手动敲、autopull、旧脚本）都不许再用 setsid nohup 甩后台。
+#
+# 为什么这条必须硬：setsid 造出来的进程 cgroup 落在 init.scope，不在 unit 里。
+# unit 那边启动时看到端口被占，按 RestartPreventExitStatus=78 直接进 failed；
+# 而那个野进程还在对外服务 —— 于是「systemctl 说挂了、网站却好用」。
+# 实测发生过一次，而且撑了 18 小时没人发现（job 列表里 unit 是 failed，
+# health 却是 UP）。这种状态的坏处不是服务不可用，是**所有判断都不可信**：
+# 你不知道 restart 到底会不会生效，也不知道下次重启机器之后还剩什么。
+have_systemd() {
+  command -v systemctl >/dev/null 2>&1 && [ "$(ps -p 1 -o comm= 2>/dev/null)" = "systemd" ]
+}
+
+unit_exists() {
+  have_systemd && systemctl --user cat "$1" >/dev/null 2>&1
+}
+
+# 取某个 pid 的 systemd cgroup 名（形如 aihub-hub.service）
+cgroup_of() {
+  cat /proc/"$1"/cgroup 2>/dev/null | grep -o 'name=systemd:[^ ]*' | head -1 | sed 's/^name=systemd://'
+}
+
+# 清掉「不是本 unit 管的同名进程」。
+#
+# 判据必须同时满足两条，缺一条都不能杀：
+#   1) 命令行匹配这个名字 —— 保证只碰同类服务，不误伤别的程序占着端口；
+#   2) cgroup 不在本 unit 里 —— 保证不碰 systemd 自己正管着的进程。
+# 第 2 条是安全阀。history 上真出过事故：stop.sh 早期用 pkill -f 按命令行匹配，
+# 把 autopull 手动起的那个也杀了，一个都不剩。那次是「杀多了」；
+# 而如果不加第 2 条，systemd 重启本服务时会把正在退出的旧实例也掐掉，
+# 于是每次重启都自我打断一次。两个方向都错，所以判据要写死成"两条都满足"。
+kill_foreign() {
+  local pattern="$1" unit="$2" pid cg killed=0
+  for pid in $(pgrep -f "$pattern" 2>/dev/null || true); do
+    cg="$(cgroup_of "$pid")"
+    case "$cg" in
+      *"$unit"*) continue ;;   # 本 unit 自己的，不碰
+    esac
+    echo "  · 发现不受 systemd 管理的同类进程 pid=$pid（cgroup=${cg:-未知}），先停掉它" >&2
+    kill "$pid" 2>/dev/null && killed=$((killed + 1))
+  done
+  if [ "$killed" -gt 0 ]; then
+    local waited=0
+    while [ "$waited" -lt 15 ] && pgrep -f "$pattern" >/dev/null 2>&1; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    echo "  · 已停 $killed 个（等了 ${waited}s）" >&2
+  fi
+  return 0
+}
+
+# 交给 systemd 起，然后等健康。
+#
+# 先 reset-failed：unit 处在 failed 时 systemctl start 会被 StartLimit 直接挡回去，
+# 报的是 "Start request repeated too quickly"，看着像启动失败，其实是配额用完了。
+# 用户敲 start.sh 的意思就是「让它跑起来」，所以这道账要在这里清掉。
+start_via_systemd() {
+  local unit="$1" name="$2"
+  systemctl --user reset-failed "$unit" >/dev/null 2>&1 || true
+  echo "▶ 由 systemd 启动 $name（$unit）..."
+  if ! systemctl --user start "$unit"; then
+    echo "✗ systemctl start $unit 失败。看日志：" >&2
+    echo "    journalctl --user -u $unit -n 50 --no-pager" >&2
+    return 1
+  fi
+  if ! wait_health "$3"; then
+    echo "✗ $name 起来了但健康检查没过。看日志：" >&2
+    echo "    journalctl --user -u $unit -n 50 --no-pager" >&2
+    return 1
+  fi
+  echo "  ✓ $name 已在 systemd 管辖下运行"
+}
+
+# 等后端/前端就绪。
+#
+# 后端探 /api/auth/login 而不是 /api/health：health 在 Boot 早期就能返回
+# （控制器已注册、库还没连上也报 UP 的情况见过），而 auth 端点是完整链路。
+# 前端只探根路径 —— dev server 起来就有响应，构建产物也一样。
+wait_health() {
+  local what="${1:-backend}" label url tries i
+  if [ "$what" = "frontend" ]; then
+    label="前端"; url="http://127.0.0.1:15173/"; tries=30
+  else
+    label="后端"; url="http://127.0.0.1:${PORT}/api/auth/login"; tries=60
+  fi
+  echo -n "  等待${label}就绪"
+  for i in $(seq 1 "$tries"); do
+    if curl -s -o /dev/null -m 2 "$url" 2>/dev/null; then
+      echo " ✓"
+      return 0
+    fi
+    echo -n "."
+    sleep 2
+  done
+  echo " ✗"
+  return 1
+}
+
 # ---------- 2. 后端 ----------
 start_backend() {
+  # 装了 unit 就一律走 systemd。这条路以前是 setsid nohup 甩后台，
+  # 正是野进程的来源；现在改成委托，让"手动启动"和"systemd 启动"是同一件事。
+  if unit_exists aihub-hub.service; then
+    # 端口被野进程占着时 systemd 会按 78 退出，所以进 systemd 之前先清场。
+    # kill_foreign 只会碰"jar 名匹配且不在本 unit cgroup 里"的进程，
+    # systemd 自己管的旧实例不会被误杀。
+    kill_foreign 'hub-server-0.1.0-SNAPSHOT.jar' aihub-hub.service
+    start_via_systemd aihub-hub.service 后端 backend
+    return $?
+  fi
   if pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' >/dev/null 2>&1; then
     echo "▶ 后端已在运行 (pid=$(pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' | head -1))"
     return 0
@@ -71,6 +181,9 @@ start_backend() {
     return 1
   fi
   echo "▶ 启动后端 (${PORT})..."
+  echo "  ! 本机没有装 aihub-hub.service，只能后台启动 —— 这样起来的进程不在 systemd 管辖内，"
+  echo "    重启机器不会自愈，而且一旦以后装了 unit，它会占着端口让 unit 永远 failed。"
+  echo "    想要开机自启请执行： bash deploy/install-service.sh backend" >&2
   # setsid：让进程脱离当前终端会话，关闭终端/退出 SSH 不会带走服务
   setsid nohup java -jar hub-server/target/hub-server-0.1.0-SNAPSHOT.jar \
     > "$HUB_LOG" 2>&1 < /dev/null &
@@ -83,13 +196,10 @@ start_backend() {
   REAL_PID=$(pgrep -f 'hub-server-0.1.0-SNAPSHOT.jar' | head -1)
   echo "${REAL_PID:-$!}" > "$HUB_PID_FILE"
 
-  echo -n "  等待后端就绪"
-  for _ in $(seq 1 60); do
-    if curl -s -o /dev/null -m 2 "http://127.0.0.1:${PORT}/api/auth/login"; then
-      echo " ✓ (pid=$(cat "$HUB_PID_FILE"))"; return 0
-    fi
-    echo -n "."; sleep 2
-  done
+  if wait_health backend; then
+    echo "  (pid=$(cat "$HUB_PID_FILE"))"
+    return 0
+  fi
   echo " ✗ 启动失败，日志尾部："
   tail -30 "$HUB_LOG"
   return 1
@@ -208,7 +318,43 @@ start_backend_fg() {
 }
 
 # ---------- 3. 前端 ----------
+# 交付形态是「构建产物 + vite preview」，不是 dev server。
+#
+# 为什么改掉 dev server：原来 `npm run dev` 起的是一个开发服务器 ——
+# 它每次请求现编译、按需加载、还带 /__seed.html 这种只该在开发时存在的中间件。
+# 长期拿它当门户有两个后果：一是慢（首屏要等模块图构建），
+# 二是它和 `frontend/dist` 是两套东西 —— 实测 dist 停在 12-04 21:31，
+# 而线上跑的是 dev server，于是"我改完了也 build 了"和"用户看到什么"根本不是一回事。
+# 更要紧的是 dev server 会自己换端口：15173 被占时 vite 自动漂到 15174，
+# 而 deploy/status.sh 和用户的书签都写死 15173 —— 之后所有检查都在看空气。
+ensure_frontend_build() {
+  local force="${1:-0}"
+  if [ ! -d frontend/node_modules ]; then
+    echo "▶ 首次运行，安装前端依赖（可能较慢）..." >&2
+    ( cd frontend && npm install --no-audit --no-fund ) || return 1
+  fi
+  if [ "$force" = "1" ] || [ ! -f frontend/dist/index.html ]; then
+    echo "▶ 构建前端产物（frontend/dist）..." >&2
+    ( cd frontend && npm run build ) || {
+      echo "✗ 前端构建失败。看上面的 vue-tsc / vite 报错。" >&2
+      return 1
+    }
+  fi
+  return 0
+}
+
 start_frontend() {
+  if [ ! -f frontend/package.json ]; then
+    echo "（没有 frontend/，跳过）"
+    return 0
+  fi
+  # 与后端同一条硬规则：装了 unit 就必须让 systemd 拉起。
+  if unit_exists aihub-frontend.service; then
+    kill_foreign 'vite.*15173' aihub-frontend.service
+    ensure_frontend_build || return 1
+    start_via_systemd aihub-frontend.service 前端 frontend
+    return $?
+  fi
   if pgrep -f 'vite.*15173' >/dev/null 2>&1; then
     echo "▶ 前端已在运行 (pid=$(pgrep -f 'vite.*15173' | head -1))"
     return 0
@@ -217,20 +363,16 @@ start_frontend() {
     echo "✗ 未找到 npm，跳过前端"
     return 1
   fi
-  if [ ! -d frontend/node_modules ]; then
-    echo "▶ 首次运行，安装前端依赖（可能较慢）..."
-    ( cd frontend && npm install --no-audit --no-fund ) || return 1
-  fi
-  echo "▶ 启动前端 dev (15173)..."
-  ( cd frontend && setsid nohup npm run dev > "$FE_LOG" 2>&1 < /dev/null & echo $! > "$FE_PID_FILE" )
+  ensure_frontend_build || return 1
+  echo "▶ 启动前端 (15173)..."
+  echo "  ! 本机没有装 aihub-frontend.service，只能后台启动（重启机器不自愈）。"
+  echo "    想要开机自启请执行： bash deploy/install-service.sh frontend" >&2
+  ( cd frontend && setsid nohup npm run preview > "$FE_LOG" 2>&1 < /dev/null & echo $! > "$FE_PID_FILE" )
 
-  echo -n "  等待前端就绪"
-  for _ in $(seq 1 30); do
-    if curl -s -o /dev/null -m 2 http://127.0.0.1:15173/; then
-      echo " ✓"; return 0
-    fi
-    echo -n "."; sleep 1
-  done
+  if wait_health frontend; then
+    echo "  (pid=$(cat "$FE_PID_FILE"))"
+    return 0
+  fi
   echo " ✗ 启动失败，日志尾部："
   tail -20 "$FE_LOG"
   return 1
@@ -247,15 +389,33 @@ start_frontend_fg() {
     echo "✗ 未找到 npm，无法启动前端"
     return 1
   fi
-  if [ ! -d frontend/node_modules ]; then
-    echo "▶ 首次运行，安装前端依赖（可能较慢）..."
-    ( cd frontend && npm install --no-audit --no-fund ) || return 1
+  # systemd 这条路也要先保证有构建产物：跑的是 preview 不是 dev，
+  # 没有 dist 起来就是个 404 页面，比起不来更难判断（进程活着、端口通、页面空）。
+  if [ ! -f frontend/dist/index.html ]; then
+    echo "▶ 没有构建产物，先构建（frontend/dist）..." >&2
+    if [ ! -d frontend/node_modules ]; then
+      ( cd frontend && npm install --no-audit --no-fund ) || return 1
+    fi
+    ( cd frontend && npm run build ) || {
+      echo "✗ 前端构建失败，服务不启动（避免起一个空白的 404 页面）" >&2
+      return 1
+    }
   fi
-  echo "▶ 启动前端 (15173, 前台)..."
+  echo "▶ 启动前端 (15173, 前台, 构建产物)..."
   cd frontend || return 1
+  # 端口与 --strictPort 写在 package.json 的 preview 脚本里（单一事实来源）。
+  #
+  # --strictPort 是必需的：vite 默认"端口被占就自动 +1"，实测漂到过 15174，
+  # 而 status.sh、用户书签、隧道全写死 15173 —— 一漂就全都在看空气。
+  # 宁可起不来（明确报错）也不要静默换端口。
+  #
+  # 这里不再用 `-- --port 15173 --strictPort` 追加：两边都写时命令行会出现
+  # 两份一模一样的参数（"--port 15173 --strictPort --port 15173 --strictPort"），
+  # 虽然能跑，但看不出以哪份为准。
+  #
   # exec 让 node 接管 pid。npm 会再 fork 一层 vite，KillMode=control-group
   # 会在停止时把整棵进程树带走，不会留孤儿。
-  exec npm run dev
+  exec npm run preview
 }
 
 # ---------- 主流程 ----------

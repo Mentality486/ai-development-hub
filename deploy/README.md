@@ -134,13 +134,54 @@ ls -l --time-style=+%H:%M:%S hub-server/target/hub-server-0.1.0-SNAPSHOT.jar
 ps -o lstart= -p "$(pgrep -f hub-server-0.1.0-SNAPSHOT.jar)"
 ```
 
-恢复三步（装了 systemd 服务的话第三行换成 `systemctl --user restart aihub-hub`）：
+恢复三步（**装了 systemd 服务时只做最后一行**——前两行是给没装服务的机器用的，
+装了服务还去 `pkill` + `setsid nohup` 会造出不受 systemd 管的野进程，
+之后 unit 永远 failed 而网站却是好的）：
 
 ```bash
-pkill -f "hub-server-0.1.0"
-rm -f ~/ai-hub/runtime/hub.pid
-setsid nohup bash deploy/start.sh backend > /tmp/boot.log 2>&1 < /dev/null &
+# 只在没装 systemd 服务时：
+# pkill -f "hub-server-0.1.0"
+# rm -f ~/ai-hub/runtime/hub.pid
+systemctl --user restart aihub-hub        # 装了服务：就这一行
+# 没装服务时：
+# setsid nohup bash deploy/start.sh backend > /tmp/boot.log 2>&1 < /dev/null &
 ```
+
+判断自己是哪种情况：
+
+```bash
+systemctl --user cat aihub-hub.service >/dev/null 2>&1 && echo "装了服务，用 systemctl" || echo "没装，用 start.sh"
+bash deploy/status.sh    # 会直接告诉你进程是不是受 systemd 管辖
+```
+
+## 前端为什么跑 preview 而不是 dev server
+
+`deploy/start.sh frontend` 与 `aihub-frontend.service` 跑的都是 `npm run preview`
+（`vite preview`，服务 `frontend/dist` 里的构建产物），不是 `npm run dev`。
+
+三条理由，都是踩出来的：
+
+1. **改了代码要真的生效**：dev server 现编译源码，所以"我 build 过了"和
+   "用户看到的是 build 结果"不是一回事。实测 `frontend/dist` 停在 12-04 21:31，
+   而线上跑的是 dev server —— 两边早就不是一份东西了。
+2. **端口不能漂**：vite 默认"端口被占就自动 +1"，实测漂到过 15174。
+   而 `status.sh`、用户书签、隧道全写死 15173，一漂就全都在看空气。
+   所以 `package.json` 里的 preview 脚本带 `--strictPort`：宁可起不来也不换端口。
+3. **dev server 带只该在开发时存在的中间件**：`vite.config.ts` 里的 `/__seed.html`
+   会自动登录并把令牌写进 localStorage，那是截图验证用的，不该出现在门户上。
+
+代价：**改前端源码后必须重新 build**。`start.sh frontend` 发现
+`frontend/dist/index.html` 不存在时会自动 build，但改了源码它不会自动重建
+（判断"源码变了没有"需要另一套逻辑，而构建要 30 秒，不适合每次启动都跑）。
+所以改完前端请显式执行：
+
+```bash
+cd frontend && npm run build        # 或
+bash deploy/start.sh frontend       # 只有在 dist 不存在时才会自动 build
+```
+
+想让 `aihub-frontend.service` 重启后拿到新产物，跑完 build 再
+`systemctl --user restart aihub-frontend`。
 
 **内存越用越少**
 早期版本 `AcpClient.close()` 只杀 `bash`，node 子进程被 init 领养后永久泄漏
