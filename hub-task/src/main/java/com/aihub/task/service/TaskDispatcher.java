@@ -435,7 +435,17 @@ public class TaskDispatcher {
                 if (step == null) {
                     break; // 没有可执行的步骤了
                 }
-                lastRun = executeStep(task, step, agent, cwd);
+                StepOutcome outcome = executeStep(task, step, agent, cwd);
+                lastRun = outcome.run();
+                if (outcome.queueBack()) {
+                    // Agent 忙不是失败，是排队。步骤退回 PENDING 让下一次重新领，
+                    // 任务回 QUEUED —— 不消耗重试次数，也不算进失败统计。
+                    stepMapper.updateStatus(step.getId(), TaskStep.PENDING);
+                    taskService.transition(task, TaskStatus.QUEUED);
+                    taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                            "步骤 " + step.getSeq() + " 要用的 Agent 正忙，任务退回队列等待：" + outcome.reason());
+                    return;
+                }
                 if (lastRun != null && !AgentRun.STATUS_SUCCESS.equals(lastRun.getStatus())) {
                     String pendingNo = executionService.pendingApprovalOf(lastRun.getId());
                     if (pendingNo != null) {
@@ -445,11 +455,8 @@ public class TaskDispatcher {
                 }
                 if (lastRun == null || !AgentRun.STATUS_SUCCESS.equals(lastRun.getStatus())) {
                     // 单步失败：不再继续后续步骤
-                    markStepFailed(step, lastRun);
-                    failTask(task, "步骤 " + step.getSeq() + " 执行失败："
-                            + (lastRun == null
-                            ? safe(lastStepError, "未取得执行结果")
-                            : safe(lastRun.getError(), lastRun.getStopReason())));
+                    markStepFailed(step, outcome.reason());
+                    failTask(task, "步骤 " + step.getSeq() + " 执行失败：" + outcome.reason());
                     return;
                 }
             }
@@ -605,7 +612,7 @@ public class TaskDispatcher {
      * 目录非法时最终只显示"步骤 1 执行失败：未取得执行结果"，用户完全看不出
      * 是自己传错了路径。所以这里把异常原文带出去，由调用方写进 errorMessage。
      */
-    private AgentRun executeStep(HubTask task, TaskStep step, AgentRegistry agent, String cwd) {
+    private StepOutcome executeStep(HubTask task, TaskStep step, AgentRegistry agent, String cwd) {
         stepMapper.updateStatus(step.getId(), TaskStep.RUNNING);
         step.setStatus(TaskStep.RUNNING);
         taskService.log(task.getId(), TaskLog.TYPE_STATE, "步骤 " + step.getSeq() + "/"
@@ -625,7 +632,6 @@ public class TaskDispatcher {
 
             AgentRun run = executionService.startRun(sessionKey, step.getDescription(),
                     task.getId(), task.getTaskNo());
-            lastStepError = null;
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已下发执行：" + run.getRunNo());
             AgentRun finished = awaitRun(run.getId(), stepTimeoutMs());
             step.setRunId(run.getId());
@@ -641,35 +647,92 @@ public class TaskDispatcher {
                     taskService.log(task.getId(), TaskLog.TYPE_SYSTEM, TaskLog.LEVEL_ERROR,
                             "检测到工作目录之外的改动：" + finished.getOutOfBoundFiles());
                 }
+                return StepOutcome.done(finished);
             } else if (finished != null) {
                 // 先问一句"这轮是不是在等审批"。挂起时 Agent 收到的也是 cancelled，
                 // 状态与"被拒/出错"完全一样；不问这一句就会把等审批的任务判成失败，
                 // 后面人点了同意也没有任务可接 —— 这正是修复前那个"批了也没用"的死结。
                 String pendingNo = executionService.pendingApprovalOf(run.getId());
                 if (pendingNo != null) {
-                    lastStepError = null;
-                    return finished;
+                    return StepOutcome.done(finished);
                 }
-                lastStepError = "执行未成功（" + finished.getStatus() + "）："
-                        + safe(finished.getError(), safe(finished.getStopReason(), "无更多信息"));
+                return StepOutcome.failed(finished, "执行未成功（" + finished.getStatus() + "）："
+                        + safe(finished.getError(), safe(finished.getStopReason(), "无更多信息")));
             }
-            return finished;
+            return StepOutcome.done(finished);
         } catch (RuntimeException e) {
-            lastStepError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            String why = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            if (isAgentBusy(e)) {
+                // 这里刻意不写 ERROR 级日志：这不是故障，是排队。
+                // 打成错误会让"今天有几个错误"这种看板长期飘红，
+                // 真正要看故障的人反而不看了。
+                taskService.log(task.getId(), TaskLog.TYPE_AGENT, TaskLog.LEVEL_WARN,
+                        "步骤 " + step.getSeq() + " 暂时无法开始：" + why);
+                return StepOutcome.busy(why);
+            }
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, TaskLog.LEVEL_ERROR,
-                    "步骤 " + step.getSeq() + " 无法执行：" + lastStepError);
-            return null;
+                    "步骤 " + step.getSeq() + " 无法执行：" + why);
+            return StepOutcome.broken(why);
         }
     }
 
     /**
-     * 最近一次步骤失败的具体原因。
+     * 这个异常是不是"Agent 已达最大并发"。
      *
-     * <p>用成员变量而不是返回值：{@code executeStep} 已经要返回 {@link AgentRun}，
-     * 再包一层 record 会让调用处变啰嗦。派发是单线程串行跑一个任务的步骤
-     * （{@code inFlight} 保证同一任务不会被并行领两次），所以这个字段不会被并发写乱。
+     * <p>按错误码判而不是按消息文案判：文案是给人看的，随时可能改措辞，
+     * 而错误码是接口契约的一部分。{@code AGENT_BUSY} 是 30003。
      */
-    private volatile String lastStepError;
+    static boolean isAgentBusy(RuntimeException e) {
+        if (e instanceof com.aihub.common.BusinessException be) {
+            return be.getCode() == com.aihub.common.ErrorCode.AGENT_BUSY.getCode();
+        }
+        return false;
+    }
+
+    /**
+     * 一个步骤跑完之后的三件事：拿到什么 run、失败原因是什么、要不要把任务退回队列。
+     *
+     * <p><b>为什么要有这个 record</b>：这三样原来靠一个成员变量 {@code lastStepError} 传递。
+     * 那个变量的注释写着"派发是单线程串行跑一个任务的步骤，所以不会被并发写乱"——
+     * 前提早就不成立了：{@code workers} 是 {@code newCachedThreadPool()}，
+     * 多个任务可以同时在跑。于是任务 A 的真实失败原因会被写进任务 B 的报告里，
+     * 而读者看到的是"未取得执行结果"这种什么也没说的文案。
+     * 上下文该跟着值一起流动，不该寄存在单例上。
+     *
+     * @param run       执行记录；步骤压根没跑起来时为 {@code null}
+     * @param reason    失败原因；成功或挂起时为 {@code null}
+     * @param queueBack 是否该把任务退回队列而不是判失败
+     */
+    record StepOutcome(AgentRun run, String reason, boolean queueBack) {
+
+        static StepOutcome done(AgentRun run) {
+            return new StepOutcome(run, null, false);
+        }
+
+        static StepOutcome failed(AgentRun run, String reason) {
+            return new StepOutcome(run, reason, false);
+        }
+
+        /** 步骤没跑起来（建会话就炸了）。没有 run 可依，原因只能靠这句话带出去。 */
+        static StepOutcome broken(String reason) {
+            return new StepOutcome(null, reason, false);
+        }
+
+        /**
+         * Agent 被占用了 —— 这不是失败，是排队。
+         *
+         * <p>体检报告 P0-3：{@code createSession} 抛 {@code AGENT_BUSY} 之后，
+         * 这个异常被 {@code catch (RuntimeException)} 吞成失败原因，任务直接判 FAILED。
+         * 而"退回队列"的保护写在 {@code runTask} 开头，判据是
+         * {@code !AgentStatus.dispatchable(status)} —— 它只在状态不是 ONLINE 时触发。
+         * 并发时刻这个 Agent 的状态恰恰还是 ONLINE（忙碌从来不落库），
+         * 于是最常见的"两个任务撞同一个 Agent"场景下，那条保护一次都不会生效。
+         * 结果是：调度器认为自己选中了一个可用的 Agent，实际撞墙，然后把任务判死。
+         */
+        static StepOutcome busy(String reason) {
+            return new StepOutcome(null, reason, true);
+        }
+    }
 
     /** 轮询等 run 到终态。Agent 一次真实执行可能几分钟，所以给足超时。 */
     private AgentRun awaitRun(Long runId, long timeoutMs) {
@@ -1094,17 +1157,14 @@ public class TaskDispatcher {
         return handled;
     }
 
-    private void markStepFailed(TaskStep step, AgentRun run) {
+    private void markStepFailed(TaskStep step, String reason) {
         if (step == null) {
             return;
         }
         step.setStatus(TaskStep.FAILED);
-        step.setErrorMessage(run == null
-                ? safe(lastStepError, "未取得执行结果")
-                : safe(run.getError(), run.getStopReason()));
-        if (run != null) {
-            step.setRunId(run.getId());
-        }
+        // 原因由调用方带进来。以前是去读一个成员变量，那个成员变量会被
+        // 另一个并发跑着的任务覆盖，于是这里写下的失败原因可能是别人的。
+        step.setErrorMessage(safe(reason, "未取得执行结果"));
         step.setFinishedAt(java.time.LocalDateTime.now());
         stepMapper.updateById(step);
     }
