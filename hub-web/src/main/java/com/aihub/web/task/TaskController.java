@@ -83,16 +83,65 @@ public class TaskController {
     @PostMapping
     public R<Map<String, Object>> create(@RequestBody CreateTaskBody body) {
         Long userId = currentUserId();
-        HubTask t = taskService.create(new TaskService.CreateRequest(
-                body.title(), body.requirement(), body.taskType(), body.complexity(),
-                body.preferredAgentKey(), prepareCwd(userId, body.projectId(), body.cwd()),
-                body.projectId(), userId, body.requestId()));
+        Prepared ws = prepareCwd(userId, body.projectId(), body.cwd());
+        HubTask t;
+        try {
+            t = taskService.create(new TaskService.CreateRequest(
+                    body.title(), body.requirement(), body.taskType(), body.complexity(),
+                    body.preferredAgentKey(), ws.cwd(),
+                    body.projectId(), userId, body.requestId()));
+        } catch (RuntimeException e) {
+            // 建任务失败就把刚建出来的工作区还回去。
+            //
+            // 不还的后果不是"多一个目录"：这个目录在库里没有任何一行指向它，
+            // 回收器永远看不见它（候选集是从 hub_task 里取的），只能靠人手工删。
+            // 实测踩到两次：一次是我传错字段名触发"需求不能为空"，
+            // 一次是压测时队列已满 —— 每次都静静留下 20 多 MB。
+            //
+            // 只在"任务没建成"时清：建成之后这个工作区就归那个任务所有，
+            // 由回收器按正常的保留期处理，这里动它等于把正在跑的任务抽掉地板。
+            discardWorktree(ws);
+            throw e;
+        }
         // 创建完立即尝试推进：小任务不必等 5 秒轮询，用户体验差别很大
         dispatcher.dispatchNow(t);
         audit.ok(AuditLog.ACTION_CREATE, AuditLog.TARGET_TASK, t.getTaskNo(),
                 "新建任务 " + t.getTaskNo() + "：" + t.getTitle(),
                 "需求原文：" + body.requirement());
         return R.ok(view(t));
+    }
+
+    /**
+     * 这次请求占用的工作区：可能是一个刚建好的 worktree，也可能是调用方给的路径。
+     *
+     * <p>{@code projectPath} 与 {@code slug} 都非空才表示"可以撤销"。
+     */
+    private record Prepared(String cwd, String projectPath, String slug) {
+        static Prepared plain(String cwd) {
+            return new Prepared(cwd, null, null);
+        }
+
+        boolean undoable() {
+            return projectPath != null && slug != null;
+        }
+    }
+
+    /**
+     * 撤销建任务时顺带建出来的工作区。
+     *
+     * <p>失败只记日志不抛：这条路径本来就在处理一个更重要的异常，
+     * 用一个清理失败的异常把它盖掉，会让调用方看到完全不相干的原因。
+     */
+    private void discardWorktree(Prepared ws) {
+        if (!ws.undoable() || worktreeService == null) {
+            return;
+        }
+        try {
+            worktreeService.remove(ws.projectPath(), ws.slug(), true);
+        } catch (RuntimeException e) {
+            org.slf4j.LoggerFactory.getLogger(TaskController.class)
+                    .warn("建任务失败后回收工作区 {} 也失败了：{}", ws.cwd(), e.getMessage());
+        }
     }
 
     @GetMapping
@@ -347,10 +396,15 @@ public class TaskController {
      * "编译验收未通过"，看不出根因。微信那条链路一直有 worktree（走
      * {@code ChannelTaskRouter}），只有网页这条漏了，所以这个问题在
      * 微信侧永远看不见。
+     *
+     * <p>返回值不只是路径：建出来的工作区<b>先于任务存在</b>，所以万一后面
+     * 落库失败，还得知道去哪个仓库、删哪个 slug。只回一个 String 的话，
+     * 那个目录就成了没主的东西 —— 库里的回收器是从 hub_task 取候选的，
+     * 没有行指向它，它永远不在候选集里。
      */
-    private String prepareCwd(Long userId, Long projectId, String cwd) {
+    private Prepared prepareCwd(Long userId, Long projectId, String cwd) {
         if (cwd != null && !cwd.isBlank()) {
-            return cwd;
+            return Prepared.plain(cwd);
         }
         if (projectId != null && worktreeService != null) {
             com.aihub.project.entity.HubProject project = projectService.getById(projectId);
@@ -361,7 +415,9 @@ public class TaskController {
                     com.aihub.runtime.worktree.WorktreeService.WorktreeResult wt =
                             worktreeService.create(project.getLocalPath(), slug,
                                     project.getDefaultBranch(), true);
-                    return wt.path();
+                    // 把 slug 与主仓库路径一起带回去：建任务这一步万一失败，
+                    // 得有人知道该删哪个目录、去哪个仓库删。
+                    return new Prepared(wt.path(), project.getLocalPath(), slug);
                 } catch (RuntimeException e) {
                     // 建 worktree 失败时不要静默退回通用目录 —— 那等于让 Agent
                     // 在一个空目录里假装干活，最后以"编译失败"收场，比直接报错更难查。
@@ -372,7 +428,7 @@ public class TaskController {
                 }
             }
         }
-        return defaultCwd(null);
+        return Prepared.plain(defaultCwd(null));
     }
 
     private String defaultCwd(String cwd) {
