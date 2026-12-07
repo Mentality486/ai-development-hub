@@ -143,10 +143,10 @@ class WorktreeRecyclerTest {
         // 两条腿各自取数：只跑一条的话，"没有提交但干净"那批永远进不来。
         HubTask withCommit = task(30L, "/home/wangchong/ai-hub/worktrees/wx-30");
         HubTask withoutCommit = task(31L, "/home/wangchong/ai-hub/worktrees/wx-31");
-        when(taskMapper.selectRecyclableWorktrees(any(), org.mockito.ArgumentMatchers.anyInt()))
+        when(taskMapper.selectRecyclableWorktrees(any(), anyString(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(withCommit));
         when(taskMapper.selectRecyclableWorktreesWithoutCommit(
-                any(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(withoutCommit));
+                any(), anyString(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(withoutCommit));
         when(remover.managed(anyString())).thenReturn(true);
         when(remover.clean(anyString())).thenReturn(true);
         when(delivery.of(30L)).thenReturn(committed("aaa"));
@@ -160,10 +160,10 @@ class WorktreeRecyclerTest {
     void secondQueryFailureDoesNotLoseFirstBatch() {
         // 第二条查询挂了，第一条已经取到的那批不能跟着丢。
         HubTask withCommit = task(32L, "/home/wangchong/ai-hub/worktrees/wx-32");
-        when(taskMapper.selectRecyclableWorktrees(any(), org.mockito.ArgumentMatchers.anyInt()))
+        when(taskMapper.selectRecyclableWorktrees(any(), anyString(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(withCommit));
         when(taskMapper.selectRecyclableWorktreesWithoutCommit(
-                any(), org.mockito.ArgumentMatchers.anyInt()))
+                any(), anyString(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenThrow(new RuntimeException("db hiccup"));
         when(remover.managed(anyString())).thenReturn(true);
         when(delivery.of(32L)).thenReturn(committed("bbb"));
@@ -237,7 +237,7 @@ class WorktreeRecyclerTest {
 
     @Test
     void scheduledRunToleratesQueryFailure() {
-        when(taskMapper.selectRecyclableWorktrees(any(), org.mockito.ArgumentMatchers.anyInt()))
+        when(taskMapper.selectRecyclableWorktrees(any(), anyString(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenThrow(new RuntimeException("db down"));
         assertEquals(0, recycler.recycle());
     }
@@ -246,7 +246,7 @@ class WorktreeRecyclerTest {
     void scheduledRunProcessesBatch() {
         HubTask a = task(8L, "/home/wangchong/ai-hub/worktrees/wx-8");
         HubTask b = task(9L, "/home/wangchong/ai-hub/worktrees/wx-9");
-        when(taskMapper.selectRecyclableWorktrees(any(), org.mockito.ArgumentMatchers.anyInt()))
+        when(taskMapper.selectRecyclableWorktrees(any(), anyString(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of(a, b));
         when(remover.managed(anyString())).thenReturn(true);
         when(delivery.of(8L)).thenReturn(committed("aaa"));
@@ -268,6 +268,7 @@ class WorktreeRecyclerTest {
         verify(taskMapper).selectRecyclableWorktrees(
                 org.mockito.ArgumentMatchers.argThat(
                         t -> t != null && t.isAfter(LocalDateTime.now().minusMinutes(5))),
+                anyString(),
                 org.mockito.ArgumentMatchers.anyInt());
     }
 

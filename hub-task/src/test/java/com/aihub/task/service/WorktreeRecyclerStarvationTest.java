@@ -84,6 +84,35 @@ class WorktreeRecyclerStarvationTest {
     }
 
     @Test
+    void candidateQueriesExcludeTasksThatCanNeverBeRecycled() {
+        // 两条查询都必须把"一定会被拒"的任务挡在取数之前。
+        //
+        // 这条是本轮真踩出来的：我给第二条腿写的查询只筛了 commit_sha，
+        // 而库里最老的 11 个任务 project_id 是 NULL（早期还没项目概念时建的），
+        // 按 finished_at 升序一取，5 个名额全被它们占住 —— recycleOne 每次都
+        // 在 projectMapper.selectById(null) 那一步 return false，于是一个都删不掉。
+        //
+        // 这和 TASK-10115 饿了 40 分钟是同一个病：把"这行一定会被跳过"的条件
+        // 留在循环体里，而不是写进取数条件。写测试时才发现两条查询都得管住它。
+        for (String name : new String[]{"selectRecyclableWorktrees",
+                "selectRecyclableWorktreesWithoutCommit"}) {
+            Select select = AnnotationUtils.findAnnotation(findMethod(HubTaskMapper.class, name),
+                    Select.class);
+            assertNotNull(select, name + " 必须带 @Select");
+            String sql = String.join(" ", select.value()).toLowerCase();
+
+            assertTrue(sql.contains("project_id is not null"),
+                    name + " 必须排掉没有项目的任务 —— 没有项目就没有主仓库，"
+                            + "回收要走 git worktree remove，只能整行跳过，"
+                            + "留在候选集里就是占着名额空转：\n" + sql);
+            assertTrue(sql.contains("hub_project") && sql.contains("local_path"),
+                    name + " 必须确认项目真的有 local_path，否则回收时才发现没路径可用：\n" + sql);
+            assertTrue(sql.contains("like") && sql.contains("#{root}"),
+                    name + " 必须只取托管根下面的路径，否则非托管目录占着名额：\n" + sql);
+        }
+    }
+
+    @Test
     void secondQueryMustExplicitlyExcludeCommits() {
         // 后补的"没有提交"那条腿必须真的只捞没有提交的。
         //
@@ -112,7 +141,7 @@ class WorktreeRecyclerStarvationTest {
 
     @Test
     void skippingAnIneligibleTaskWritesNoTaskLog() {
-        when(taskMapper.selectRecyclableWorktrees(any(LocalDateTime.class), anyInt()))
+        when(taskMapper.selectRecyclableWorktrees(any(LocalDateTime.class), anyString(), anyInt()))
                 .thenReturn(List.of(task(9L, "TASK-9", "/home/wangchong/ai-hub/worktrees/aaa")));
         when(remover.managed(any())).thenReturn(true);
         when(delivery.of(9L)).thenReturn(null);
@@ -131,7 +160,7 @@ class WorktreeRecyclerStarvationTest {
     @Test
     void ineligibleTaskDoesNotBlockLaterOneInSameBatch() {
         // 饥饿的另一面：同一轮里，前面那条不可回收的不能挡住后面这条。
-        when(taskMapper.selectRecyclableWorktrees(any(LocalDateTime.class), anyInt()))
+        when(taskMapper.selectRecyclableWorktrees(any(LocalDateTime.class), anyString(), anyInt()))
                 .thenReturn(List.of(
                         task(9L, "TASK-9", "/home/wangchong/ai-hub/worktrees/aaa"),
                         task(10L, "TASK-10", "/home/wangchong/ai-hub/worktrees/bbb")));

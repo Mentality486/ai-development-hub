@@ -198,11 +198,16 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
             + "AND t.worktree_path IS NOT NULL AND t.worktree_path <> '' "
             + "AND t.worktree_cleaned_at IS NULL AND t.finished_at IS NOT NULL "
             + "AND t.finished_at < #{before} "
+            + "AND t.project_id IS NOT NULL "
+            + "AND EXISTS (SELECT 1 FROM hub_project p WHERE p.id = t.project_id "
+            + "     AND p.local_path IS NOT NULL AND p.local_path <> '') "
+            + "AND t.worktree_path LIKE CONCAT(#{root}, '%') "
             + "AND (t.commit_sha IS NOT NULL AND t.commit_sha <> '' "
             + "  OR EXISTS (SELECT 1 FROM hub_task_delivery d WHERE d.task_id = t.id "
             + "       AND d.commit_sha IS NOT NULL AND d.commit_sha <> '')) "
             + "ORDER BY t.finished_at ASC, t.id ASC LIMIT #{limit}")
     List<HubTask> selectRecyclableWorktrees(@Param("before") java.time.LocalDateTime before,
+                                            @Param("root") String root,
                                             @Param("limit") int limit);
 
     /**
@@ -223,16 +228,38 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
      *
      * <p><b>注意这里没法判干净</b>：SQL 判断不了工作区里有没有未提交改动，
      * 那要跑 git。所以这条查询取的是"可能有戏"的超集，真正的判据在 Java 侧。
+     *
+     * <p><b>两条查询共同的另外三个条件，都是"一定会被拒"的任务，不能进候选集</b>：
+     * <ul>
+     *   <li>{@code project_id IS NOT NULL} 且项目有 {@code local_path} ——
+     *       回收要走 {@code git worktree remove}，它必须知道项目主仓库在哪。
+     *       没有项目的主仓库，只能 {@code rm -rf}，而那样会在仓库里留悬空登记。</li>
+     *   <li>{@code worktree_path} 以托管根开头 —— 不是我们建的目录一律不碰。</li>
+     * </ul>
+     *
+     * <p>为什么非要写进 SQL：这三条以前是靠 {@code recycleOne} 里 {@code return false}
+     * 把关的，结果实测踩了正着 —— 这条腿按 {@code finished_at} 升序取 5 个，
+     * 而历史上有 11 个 {@code project_id IS NULL} 的早期任务（目录早就不在了），
+     * 它们最老、每轮都占满全部名额、每轮都被拒。真正能删的那 14 个一个都轮不到。
+     * 回收器看着在跑，其实永远空转。这就是上面那段注释说的 TASK-10115 饥饿，
+     * 换了一条查询又发生了一次。
+     *
+     * <p>教训写成一句话：<b>凡是"这行一定会被跳过"的条件，都必须写在取数之前</b>。
      */
     @Select("SELECT t.* FROM hub_task t WHERE t.status IN ('SUCCESS','FAILED','CANCELLED') "
             + "AND t.worktree_path IS NOT NULL AND t.worktree_path <> '' "
             + "AND t.worktree_cleaned_at IS NULL AND t.finished_at IS NOT NULL "
             + "AND t.finished_at < #{before} "
+            + "AND t.project_id IS NOT NULL "
+            + "AND EXISTS (SELECT 1 FROM hub_project p WHERE p.id = t.project_id "
+            + "     AND p.local_path IS NOT NULL AND p.local_path <> '') "
+            + "AND t.worktree_path LIKE CONCAT(#{root}, '%') "
             + "AND (t.commit_sha IS NULL OR t.commit_sha = '') "
             + "AND NOT EXISTS (SELECT 1 FROM hub_task_delivery d WHERE d.task_id = t.id "
             + "     AND d.commit_sha IS NOT NULL AND d.commit_sha <> '') "
             + "ORDER BY t.finished_at ASC, t.id ASC LIMIT #{limit}")
     List<HubTask> selectRecyclableWorktreesWithoutCommit(@Param("before") java.time.LocalDateTime before,
+                                                         @Param("root") String root,
                                                          @Param("limit") int limit);
 
     /**

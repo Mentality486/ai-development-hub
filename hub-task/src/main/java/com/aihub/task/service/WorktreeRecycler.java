@@ -1,5 +1,6 @@
 package com.aihub.task.service;
 
+import com.aihub.common.HubPaths;
 import com.aihub.common.SettingKeys;
 import com.aihub.common.SettingReader;
 import com.aihub.common.WorktreeRemover;
@@ -99,9 +100,13 @@ public class WorktreeRecycler {
         }
         int hours = retentionHours();
         LocalDateTime before = LocalDateTime.now().minusHours(hours);
+        // 托管根。挂进 SQL 是因为"不在这个根下面"的任务一定会被 recycleOne 拒掉，
+        // 而留在候选集里就会占掉 LIMIT 名额 —— 详见 HubTaskMapper 里那段饥饿的说明。
+        // 末尾补上分隔符，否则 /home/x/worktrees 会误配 /home/x/worktrees-old。
+        String root = HubPaths.worktrees().toAbsolutePath().normalize() + "/";
         List<HubTask> candidates = new ArrayList<>();
         try {
-            candidates.addAll(taskMapper.selectRecyclableWorktrees(before, BATCH));
+            candidates.addAll(taskMapper.selectRecyclableWorktrees(before, root, BATCH));
         } catch (RuntimeException e) {
             log.warn("查出可回收工作区失败（下轮重试）：{}", e.getMessage());
             return 0;
@@ -112,7 +117,7 @@ public class WorktreeRecycler {
         // selectRecyclableWorktrees 的注释），单独去掉它会让真有未提交改动的任务
         // 每轮占满名额、把正常的挤掉。两条查询各占各的名额，脏的只堵这一条腿。
         try {
-            candidates.addAll(taskMapper.selectRecyclableWorktreesWithoutCommit(before, BATCH));
+            candidates.addAll(taskMapper.selectRecyclableWorktreesWithoutCommit(before, root, BATCH));
         } catch (RuntimeException e) {
             // 这条查不出来不影响前面那批 —— 它们已经在 candidates 里了
             log.warn("查出没有提交的可回收工作区失败（下轮重试）：{}", e.getMessage());
