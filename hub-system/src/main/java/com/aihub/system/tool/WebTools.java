@@ -73,7 +73,11 @@ public class WebTools {
     private HttpClient http(String proxy) {
         HttpClient.Builder b = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
-                .followRedirects(HttpClient.Redirect.NORMAL);
+                // 刻意不跟随重定向：交给下面的 get() 一跳一跳地跟。
+                // Redirect.NORMAL 会自己跟到最终地址，而跳转目标完全不经过
+                // UrlGuard —— 一个公网页面 302 到 169.254.169.254 就能绕过
+                // 全部检查。这是 SSRF 最经典的绕法，必须堵。
+                .followRedirects(HttpClient.Redirect.NEVER);
         if (proxy != null && !proxy.isBlank()) {
             try {
                 URI p = URI.create(proxy.trim());
@@ -86,33 +90,78 @@ public class WebTools {
         return b.build();
     }
 
+    /** 最多跟几跳。跟多了没意义，正常页面一两跳就到。 */
+    private static final int MAX_REDIRECTS = 5;
+
     private String get(String url, String proxy, String acceptLanguage) {
-        try {
-            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(20))
-                    .header("User-Agent", UA)
-                    .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
-                    .GET();
-            if (acceptLanguage != null) {
-                rb.header("Accept-Language", acceptLanguage);
-            }
-            HttpResponse<java.io.InputStream> resp = http(proxy)
-                    .send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
-            if (resp.statusCode() / 100 != 2) {
+        String current = url;
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            try {
+                HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(current))
+                        .timeout(Duration.ofSeconds(20))
+                        .header("User-Agent", UA)
+                        .header("Accept",
+                                "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                        .GET();
+                if (acceptLanguage != null) {
+                    rb.header("Accept-Language", acceptLanguage);
+                }
+                HttpResponse<java.io.InputStream> resp = http(proxy)
+                        .send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
+
+                int code = resp.statusCode();
+                if (code >= 300 && code < 400) {
+                    String next = nextHop(current, resp.headers().firstValue("location").orElse(null));
+                    if (next == null) {
+                        log.warn("重定向目标被守卫拦下或无法解析：{} → {}",
+                                current, resp.headers().firstValue("location").orElse("(无)"));
+                        return null;
+                    }
+                    current = next;
+                    continue;
+                }
+                if (code / 100 != 2) {
+                    return null;
+                }
+                byte[] buf;
+                try (java.io.InputStream in = resp.body()) {
+                    buf = in.readNBytes(MAX_BYTES);
+                }
+                return new String(buf, StandardCharsets.UTF_8);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (Exception e) {
+                log.debug("抓取失败 {}：{}", current, e.getMessage());
                 return null;
             }
-            byte[] buf;
-            try (java.io.InputStream in = resp.body()) {
-                buf = in.readNBytes(MAX_BYTES);
-            }
-            return new String(buf, StandardCharsets.UTF_8);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
-        } catch (Exception e) {
-            log.debug("抓取失败 {}：{}", url, e.getMessage());
+        }
+        log.debug("重定向次数超过 {}，放弃：{}", MAX_REDIRECTS, url);
+        return null;
+    }
+
+    /**
+     * 解析一次重定向的落点。
+     *
+     * <p>抽成独立方法是为了能单测：真发一次跨越内网的重定向需要架服务器，
+     * 而架在本机的服务器本身就会被守卫挡掉 —— 那个测试根本没法写。
+     *
+     * @param current  当前地址，用于解析相对路径
+     * @param location 响应头里的 Location
+     * @return 下一跳的绝对地址；{@code null} 表示不要跟（无 location、解析失败、或目标被守卫拒绝）
+     */
+    static String nextHop(String current, String location) {
+        if (location == null || location.isBlank()) {
             return null;
         }
+        String resolved;
+        try {
+            resolved = URI.create(current).resolve(location.trim()).toString();
+        } catch (RuntimeException e) {
+            return null;
+        }
+        // 每一跳都要单独过守卫：第一跳是公网不代表第二跳也是。
+        return UrlGuard.check(resolved) == null ? resolved : null;
     }
 
     // ===================== web_search =====================
@@ -219,13 +268,15 @@ public class WebTools {
      * 为了偶尔抓一次网页不值当，而且它猜错正文区间时更难解释。
      */
     public String fetch(String url, String proxy) {
-        if (url == null || url.isBlank()) {
-            return "网址是空的。";
+        // 先过守卫：这个 URL 是模型给的，而模型的输入来自用户消息和网页正文 ——
+        // 一条构造过的提示词可以让它去抓 169.254.169.254 上的云主机元数据，
+        // 或者本机 18080 的管理接口，抓回来的内容还会再进上下文回给用户。
+        // 修复前这里只有一句 startsWith("http://")，对内网地址完全没有概念。
+        String blocked = UrlGuard.check(url);
+        if (blocked != null) {
+            return blocked;
         }
         String u = url.trim();
-        if (!u.startsWith("http://") && !u.startsWith("https://")) {
-            return "只支持 http/https 网址。你给的是：" + u;
-        }
         String body = get(u, proxy, "zh-CN,zh;q=0.9,en;q=0.8");
         if (body == null) {
             return "抓不到这个地址（网络不通、404 或被拦）。地址：" + u;
