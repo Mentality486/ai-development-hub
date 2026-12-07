@@ -51,6 +51,16 @@ public class ChannelCommands {
     private final com.aihub.agent.mapper.AgentRegistryMapper agentMapper;
 
     /**
+     * 审批入口，可空。
+     *
+     * <p><b>为什么要留一个空实现的可能</b>：{@code ChannelCommands} 在好几个用例里
+     * 是直接 new 的（四参构造），而审批入口依赖 {@code ApprovalVoter} 这个
+     * 由 hub-approval 提供的可选 bean。为了一条命令让所有用例都去造一个假的
+     * 审批模块不值得；没有它时 {@code /approvals} 退回原来那句"去网页批"。
+     */
+    private final ChannelApprovalService approvalService;
+
+    /**
      * 用户表，只用来看 {@code team_lead}。
      *
      * <p>与 {@code ChannelTaskRouter} 同样的取舍：hub-channel 依赖 hub-system，
@@ -62,10 +72,27 @@ public class ChannelCommands {
                            HubProjectMapper projectMapper,
                            com.aihub.agent.mapper.AgentRegistryMapper agentMapper,
                            com.aihub.system.mapper.SysUserMapper userMapper) {
+        this(taskService, projectMapper, agentMapper, userMapper, null);
+    }
+
+    /**
+     * Spring 用的那个。
+     *
+     * <p><b>这个 {@code @Autowired} 不能省</b>：两个构造器并存时 Spring 无法选择，
+     * 会报 {@code No default constructor found} 让应用起不来 ——
+     * {@code ApprovalService} 那边踩过一次，这里记下来。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public ChannelCommands(TaskService taskService,
+                           HubProjectMapper projectMapper,
+                           com.aihub.agent.mapper.AgentRegistryMapper agentMapper,
+                           com.aihub.system.mapper.SysUserMapper userMapper,
+                           ChannelApprovalService approvalService) {
         this.taskService = taskService;
         this.projectMapper = projectMapper;
         this.agentMapper = agentMapper;
         this.userMapper = userMapper;
+        this.approvalService = approvalService;
     }
 
     /**
@@ -99,6 +126,8 @@ public class ChannelCommands {
             case "projects" -> Result.of(true, projects(session));
             case "cancel" -> Result.of(true, cancel(arg, userId, viewAll));
             case "approvals", "approval" -> Result.of(true, approvals());
+            case "approve" -> Result.of(true, decide(arg, true, session));
+            case "reject" -> Result.of(true, decide(arg, false, session));
             default -> Result.of(true, unknown(cmd));
         };
     }
@@ -111,7 +140,7 @@ public class ChannelCommands {
      * 看上去"命令生效了"，实际什么都没做。打错字必须看得见。
      */
     private String unknown(String cmd) {
-        return "没有 /" + cmd + " 这条命令。发 /help 看可用的六条。";
+        return "没有 /" + cmd + " 这条命令。发 /help 看可用命令。";
     }
 
     private String help() {
@@ -123,6 +152,9 @@ public class ChannelCommands {
                 /tasks           最近的任务清单
                 /projects        你能用的项目
                 /cancel TASK-10001   取消一个任务
+                /approvals       有哪些单在等你点头
+                /approve APR-10001   批准（高风险的加「确认」）
+                /reject APR-10001 理由   驳回
 
                 不带斜杠直接说话也行 —— 我会按意思判断是聊天、查进度还是派活。""";
     }
@@ -316,9 +348,28 @@ public class ChannelCommands {
      * 因为用户的主入口是微信。
      */
     private String approvals() {
-        return "审批在 Web 管理后台的「审批中心」处理（微信里暂不能直接批 —— "
-                + "审批是不可逆动作，需要看到完整的命令与风险等级）。\n"
-                + "如果一直等不到你去批，单据会在配置的有效期后自动过期，任务那一步算没做成。";
+        if (approvalService == null) {
+            // 没有装载审批入口（比如独立运行 hub-channel 的测试）
+            return "审批在 Web 管理后台的「审批中心」处理（微信里暂不能直接批 —— "
+                    + "审批是不可逆动作，需要看到完整的命令与风险等级）。\n"
+                    + "如果一直等不到你去批，单据会在配置的有效期后自动过期，任务那一步算没做成。";
+        }
+        return approvalService.pending();
+    }
+
+    /**
+     * {@code /approve} 与 {@code /reject}。
+     *
+     * <p>没有独立成两个方法是因为两条路只差一个布尔值，而所有的判断
+     * （绑定、权限、二次确认）完全一样 —— 分成两份迟早会改漏一处，
+     * 而漏掉的那一处通常是更危险的那条（批准）。
+     */
+    private String decide(String arg, boolean approve, ChannelSession session) {
+        if (approvalService == null) {
+            return "微信里暂时不能" + (approve ? "批准" : "驳回")
+                    + "审批单，请到 Web 管理后台的「审批中心」处理。";
+        }
+        return approvalService.decide(arg, approve, session);
     }
 
     // ---------------- 可见性（与 ChannelTaskRouter 同口径） ----------------
