@@ -163,11 +163,16 @@ public class WorktreeRecycler {
             String commitSha = delivery == null ? null : committedSha(delivery, task.getId());
             if (commitSha == null) {
                 // 没有提交不等于有成果。真正该怕的是"有没提交的改动"，这只有 git 知道，
-                // 所以判据问 wt.clean(路径) 而不是自己猜。判不出来时它返回 false（按脏处理）——
+                // 所以判据问 wt.state(路径) 而不是自己猜。判不出来时它回 dirty（按脏处理）——
                 // 说"干净"说错一次的代价是不可逆的。
-                if (!wt.clean(path)) {
-                    log.warn("任务 {} 的工作区里还有未提交的改动，不回收（路径 {}）",
-                            task.getTaskNo(), path);
+                //
+                // 用 state() 而不是 clean()：这句话会进 WARN 日志，而"还有未提交的改动"
+                // 只对其中一种情况成立。实测把"不是 git 仓库的目录"也描成了有改动，
+                // 人去翻会一无所获 —— 诊断错比没有诊断更费时间。
+                WorktreeRemover.WorktreeState state = wt.state(path);
+                if (!state.clean()) {
+                    log.warn("任务 {} 的工作区不回收：{}（路径 {}）",
+                            task.getTaskNo(), state.why(), path);
                     return false;
                 }
             }

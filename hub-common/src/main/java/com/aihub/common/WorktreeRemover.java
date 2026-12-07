@@ -37,7 +37,39 @@ public interface WorktreeRemover {
      * @param worktreePath 工作区目录
      * @return true 表示可以安全删除（没有任何未提交内容，目录不存在也算没有东西可丢）
      */
-    boolean clean(String worktreePath);
+    default boolean clean(String worktreePath) {
+        return state(worktreePath).clean();
+    }
+
+    /**
+     * 同上，但要带上"为什么不能删"。
+     *
+     * <p><b>为什么不能只回 true/false</b>：回收器把 false 一律记成
+     * "工作区里还有未提交的改动，不回收"。实测撞到过一个不是 git 仓库的目录
+     * （{@code worktrees/tasks}，早期手工留的），它被这句文案描成了"有改动"，
+     * 而里面其实只有一个无人问津的 README。人按这句话去找改动会一无所获，
+     * 然后开始怀疑回收器。
+     *
+     * <p>诊断错比没有诊断更费时间：没有诊断至少知道"不知道"。
+     *
+     * @param worktreePath 工作区目录
+     * @return 判定结果；{@code clean()} 为 true 时 {@code why()} 无意义
+     */
+    WorktreeState state(String worktreePath);
+
+    /**
+     * 工作区能否安全删除，以及不能的原因。
+     *
+     * @param clean 能否安全删
+     * @param why   不能删时的一句话原因（给人看，会进任务日志与 WARN 日志）
+     */
+    record WorktreeState(boolean clean, String why) {
+        public static final WorktreeState CLEAN = new WorktreeState(true, null);
+
+        public static WorktreeState dirty(String why) {
+            return new WorktreeState(false, why);
+        }
+    }
 
     /**
      * 用 {@code git worktree remove} 正规清理。
@@ -93,9 +125,9 @@ public interface WorktreeRemover {
         }
 
         @Override
-        public boolean clean(String worktreePath) {
+        public WorktreeState state(String worktreePath) {
             // 空实现：判不出来就不让它过，宁可多占磁盘
-            return false;
+            return WorktreeState.dirty("当前环境没有 git 实现，判断不了工作区里有没有未提交的改动");
         }
 
         @Override

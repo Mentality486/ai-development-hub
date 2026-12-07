@@ -336,22 +336,44 @@ public class WorktreeService {
      * @return true 表示删掉不会丢任何东西（目录已经不存在也算 true）
      */
     public boolean clean(String worktreePath) {
+        return dirtyReason(worktreePath) == null;
+    }
+
+    /**
+     * 这个工作区不能安全删除的原因；能删时返回 {@code null}。
+     *
+     * <p><b>为什么要回原因而不是一个布尔值</b>：调用方拿到 false 要写日志，
+     * 而"工作区里还有未提交的改动"这句话只对其中一种情况成立。实测撞到过
+     * {@code worktrees/tasks} 这种根本不是 git 仓库的目录（早期手工留的），
+     * 它被描成了"有改动"，里面其实只有一个 README，害人去翻不存在的改动。
+     *
+     * <p>每种 false 都要说清是哪一种：不是仓库、目录读不了、真有改动。
+     */
+    public String dirtyReason(String worktreePath) {
         if (worktreePath == null || worktreePath.isBlank() || !managed(worktreePath)) {
-            // 不归我们管的路径不回答"干净" —— 这个答案会被用来决定要不要删
-            return false;
+            // 不归我们管的不回答"干净" —— 这个答案会被用来决定要不要删
+            return "路径不在托管工作区根目录下，不归自动回收管";
         }
         Path wt = Path.of(worktreePath).toAbsolutePath().normalize();
         if (!Files.isDirectory(wt)) {
             // 目录都没了，没有东西可丢。这条同时救掉那批"被人手工删过目录"的死链任务：
             // 它们原来因为 git worktree remove 报 "not a working tree" 永远回收不掉。
-            return true;
+            return null;
+        }
+        if (!Files.exists(wt.resolve(".git"))) {
+            // 托管根下面出现不是 git 工作区的目录（早期手工建的、或建到一半失败留下的）。
+            // 它跟"有未提交改动"是两回事，混成一句话会让人白翻一遍。
+            return "这个目录不是 git 工作区（没有 .git），没法判断有没有改动，先留着";
         }
         Exec out = exec(List.of("git", "-C", wt.toString(), "status", "--porcelain"), wt);
         if (out.code() != 0) {
-            log.warn("判断工作区 {} 是否干净失败，按不干净处理：{}", wt, firstLine(out.stderr()));
-            return false;
+            return "git 判断不出这个工作区有没有改动（" + firstLine(out.stderr()) + "），保守起见先留着";
         }
-        return out.stdout() == null || out.stdout().isBlank();
+        if (out.stdout() == null || out.stdout().isBlank()) {
+            return null;
+        }
+        int lines = out.stdout().trim().split("\n").length;
+        return "工作区里有 " + lines + " 个文件没提交";
     }
 
     // ---------------------------------------------------------------- 内部

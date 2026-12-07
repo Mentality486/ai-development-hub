@@ -74,7 +74,8 @@ class WorktreeRecyclerTest {
         // 宁可留着占几百 MB，也不能把用户唯一的一份成果删掉。
         HubTask t = task(2L, "/home/wangchong/ai-hub/worktrees/wx-2-123");
         when(remover.managed(anyString())).thenReturn(true);
-        when(remover.clean(anyString())).thenReturn(false);
+        when(remover.state(anyString())).thenReturn(
+                WorktreeRemover.WorktreeState.dirty("工作区里有 1 个文件没提交"));
         TaskDelivery d = new TaskDelivery();
         d.setCommitSha(null);
         when(delivery.of(2L)).thenReturn(d);
@@ -88,7 +89,8 @@ class WorktreeRecyclerTest {
     void refusesWhenDeliveryRowMissing() {
         HubTask t = task(3L, "/home/wangchong/ai-hub/worktrees/wx-3");
         when(remover.managed(anyString())).thenReturn(true);
-        when(remover.clean(anyString())).thenReturn(false);
+        when(remover.state(anyString())).thenReturn(
+                WorktreeRemover.WorktreeState.dirty("工作区里有 1 个文件没提交"));
         when(delivery.of(3L)).thenReturn(null);
         assertFalse(recycler.recycleOne(t, remover));
         verify(remover, never()).remove(anyString(), anyString(), anyBoolean());
@@ -102,7 +104,7 @@ class WorktreeRecyclerTest {
         // 5 个没有提交，白占着磁盘而回收器每小时跳过它们。
         HubTask t = task(20L, "/home/wangchong/ai-hub/worktrees/wx-2-1796384628219");
         when(remover.managed(anyString())).thenReturn(true);
-        when(remover.clean(anyString())).thenReturn(true);
+        when(remover.state(anyString())).thenReturn(WorktreeRemover.WorktreeState.CLEAN);
         when(delivery.of(20L)).thenReturn(null);
         when(projectMapper.selectById(any())).thenReturn(project());
 
@@ -122,7 +124,7 @@ class WorktreeRecyclerTest {
         when(projectMapper.selectById(any())).thenReturn(project());
 
         assertTrue(recycler.recycleOne(t, remover));
-        verify(remover, never()).clean(anyString());
+        verify(remover, never()).state(anyString());
     }
 
     @Test
@@ -131,7 +133,7 @@ class WorktreeRecyclerTest {
         // "说干净"说错一次的代价不可逆，说"不干净"只是多占几天磁盘。
         HubTask t = task(22L, "/home/wangchong/ai-hub/worktrees/wx-22");
         when(remover.managed(anyString())).thenReturn(true);
-        when(remover.clean(anyString())).thenThrow(new RuntimeException("git 不支持"));
+        when(remover.state(anyString())).thenThrow(new RuntimeException("git 不支持"));
         when(delivery.of(22L)).thenReturn(null);
 
         assertFalse(recycler.recycleOne(t, remover));
@@ -148,7 +150,7 @@ class WorktreeRecyclerTest {
         when(taskMapper.selectRecyclableWorktreesWithoutCommit(
                 any(), anyString(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of(withoutCommit));
         when(remover.managed(anyString())).thenReturn(true);
-        when(remover.clean(anyString())).thenReturn(true);
+        when(remover.state(anyString())).thenReturn(WorktreeRemover.WorktreeState.CLEAN);
         when(delivery.of(30L)).thenReturn(committed("aaa"));
         when(delivery.of(31L)).thenReturn(null);
         when(projectMapper.selectById(any())).thenReturn(project());

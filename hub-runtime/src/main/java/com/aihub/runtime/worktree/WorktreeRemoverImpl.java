@@ -27,8 +27,9 @@ public class WorktreeRemoverImpl implements WorktreeRemover {
     }
 
     @Override
-    public boolean clean(String worktreePath) {
-        return worktreeService.clean(worktreePath);
+    public WorktreeState state(String worktreePath) {
+        String why = worktreeService.dirtyReason(worktreePath);
+        return why == null ? WorktreeState.CLEAN : WorktreeState.dirty(why);
     }
 
     @Override

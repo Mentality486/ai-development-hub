@@ -18,6 +18,8 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -436,6 +438,48 @@ class WorktreeServiceTest {
                 "不归我们管的路径不回答'干净' —— 这个答案会被用来决定要不要删");
         assertFalse(service.clean(null));
         assertFalse(service.clean("  "));
+    }
+
+    @Test
+    @DisplayName("原因要说清是哪一种：不是仓库 ≠ 有改动")
+    void dirtyReasonTellsWhichCaseItIs() throws Exception {
+        // 现场撞到的原话是"任务 TASK-10114 的工作区里还有未提交的改动，不回收"，
+        // 而那个目录（worktrees/tasks）根本不是 git 工作区，里面只有一个 README。
+        // 人按这句话去找改动会一无所获，然后开始怀疑回收器本身。
+        //
+        // 诊断错比没有诊断更费时间 —— 所以每种 false 都要说清是哪一种。
+        Path own = newRepo("reason-cases");
+        WorktreeService.WorktreeResult r = service.create(own.toString(), "REASON-1", null, true);
+        Path wt = Path.of(r.path());
+        try {
+            String clean = service.dirtyReason(wt.toString());
+            assertNull(clean, "刚建出来的工作区是干净的，不该有原因");
+
+            Files.writeString(wt.resolve("README.md"), "# changed\n", StandardCharsets.UTF_8);
+            String dirty = service.dirtyReason(wt.toString());
+            assertNotNull(dirty);
+            assertTrue(dirty.contains("没提交"), "有改动就要说有几个文件没提交，实际：" + dirty);
+
+            // 换成"不是 git 仓库"的形态
+            Files.deleteIfExists(wt.resolve(".git"));
+            String notRepo = service.dirtyReason(wt.toString());
+            assertNotNull(notRepo);
+            assertTrue(notRepo.contains("不是 git 工作区"),
+                    "这种要被说成'不是 git 工作区'，不能描成'有未提交的改动'，实际：" + notRepo);
+            assertFalse(notRepo.contains("个文件没提交"),
+                    "更不能顺带编出一个文件数，实际：" + notRepo);
+        } finally {
+            // .git 被删了，git worktree remove 也救不回来，直接清目录
+            deleteRecursively(wt);
+        }
+    }
+
+    @Test
+    @DisplayName("托管范围外也要说清原因")
+    void dirtyReasonExplainsOutOfScopePath() {
+        String why = service.dirtyReason(repo.toString());
+        assertNotNull(why);
+        assertTrue(why.contains("托管"), "越界时要说是越界，实际：" + why);
     }
 
     @Test
