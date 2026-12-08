@@ -253,6 +253,27 @@ public class CommandService {
     };
 
     /**
+     * 问「我的代码在哪儿」的短语。命中 + 疑问语气 → 直接判 QUERY，不派人。
+     *
+     * <p><b>为什么不能直接塞进 {@link #STATUS_HINTS}</b>：那是个"含有就成立"的表，
+     * 而「合并」「提交」「分支」这三个词在祈使句里同样常见 ——
+     * 「把 dev 合并到 master」「提交一下代码」「开个新分支改登录」都是要动手的活。
+     * 塞进状态词表，这些活会被静默降级成一句概况，用户以为派下去了。
+     *
+     * <p>所以这里是<b>两个条件同时成立</b>才判：既有这几个词，又明显在问
+     * （带「哪」「吗」「没」「？」这类疑问标记）。这条规则来自一次实测：
+     * 用户问「当前代码改动在哪个分支」，规则判不出来、模型复核判成建任务，
+     * 于是又开了一张工单 —— 而 {@code hub_task.branch_name} 里就写着答案。
+     */
+    private static final String[] WHERE_IS_MY_CODE = {
+            "哪个分支", "什么分支", "哪个提交", "改动在", "代码在", "在哪个区",
+            "合并没有", "合并了吗", "提交了吗", "提交没有", "推到哪", "推了吗", "在哪个分支"
+    };
+
+    /** 疑问标记。与 {@link #WHERE_IS_MY_CODE} 配合使用，单独出现不算。 */
+    private static final String[] QUESTION_MARKS = {"哪", "吗", "没", "?", "？", "什么", "多少"};
+
+    /**
      * 判定用户这句话想干什么。
      *
      * <p>判定顺序的每一档都有事故背景，改动前请先看注释：
@@ -297,6 +318,13 @@ public class CommandService {
             if (t.contains(h)) {
                 return new IntentResult(Intent.CREATE_TASK, "命中动作词：" + h, t);
             }
+        }
+        // 问"我的代码在哪儿"：两个条件同时成立才判查询（见 WHERE_IS_MY_CODE 的注释）。
+        // 必须排在动作词之后：「把 dev 合并到 master」里的「合并」是要动手的活，
+        // 而它不含任何疑问标记，不会走到这里。
+        String where = whereIsMyCode(t);
+        if (where != null) {
+            return new IntentResult(Intent.QUERY, "问代码在哪儿：" + where, t);
         }
         for (String h : STATUS_HINTS) {
             if (t.contains(h)) {
@@ -447,8 +475,7 @@ public class CommandService {
         }
     }
 
-    /** 常见的代码/文档文件后缀。命中即认为用户在指某个具体文件。 */
-    private static final java.util.regex.Pattern FILE_MENTION = java.util.regex.Pattern.compile(
+    /** 常见的代码/文档文件后缀。命中即认为用户在指某个具体文件。 */    private static final java.util.regex.Pattern FILE_MENTION = java.util.regex.Pattern.compile(
             "[A-Za-z0-9_\\-./]*[A-Za-z0-9_\\-]\\.(?:java|kt|xml|yml|yaml|properties|sql|md|json|"
                     + "vue|ts|tsx|js|jsx|css|scss|html|py|sh|go|rs|txt|conf|gradle|toml)");
 
@@ -463,6 +490,40 @@ public class CommandService {
     private static String firstFileMention(String text) {
         java.util.regex.Matcher m = FILE_MENTION.matcher(text);
         return m.find() ? m.group() : null;
+    }
+
+    /**
+     * 这句话是不是在问"我的代码现在在哪儿"。
+     *
+     * @return 命中的短语（仅用于日志/解释）；不是这类问句时返回 null
+     *
+     * <p><b>为什么要求两个条件同时成立</b>：「分支」「提交」「合并」这三个词
+     * 在祈使句里同样常见。「开个新分支改登录」「提交一下」「把 dev 合并到 master」
+     * 全都要动手。只按关键词判，这些活会被降级成一句概况 ——
+     * 用户以为派下去了，其实什么也没发生（这种静默失败比报错难发现得多）。
+     *
+     * <p>反过来，真正在问的情况几乎都带疑问标记：
+     * 「在哪个分支」「提交了吗」「合并没有」「推到哪」。
+     * 两个条件同时成立时，误判的代价只是"多答一句概况"，
+     * 而漏判的代价是"又开一张本来不必开的工单"。
+     */
+    private static String whereIsMyCode(String t) {
+        String hit = null;
+        for (String h : WHERE_IS_MY_CODE) {
+            if (t.contains(h)) {
+                hit = h;
+                break;
+            }
+        }
+        if (hit == null) {
+            return null;
+        }
+        for (String m : QUESTION_MARKS) {
+            if (t.contains(m)) {
+                return hit;
+            }
+        }
+        return null;
     }
 
     /** 普通对话（不带记忆上下文）。保留给只关心会话的调用方。 */

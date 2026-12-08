@@ -52,6 +52,24 @@ public class HubTask {
     private String resultSummary;
     private String errorMessage;
 
+    /**
+     * 上一轮复核否决的原话，执行下一轮时拼进 prompt。
+     *
+     * <p><b>为什么需要这一列</b>：复核判「有问题」→ {@code failTask} → 自动换将 →
+     * {@code retry()} 把步骤重置成 PENDING，新 Agent 拿到的 prompt 还是原来那一句
+     * 需求，<b>完全不知道上一轮为什么没过</b>。于是它做出同样的改动，复核者看到
+     * 同样的代码、给出同样的否决，三轮之后任务 FAILED，改动停在任务分支上。
+     *
+     * <p>实测 TASK-10135：三次复核全部指向同一个真 bug（判「合格」时
+     * {@code recordNote} 置 null，MyBatis-Plus 默认 NOT_NULL 策略让
+     * {@code updateById} 跳过该字段，上一轮写的记录事项清不掉），
+     * 而三次执行者都没改那一处 —— 不是它不肯改，是它从没被告知过。
+     *
+     * <p>只在复核否决时写入，任务成功时清空。只留最新一轮：复核者看的是当前代码，
+     * 最新判断覆盖之前的；更早几轮的原话在 {@code hub_task_log} 里能翻到。
+     */
+    private String reviewFeedback;
+
     /** SUCCESS/FAILED/SKIPPED */
     private String buildResult;
     /** SUCCESS/FAILED/SKIPPED */

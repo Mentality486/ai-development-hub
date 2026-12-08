@@ -18,6 +18,15 @@ public final class SettingKeys {
     public static final String TIMEOUT_MINUTES = "dispatch.timeout.minutes";
     public static final String QUEUE_MAX = "dispatch.queue.max";
 
+    /**
+     * 重复建单的拦截窗口（分钟）。0 = 不检查。
+     *
+     * <p>用户原话：「描述+图片不是一个问题吗 他怎么分派两个工单」「开工单的太频繁了」。
+     * 同一个需求在半小时内被建成两个任务，代价是两个 worktree、两轮编译、两条重复回报，
+     * 以及用户对"它到底在干什么"的怀疑。
+     */
+    public static final String DUPLICATE_WINDOW_MINUTES = "dispatch.duplicate.window-minutes";
+
     public static final String AUDIT_RETENTION_DAYS = "system.audit.retention-days";
     public static final String APPROVAL_EXPIRE_MINUTES = "system.approval.expire-minutes";
     public static final String AGENT_RUN_TIMEOUT_MINUTES = "system.agent.run-timeout-minutes";

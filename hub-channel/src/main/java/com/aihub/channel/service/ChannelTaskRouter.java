@@ -307,6 +307,12 @@ public class ChannelTaskRouter {
                     wt.branch()));
         } catch (BusinessException e) {
             log.warn("微信任务创建失败：{}", e.getMessage());
+            discardWorktree(project, slug);
+            // 「这句话刚派过一次」不是故障，是把话说清楚的场合：
+            // 直接把已有的任务号告诉用户，他会去看那一个，而不是再催一遍。
+            if (e.getMessage() != null && e.getMessage().contains("已经派过一次")) {
+                return new Routed(Kind.QUERY, e.getMessage(), null);
+            }
             return new Routed(Kind.QUERY, "建任务失败：" + e.getMessage(), null);
         }
 
@@ -325,6 +331,30 @@ public class ChannelTaskRouter {
                 + "，交给 " + agentName(task) + " 执行。\n"
                 + "任务号 " + task.getTaskNo() + "，完成后我把结果发给你。";
         return new Routed(Kind.TASK, reply, task.getTaskNo());
+    }
+
+    /**
+     * 任务没建成就把刚建出来的工作区收掉。
+     *
+     * <p><b>为什么必须在这里做</b>：{@link WorktreeService#create} 跑在
+     * {@code taskService.create} <b>之前</b>（正式任务号要插库后才回填，
+     * 而建目录必须先知道目录名）。一旦建任务抛异常 —— 比如重复建单被拦、
+     * 队列满了、项目没权限 —— 那个目录和那条 task/x 分支就再也没人认领了。
+     * 回收器扫的是 {@code hub_task} 表，而这张表里根本没有它的行，
+     * 于是它会一直躺在 {@code ~/ai-hub/worktrees} 下。
+     *
+     * <p>失败只记日志：调用方此刻正在处理一个更重要的异常，
+     * 用清理失败的异常把它盖掉，用户会看到一个完全不相干的原因。
+     */
+    private void discardWorktree(HubProject project, String slug) {
+        if (project == null || slug == null || worktreeService == null) {
+            return;
+        }
+        try {
+            worktreeService.remove(project.getLocalPath(), slug, true);
+        } catch (RuntimeException e) {
+            log.warn("建任务失败后回收工作区 {} 也失败了：{}", slug, e.getMessage());
+        }
     }
 
     private void scheduleDispatchAfterCommit(HubTask task) {
@@ -433,6 +463,11 @@ public class ChannelTaskRouter {
                 sb.append("\n· ").append(t.getTaskNo()).append(" ")
                         .append(TaskStatus.label(TaskStatus.normalize(t.getStatus())))
                         .append(" — ").append(abbreviate(t.getTitle(), 24));
+                // 带上分支名：用户问"改动在哪个分支"时往往没带任务号，
+                // 不带这一句他就得先问"哪个任务"再问一次"哪个分支"。
+                if (t.getBranchName() != null && !t.getBranchName().isBlank()) {
+                    sb.append("（").append(t.getBranchName()).append("）");
+                }
             }
         }
         return sb.toString();
@@ -493,6 +528,23 @@ public class ChannelTaskRouter {
         if (t.getPrimaryAgentId() != null) {
             sb.append("执行：").append(agentName(t)).append("\n");
         }
+        // 分支 / 提交 / 合并这三行是"我的改动在哪儿"的标准答案，一直在库里躺着。
+        // 之前问这句话，小明会派个 Agent 去 git 里查（又开一张工单），
+        // 而这里本来就有 —— 见体检报告 S1 的姊妹问题。
+        if (t.getBranchName() != null && !t.getBranchName().isBlank()) {
+            sb.append("分支：").append(t.getBranchName()).append("\n");
+        }
+        if (t.getCommitSha() != null && !t.getCommitSha().isBlank()) {
+            String sha = t.getCommitSha();
+            sb.append("提交：").append(sha.length() > 8 ? sha.substring(0, 8) : sha).append("\n");
+        }
+        if (t.getMergeStatus() != null && !t.getMergeStatus().isBlank()) {
+            sb.append("合并：").append(mergeLabelOf(t));
+            if (t.getMergeNote() != null && !t.getMergeNote().isBlank()) {
+                sb.append(" —— ").append(abbreviate(t.getMergeNote(), 120));
+            }
+            sb.append("\n");
+        }
         String st = TaskStatus.normalize(t.getStatus());
         if (TaskStatus.FAILED.equals(st) && t.getErrorMessage() != null) {
             sb.append("失败原因：").append(abbreviate(t.getErrorMessage(), 300)).append("\n");
@@ -511,6 +563,26 @@ public class ChannelTaskRouter {
             sb.append("（还在跑，完成后我发结果给你）");
         }
         return sb.toString();
+    }
+
+    /**
+     * 合并状态说人话。
+     *
+     * <p>库里的值（MERGED/SKIPPED/FAILED）是给程序看的，直接回给用户
+     * 等于让他猜英文单词什么意思。SKIPPED 尤其容易被读成"出错了"，
+     * 它其实是"没合并，原因见后面的备注"。
+     */
+    private static String mergeLabelOf(HubTask t) {
+        String st = t.getMergeStatus();
+        if (st == null) {
+            return "—";
+        }
+        return switch (st) {
+            case "MERGED" -> "已合并";
+            case "SKIPPED" -> "没有合并";
+            case "FAILED" -> "合并失败";
+            default -> st;
+        };
     }
 
     private static void appendIf(StringBuilder sb, java.util.Map<String, Integer> m, String key, String label) {

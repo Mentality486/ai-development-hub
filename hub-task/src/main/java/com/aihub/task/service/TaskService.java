@@ -184,6 +184,79 @@ public class TaskService {
     }
 
     /**
+     * 同一句话在窗口内已经派过，就不再开第二个任务。
+     *
+     * <p>这条检查是补一次真实事故：用户在微信里先发了一张审批弹窗的截图，再补一句
+     * "告诉那个工单是要改这个弹窗中的"，最后又问"当前代码改动在哪个分支"。
+     * 三句话落在三个任务上 —— 前两个任务做的是同一件事（两棵提交树的 tree hash
+     * 完全相同），第三个根本不需要开任务。用户的感受是"开工单太频繁了"。
+     *
+     * <p>为什么不能靠 {@code requestId} 幂等挡住：那个键在
+     * {@code ChannelTaskRouter} / {@code DispatchTool} 里是
+     * {@code wx-<会话>-<毫秒时间戳>} 拼出来的，人再发一遍时间戳必然不同，
+     * 幂等永远不命中。它挡的是"同一条消息被重投"，挡不住"人又说了一遍"。
+     *
+     * <p>判定只看一件事：同一项目、窗口内、需求正文去掉空白与标点后一字不差。
+     * 刻意不做语义相似度 —— 模糊匹配会拦掉"把刚才那个改法再改一遍"这类
+     * 必须真的再开一单的请求，而漏拦一次的代价只是多一个任务，
+     * 误拦一次的代价是话说了却没被听见。
+     */
+    void requireNoDuplicate(CreateRequest req) {
+        if (req.projectId() == null) {
+            // 没有项目就没有"同一件事"的参照物，不拦
+            return;
+        }
+        int window = settingReader().intValue(SettingKeys.DUPLICATE_WINDOW_MINUTES, 30);
+        if (window <= 0) {
+            return; // 配成 0 = 关掉这个检查
+        }
+        String incoming = normalizeRequirement(req.requirement());
+        if (incoming.isEmpty()) {
+            return;
+        }
+        List<HubTask> recent = taskMapper.selectRecentByProject(
+                req.projectId(), java.time.LocalDateTime.now().minusMinutes(window), 20);
+        if (recent == null) {
+            return;
+        }
+        for (HubTask t : recent) {
+            if (!incoming.equals(normalizeRequirement(t.getRawRequirement()))) {
+                continue;
+            }
+            String no = t.getTaskNo();
+            throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
+                    "这句话 " + window + " 分钟内已经派过一次了（" + no + "，当前 "
+                            + TaskStatus.label(t.getStatus())
+                            + "）。同一个需求不重复开单：要跟进就看 " + no
+                            + "，要让它再干一遍就用「重试」，确实是另一件事就换个说法再发");
+        }
+    }
+
+    /**
+     * 需求正文归一化：去掉所有空白与中英文标点，再转小写。
+     *
+     * <p>只去标点不做别的，是为了让"帮我看看PMS有没有bug"和
+     * "帮我看看 PMS 有没有 bug。"被判成同一句话 —— 人重发时改动的基本只有这些。
+     */
+    static String normalizeRequirement(String s) {
+        if (s == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isWhitespace(c) || Character.isSpaceChar(c)) {
+                continue;
+            }
+            if ("，。、；：？！“”‘’（）《》【】…—～·,.;:?!\"'()<>[]{}~-_/\\|@#$%^&*+=`".indexOf(c) >= 0) {
+                continue;
+            }
+            sb.append(Character.toLowerCase(c));
+        }
+        return sb.toString();
+    }
+
+    /**
      * 创建任务的入参。
      *
      * <p>{@code conversationId} 是渠道会话 id（{@code hub_channel_session.id}），
@@ -243,6 +316,12 @@ public class TaskService {
                 return exist;
             }
         }
+        // 同一句话在窗口内已经派过，就不再开第二个任务。
+        // 与上面的 requestId 幂等是两件事：那个挡的是"同一条消息被重投"，
+        // 这个挡的是"人又发了一遍同样的话"——后者的 requestId 一定不同（带时间戳）。
+        // 顺序很要紧：幂等必须排在前面。反过来的话，微信重投同一条消息会先被
+        // 判成"重复建单"然后报错，而它本该安安静静地返回上一次那个任务。
+        requireNoDuplicate(req);
 
         HubTask t = new HubTask();
         // 先写临时号占位，插入后按自增主键回填正式编号（内存计数器重启会重号）
@@ -517,6 +596,28 @@ public class TaskService {
         }
         return all ? taskMapper.selectRecentForUser(userId, limit)
                 : taskMapper.selectByStatusForUser(status, userId, limit);
+    }
+
+    /**
+     * 某个项目最近的任务，口径与 {@link #listForViewer} 一致。
+     *
+     * <p><b>为什么不直接查全项目</b>：能被问"这个项目最近怎么样"的人，
+     * 不一定有看全团队任务的权限。可见性判据只该有一份，所以这里复用的
+     * 是同一套 {@code user_id} 条件，只是多挂了 project_id。
+     *
+     * <p><b>{@code userId == null} 的语义照旧是"没绑系统账号的人"</b>
+     * （见 {@link #listForViewer} 的说明），只看 {@code user_id IS NULL} 的历史任务。
+     *
+     * @param projectId 项目；null 时退回全局视角
+     */
+    public List<HubTask> listForProject(Long projectId, int limit, Long userId) {
+        if (projectId == null) {
+            return listForViewer(null, limit, userId, false);
+        }
+        if (userId == null) {
+            return taskMapper.selectByProjectUnbound(projectId, limit);
+        }
+        return taskMapper.selectByProjectForUser(projectId, userId, limit);
     }
 
     /**

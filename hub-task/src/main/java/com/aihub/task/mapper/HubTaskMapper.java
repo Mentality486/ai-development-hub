@@ -158,6 +158,58 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     @Select("SELECT * FROM hub_task WHERE pending_approval_no IS NOT NULL ORDER BY id ASC")
     List<HubTask> selectAwaitingApproval();
 
+    /**
+     * 记下上一轮复核否决的原话。
+     *
+     * <p>显式 SQL 而不是 {@code updateById}：成功时要把它清成 NULL，
+     * 而 {@code updateById} 跳过 null 字段 —— 那样"任务已经成功"的行上
+     * 会永远挂着上一轮"有问题"的批语，下一次看这个任务的人会一头雾水。
+     */
+    @Update("UPDATE hub_task SET review_feedback = #{text}, updated_at = NOW(3) WHERE id = #{id}")
+    int setReviewFeedback(@Param("id") Long id, @Param("text") String text);
+
+    /**
+     * 某个项目在某个时间点之后建过哪些任务（用于重复建单检查）。
+     *
+     * <p>只取"还活着或已经成功"的：失败和取消的任务不算重复 ——
+     * 用户看到失败再派一次是合理的重试，拦下来反而挡住他。
+     */
+    @Select("SELECT * FROM hub_task WHERE project_id = #{projectId} AND created_at >= #{since} "
+            + "AND status NOT IN ('FAILED','CANCELLED') ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectRecentByProject(@Param("projectId") Long projectId,
+                                        @Param("since") java.time.LocalDateTime since,
+                                        @Param("limit") int limit);
+
+    /**
+     * 某个项目最近的任务，<b>不按状态筛</b>。
+     *
+     * <p><b>为什么不能用上面那条 {@link #selectRecentByProject}</b>：那条排除
+     * {@code FAILED/CANCELLED}，是给重复建单检查用的（失败了再派一次是合理的重试，
+     * 不该被拦）。但"这个项目最近怎么样"是个<b>汇报</b>问题，用户最想知道的
+     * 恰恰是"有没有失败的、为什么失败"。用同一条 SQL 会导致项目页面永远看不到
+     * 失败任务 —— 明明刚红过一次，列表里却一片绿。
+     */
+    @Select("SELECT * FROM hub_task WHERE project_id = #{projectId} ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectByProject(@Param("projectId") Long projectId, @Param("limit") int limit);
+
+    /**
+     * 某项目里"这个人能看到的"任务。
+     *
+     * <p>与 {@link #selectRecentForUser} 同一条可见性口径（自己的 + 未绑定账号的历史任务），
+     * 只是多了一个项目条件。**不能因为"问的是项目情况"就放成全量**：
+     * 体检报告 S3 的教训是白名单只解决"谁能说话"，不解决"能看见什么"。
+     */
+    @Select("SELECT * FROM hub_task WHERE project_id = #{projectId} "
+            + "AND (user_id = #{userId} OR user_id IS NULL) ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectByProjectForUser(@Param("projectId") Long projectId,
+                                         @Param("userId") Long userId,
+                                         @Param("limit") int limit);
+
+    /** 某项目里未绑定系统账号的历史任务（微信侧白名单用户的可见范围）。 */
+    @Select("SELECT * FROM hub_task WHERE project_id = #{projectId} AND user_id IS NULL "
+            + "ORDER BY id DESC LIMIT #{limit}")
+    List<HubTask> selectByProjectUnbound(@Param("projectId") Long projectId, @Param("limit") int limit);
+
     /** 记下本地提交的 sha（没有提交时为 null）。 */
     @Update("UPDATE hub_task SET commit_sha = #{sha}, updated_at = NOW(3) WHERE id = #{id}")
     int setCommitSha(@Param("id") Long id, @Param("sha") String sha);

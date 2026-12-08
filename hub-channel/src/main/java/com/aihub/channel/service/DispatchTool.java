@@ -85,9 +85,24 @@ public class DispatchTool implements ToolBox {
     @Override
     public List<ToolSpec> tools() {
         return List.of(new ToolSpec("dispatch_agent",
-                "派一个执行 Agent 去项目里干活：查代码、看日志、跑构建、改代码、做盘点。"
-                        + "用户问到某个项目的现状/进度/代码细节，而你手上没有实时信息时，"
-                        + "直接调这个派人去查，不要反问用户「要不要我派」。"
+                // 这段描述是被一次真实事故改写的。原文是：
+                //   「用户问到某个项目的现状/进度/代码细节，而你手上没有实时信息时，
+                //     直接调这个派人去查，不要反问用户「要不要我派」。」
+                // 那句话把"回答一个问题"和"开一张工单"绑成了同一件事，于是
+                // 用户问「当前代码改动在哪个分支」，小明就派了个 Agent 去 git 里查 ——
+                // 而分支名本来就在 hub_task.branch_name 里躺着。用户的评价是
+                // 「问我一个问题又开一个工单给我回答 开工单的太频繁了」。
+                //
+                // 现在的措辞把两条路明确分开：先查库（task_info，毫秒级、不动手），
+                // 查不到再派人（要开 worktree、要排队、要等 Agent）。
+                "派一个执行 Agent 去项目里真正动手干活：改代码、跑构建、看某个文件里到底写了什么、"
+                        + "做需要读整个仓库的盘点。"
+                        + "**这是重操作：会建任务、开独立工作区、排队等 Agent，几分钟到几十分钟。**\n"
+                        + "所以先想清楚：用户问的是「现在什么情况」还是「去把这件事做了」。\n"
+                        + "· 问情况（哪个分支、提交没有、合并没有、改了哪些文件、为什么失败、跑到哪一步）"
+                        + "→ 调 task_info，库里就有，查到直接答。\n"
+                        + "· 要动手，或者要看的东西库里确实没有（具体代码长什么样、某个报错的根因）"
+                        + "→ 才调这个。\n"
                         + "注意：这只是派出去，不等于做完 —— 派完要告诉用户任务号，"
                         + "结果会在任务结束时另发。",
                 """
@@ -95,7 +110,7 @@ public class DispatchTool implements ToolBox {
                   "project":{"type":"string","description":"项目编号或名称，如 PMS / DIEWEI / ai-development-hub。必须能从用户的话或会话里确定，不确定就留空"},
                   "instruction":{"type":"string","description":"要 Agent 做什么，写得越具体越好。只读盘点要明确写「只读，不改任何文件」"},
                   "title":{"type":"string","description":"任务标题，一句话概括，如「盘点 diewei 项目现状」"},
-                  "read_only":{"type":"boolean","description":"是否只读盘点（不改代码）。用户只是问情况时传 true"}
+                  "read_only":{"type":"boolean","description":"是否只读盘点（不改代码）。注意：只是问任务/分支/提交状态时不该调本工具，用 task_info"}
                 },"required":["instruction"]}"""));
     }
 
@@ -163,9 +178,9 @@ public class DispatchTool implements ToolBox {
         // worktree 与主仓库共享 .git，只复制工作区文件，代价远小于它能防的事故。
         String cwd;
         String branch;
+        String slug = (readOnly ? "scan-" : "tool-")
+                + project.getProjectNo().toLowerCase() + "-" + System.currentTimeMillis();
         {
-            String slug = (readOnly ? "scan-" : "tool-")
-                    + project.getProjectNo().toLowerCase() + "-" + System.currentTimeMillis();
             try {
                 WorktreeService.WorktreeResult wt =
                         worktreeService.create(project.getLocalPath(), slug, project.getDefaultBranch(), true);
@@ -211,6 +226,10 @@ public class DispatchTool implements ToolBox {
                     conversationId,
                     branch));
         } catch (BusinessException e) {
+            // 工作区是在建任务之前建的，建任务一旦失败（重复建单被拦、队列满、
+            // 没项目权限）这个目录和它的 task/x 分支就再没人认领 ——
+            // 回收器扫的是 hub_task 表，而这张表里根本没有它的行。
+            discardWorktree(project, slug);
             return "建任务失败：" + e.getMessage();
         }
 
@@ -237,6 +256,24 @@ public class DispatchTool implements ToolBox {
                 + (readOnly ? "只读盘点" : "交给执行 Agent") + "）。\n"
                 + "注意：这只代表派出去了，还没做完。执行完成后结果会自动发到这个对话里，"
                 + "届时再告诉用户结论。现在就汇报「已完成」是不对的。";
+    }
+
+    /**
+     * 任务没建成就把刚建出来的工作区收掉。
+     *
+     * <p>与 {@code ChannelTaskRouter#discardWorktree} 同一个理由：建目录必须先于建任务
+     * （目录里建分支、任务再引用这个目录），所以失败路径上一定留着一个没人管的目录。
+     * 清理失败只记日志 —— 此刻调用方在处理更重要的异常。
+     */
+    private void discardWorktree(HubProject project, String slug) {
+        if (project == null || slug == null || worktreeService == null) {
+            return;
+        }
+        try {
+            worktreeService.remove(project.getLocalPath(), slug, true);
+        } catch (RuntimeException e) {
+            log.warn("建任务失败后回收工作区 {} 也失败了：{}", slug, e.getMessage());
+        }
     }
 
     private void scheduleDispatchAfterCommit(HubTask task) {

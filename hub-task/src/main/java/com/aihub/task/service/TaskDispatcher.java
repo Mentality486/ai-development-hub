@@ -499,6 +499,19 @@ public class TaskDispatcher {
             // 而且理由里带「复核未通过」四个字，AutoRetryPolicy 认得出它是可重试的 ——
             // 换一个 Agent 再做一遍，比把一次跑偏的改动记成成功更划算。
             if (review.verdict().blocking()) {
+                // 把复核者的原话留下来，下一轮执行前回灌进去。
+                //
+                // 没有这一步时，"复核不通过 → 换将 → 重跑"只是换了个 Agent 重做同一件事：
+                // 新 Agent 拿到的 prompt 与上一轮一字不差，它没有任何理由做出不同的改动，
+                // 复核者看到同样的代码自然给出同样的结论。三轮下来任务 FAILED，
+                // 而真正被指出的那个缺陷一次都没被改过。
+                //
+                // 实测 TASK-10135：三次复核都指向同一个真 bug
+                // （判「合格」时 recordNote 置 null，MyBatis-Plus 默认 NOT_NULL 策略
+                // 让 updateById 跳过该字段，上一轮写的记录事项清不掉），
+                // 而三次执行者都没动那一处 —— 不是它不肯改，是它从没被告知过。
+                task.setReviewFeedback(truncate(review.text(), 4000));
+                taskMapper.setReviewFeedback(task.getId(), task.getReviewFeedback());
                 failTask(task, "复核未通过（" + review.verdict().label() + "）："
                         + truncate(review.text(), 1500));
                 return;
@@ -538,6 +551,13 @@ public class TaskDispatcher {
             // "成功"和"Hub 重启导致执行中断"同时显示的荒谬组合。
             taskMapper.clearError(task.getId());
             task.setErrorMessage(null);
+            // 任务成了，上一轮的复核批语也就失效了 —— 不清掉的话，
+            // 一个 SUCCESS 的任务行上还挂着"判合格时旧记录事项不会被清空"，
+            // 下次打开详情的人会以为它没改。见 HubTaskMapper#setReviewFeedback。
+            if (task.getReviewFeedback() != null) {
+                taskMapper.setReviewFeedback(task.getId(), null);
+                task.setReviewFeedback(null);
+            }
             // 任务收尾了，参战记录也必须收尾。
             // 之前这里只更新了 hub_task，task_agent 里那条 PRIMARY 永远停在 RUNNING——
             // 页面上"执行 Agent"那一栏显示"执行中"，但任务已经成功了，自相矛盾。
@@ -605,6 +625,38 @@ public class TaskDispatcher {
     }
 
     /**
+     * 这一步真正发给 Agent 的话：拆解出来的原描述 + 上一轮复核的否决意见。
+     *
+     * <p><b>为什么不能只发原描述</b>：复核否决之后走的是"换将 + 重跑"，
+     * 而重跑把步骤重置成 PENDING 时用的是同一句 {@code description}。
+     * 新 Agent 看到的任务和上一轮一模一样，它没有任何理由做出不同的改动，
+     * 复核者看到同样的代码自然给出同样的结论 —— 这是 TASK-10135 连跑三轮
+     * 三轮都被否、最后 FAILED 的完整机制。
+     *
+     * <p><b>为什么放在这里而不是改写 {@code hub_task_step.description}</b>：
+     * 原描述是用户需求的产物，属于"这次要做什么"；复核意见是"上一次哪里没做到"，
+     * 只对下一轮有效。写进步骤行会污染历史记录，而且重试次数一多就分不清
+     * 哪些话是需求、哪些话是复盘。
+     *
+     * <p><b>为什么必须写清"不要从头再来一遍"</b>：不加这一句，Agent 的默认反应是
+     * 把整个任务重做一遍（它不知道上一轮的改动还在工作区里），于是上一轮做对的部分
+     * 被推翻、做错的部分也没被针对。实测中换将后的执行者经常从零开始重写文件。
+     */
+    static String stepPrompt(HubTask task, TaskStep step) {
+        String base = step == null ? "" : safe(step.getDescription(), "");
+        String feedback = task == null ? null : task.getReviewFeedback();
+        if (feedback == null || feedback.isBlank()) {
+            return base;
+        }
+        return base + "\n\n"
+                + "【上一轮复核没有通过，这是它指出的问题 —— 请在**现有改动**上针对性修掉，不要从头重做】\n"
+                + feedback.trim() + "\n"
+                + "【说明】上一轮的改动还在这个工作区里（可能已提交到当前任务分支）。"
+                + "先用 git log / git diff 看清楚已经改了什么，再把上面这些具体问题逐条改掉；"
+                + "复核者会按它自己写的这几点重新检查。";
+    }
+
+    /**
      * 跑一个步骤：建会话（复用或新建）→ 发起 run → 等它到终态。
      *
      * <p>会话建不起来时不留"未取得执行结果"这种无信息量的错误——实测踩到过：
@@ -629,7 +681,7 @@ public class TaskDispatcher {
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已建立 ACP 会话 " + session.getAcpSessionId()
                     + "，模型 " + safe(session.getModel(), "默认"));
 
-            AgentRun run = executionService.startRun(sessionKey, step.getDescription(),
+            AgentRun run = executionService.startRun(sessionKey, stepPrompt(task, step),
                     task.getId(), task.getTaskNo());
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已下发执行：" + run.getRunNo());
             AgentRun finished = awaitRun(run.getId(), stepTimeoutMs());
