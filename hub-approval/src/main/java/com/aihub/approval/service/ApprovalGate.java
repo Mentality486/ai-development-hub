@@ -154,25 +154,34 @@ public class ApprovalGate {
                 : command;
         String rule = matchedRuleOf(d.reason());
 
-        // 聚合键按「一次执行 + 一条命中规则」算，不按命令原文。
+        // 聚合键按「一次执行」算，不按规则、也不按命令原文。
         //
-        // 实测 TASK-10112 一次执行挂了六张单，全是要人工点头的同一件事
-        // （读 docker-compose.yml 的几种写法）。按命令原文做键的话，
-        // 命令只要差一个参数就是一张新单，人得点六次；而它们其实是一个决定。
+        // 演进过程记在这里，免得以后有人又把它拆回去：
+        //   最早按命令原文 —— 命令差一个参数就是一张新单；
+        //   后来按「执行 + 规则」—— 实测 TASK-10112 一次执行仍挂六张；
+        //   现在按「执行」—— 一次"改个小 bug"最多一张单，后续请求都往里追加。
+        //   用户的原话是"简单的问题就不要生成审批单"。
         //
         // 但幂等键仍按命令原文算，两件事不能混：
-        //   聚合 —— 把同一批同类请求并进一张单，只看 PENDING 的
+        //   聚合 —— 把同一批请并进一张单，只看 PENDING 的
         //   幂等 —— Agent 重试同一条命令时认出"这就是刚才那张单"，含已批过的
-        // 如果拿聚合键当幂等键，那么批过一次之后，本次执行里**任何**同规则命令
-        // 都会被自动放行 —— 批了 `docker compose ps` 就等于批了 `docker compose down`。
+        // 如果拿聚合键当幂等键，批过一次之后本次执行里**任何**命令都会被自动放行 ——
+        // 那等于批了 `docker compose ps` 就批了 `docker compose down`。
         String dedupKey = ApprovalService.dedupKey(runId, kind + "::" + content);
 
-        Approval pending = approvalService.findPendingByRunAndRule(runId, rule);
-        if (pending != null && approvalService.mergeInto(pending.getId(), content, rule)) {
+        String myLevel = riskLevelOf(d.risk());
+        Approval pending = approvalService.findPendingByRun(runId);
+        // 危险等级比那张单高就不并进去，另开一张。
+        //
+        // 否则会出现这种事：人看到一张写着"起个容器"的中危单点了同意，
+        // 而这条 push 在后台被并进了同一张单 —— 他有史以来第一次"批准了 push"
+        // 却从没在屏幕上见过这个词。宁可多一张单，也不能让这种顺手点掉发生。
+        if (canMergeInto(pending, myLevel)
+                && approvalService.mergeInto(pending.getId(), content, rule)) {
             log.info("同类请求并入审批单 {}：{}", pending.getApprovalNo(), content);
             return Verdict.needApproval(pending,
                     "这个操作需要人工审批（审批单 " + pending.getApprovalNo()
-                            + "）：本次执行里已有同类请求，已并入同一张单：" + d.reason());
+                            + "）：本次执行里已有待审批的请求，已并入同一张单：" + d.reason());
         }
 
         Approval a = approvalService.request(
@@ -199,6 +208,37 @@ public class ApprovalGate {
 
         return Verdict.needApproval(a,
                 "这个操作需要人工审批（审批单 " + a.getApprovalNo() + "）：" + d.reason());
+    }
+
+    /**
+     * 这条请求能不能并进那张待审批单。
+     *
+     * <p>判据只有一条：新请求的风险等级不能高于那张单 —— 一张单能代表多危险的事，
+     * 取决于所有被并进来的请求里最危险的那条。往中危单里塞高危请求会让审批单的
+     * 标题与实际内容脱节：人看着"起个容器"点了同意，实际批出去的是 `git push`。
+     *
+     * <p>单子不存在时返回 false（调用方照常建单）。
+     */
+    static boolean canMergeInto(Approval pending, String requestRiskLevel) {
+        return pending != null && riskRank(requestRiskLevel) <= riskRank(pending.getRiskLevel());
+    }
+
+    /**
+     * 风险等级的可比较形式，只用于"能不能并进同一张单"。
+     *
+     * <p>认不出的等级按最高算：数据库里存的是字符串，将来加了新档而这个方法
+     * 没跟着改时，宁可多建一张单，也不要把它并进一张低危单里。
+     */
+    static int riskRank(String level) {
+        if (level == null) {
+            return 4;
+        }
+        return switch (level) {
+            case Approval.RISK_LOW -> 1;
+            case Approval.RISK_MEDIUM -> 2;
+            case Approval.RISK_HIGH -> 3;
+            default -> 4;
+        };
     }
 
     /**

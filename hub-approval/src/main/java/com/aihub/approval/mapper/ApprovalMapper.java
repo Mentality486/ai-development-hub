@@ -76,17 +76,15 @@ public interface ApprovalMapper extends BaseMapper<Approval> {
     int appendDetail(@Param("id") Long id, @Param("addition") String addition);
 
     /**
-     * 这次执行里、因同一条规则而挂起的那张待审批单。
+     * 这次执行里挂起的待审批单（最多一张）。
      *
-     * <p>取最新的一张：万一同一次执行里已经有多张（聚合上线前建的），
-     * 往最新那张上追加最贴近"人正在看的就是这张"。
-     *
-     * <p>{@code matched_rule} 存的是 PermissionPolicy 给出的规则原文，
-     * 同一条规则每次产出的文本是稳定的，直接等值比较即可。
+     * <p>同一个 {@code run_id} 下所有 PENDING 单里取最新的一张：万一同一次执行里
+     * 已经有多张（聚合上线前建的，或者极端并发下撞出来的），往最新那张上追加
+     * 最贴近"人正在看的就是这张"。
      */
-    @Select("SELECT * FROM hub_approval WHERE run_id = #{runId} AND matched_rule = #{rule} "
+    @Select("SELECT * FROM hub_approval WHERE run_id = #{runId} "
             + "AND status = 'PENDING' ORDER BY id DESC LIMIT 1")
-    Approval selectPendingByRunAndRule(@Param("runId") Long runId, @Param("rule") String rule);
+    Approval selectPendingByRun(@Param("runId") Long runId);
 
     /** 把到点还没处理的单子置为 EXPIRED，返回影响行数。 */
     @Update("UPDATE hub_approval SET status = 'EXPIRED', decided_by = 'SYSTEM', decided_at = NOW(3), "

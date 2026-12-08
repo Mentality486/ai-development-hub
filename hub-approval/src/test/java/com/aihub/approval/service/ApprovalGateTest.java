@@ -210,18 +210,19 @@ class ApprovalGateTest {
     }
 
     @Test
-    @DisplayName("同一执行里同一条规则的第二条命令并入已有单，不再建新单")
-    void mergesSameRuleInSameRun() throws Exception {
+    @DisplayName("同一执行里的第二条请求并入已有单，不再建新单")
+    void mergesIntoExistingSheetInSameRun() throws Exception {
         ApprovalService svc = mock(ApprovalService.class);
         Approval pending = new Approval();
         pending.setId(9L);
         pending.setApprovalNo("APR-10009");
         pending.setStatus(Approval.STATUS_PENDING);
-        when(svc.findPendingByRunAndRule(eq(1L), anyString())).thenReturn(pending);
+        pending.setRiskLevel(Approval.RISK_HIGH);
+        when(svc.findPendingByRun(eq(1L))).thenReturn(pending);
         when(svc.mergeInto(eq(9L), anyString(), anyString())).thenReturn(true);
 
         JsonNode params = req("""
-                {"toolCall":{"kind":"execute","rawInput":{"command":"docker compose logs"}}}
+                {"toolCall":{"kind":"execute","rawInput":{"command":"rm -rf build"}}}
                 """);
 
         var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
@@ -234,6 +235,34 @@ class ApprovalGateTest {
     }
 
     @Test
+    @DisplayName("比已有单更危险时另开一张，不许搭同一张单的顺风车")
+    void doesNotMergeHigherRiskIntoLowerSheet() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        Approval medium = new Approval();
+        medium.setId(11L);
+        medium.setApprovalNo("APR-10011");
+        medium.setStatus(Approval.STATUS_PENDING);
+        medium.setRiskLevel(Approval.RISK_MEDIUM);
+        when(svc.findPendingByRun(eq(1L))).thenReturn(medium);
+
+        Approval fresh = new Approval();
+        fresh.setApprovalNo("APR-10012");
+        fresh.setStatus(Approval.STATUS_PENDING);
+        when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
+                any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(fresh);
+
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","rawInput":{"command":"git push origin main"}}}
+                """);
+
+        var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
+
+        // 人看着那张写着"起个容器"的单点同意，不该顺手批出去一次 push。
+        assertTrue(v.reason().contains("APR-10012"), v.reason());
+        verify(svc, never()).mergeInto(anyLong(), anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("并进去失败（单子刚被批掉）时退回建单，不能当成已放行")
     void fallsBackToNewSheetWhenMergeFails() throws Exception {
         ApprovalService svc = mock(ApprovalService.class);
@@ -241,7 +270,7 @@ class ApprovalGateTest {
         stale.setId(10L);
         stale.setApprovalNo("APR-10010");
         stale.setStatus(Approval.STATUS_PENDING);
-        when(svc.findPendingByRunAndRule(eq(1L), anyString())).thenReturn(stale);
+        when(svc.findPendingByRun(eq(1L))).thenReturn(stale);
         when(svc.mergeInto(eq(10L), anyString(), anyString())).thenReturn(false);
 
         Approval fresh = new Approval();
@@ -251,7 +280,7 @@ class ApprovalGateTest {
                 any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(fresh);
 
         JsonNode params = req("""
-                {"toolCall":{"kind":"execute","rawInput":{"command":"docker compose logs"}}}
+                {"toolCall":{"kind":"execute","rawInput":{"command":"rm -rf build"}}}
                 """);
 
         var v = gate(svc).gate(params, ROOT, 1L, 100L, "TASK-1", "codex");
@@ -268,14 +297,17 @@ class ApprovalGateTest {
         ApprovalService svc = mock(ApprovalService.class);
         Approval pending = new Approval();
         pending.setStatus(Approval.STATUS_PENDING);
+        when(svc.findPendingByRun(any())).thenReturn(null);
         when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
                 any(), anyLong(), any(), anyLong(), any(), anyString(), any())).thenReturn(pending);
 
+        // 用会真的进审批的两条命令（`rm -rf`），且它们命中同一档风险 ——
+        // 换成 `docker compose ps` 就不进审批了（默认档放行本地基建），测不到幂等键。
         JsonNode a = req("""
-                {"toolCall":{"kind":"execute","rawInput":{"command":"docker compose ps"}}}
+                {"toolCall":{"kind":"execute","rawInput":{"command":"rm -rf build"}}}
                 """);
         JsonNode b = req("""
-                {"toolCall":{"kind":"execute","rawInput":{"command":"docker compose down"}}}
+                {"toolCall":{"kind":"execute","rawInput":{"command":"rm -rf dist"}}}
                 """);
         gate(svc).gate(a, ROOT, 1L, 100L, "TASK-1", "codex");
         gate(svc).gate(b, ROOT, 1L, 100L, "TASK-1", "codex");
@@ -319,10 +351,28 @@ class ApprovalGateTest {
     }
 
     @Test
-    @DisplayName("标准级 Agent 起本地容器仍要人批")
-    void standardStillAsksForLocalInfra() throws Exception {
+    @DisplayName("标准级 Agent 起本地容器不再建单，但记进放行原因")
+    void standardSkipsLocalInfraApproval() throws Exception {
         ApprovalService svc = mock(ApprovalService.class);
-        when(svc.findPendingByRunAndRule(anyLong(), anyString())).thenReturn(null);
+        JsonNode params = req("""
+                {"toolCall":{"kind":"execute","locations":[{"path":"%s"}],
+                 "rawInput":{"command":"docker compose ps"}}}
+                """.formatted(ROOT));
+
+        // 2026-12-08 放宽：一次"改个小 bug"会连带起容器、装依赖、快进合并，
+        // 按旧规则每样各出一张单，人一天点十几张之后就不再读了。
+        // 这类动作失败能重来（容器再起一次、依赖再装一次），代价是几分钟。
+        var v = gate(svc, TrustLevel.STANDARD).gate(params, ROOT, 1L, 100L, "TASK-1", "claude-code");
+        assertTrue(v.allowed());
+        assertNull(v.approval());
+        assertTrue(v.reason().contains("不需人工审批"), v.reason());
+    }
+
+    @Test
+    @DisplayName("严格级 Agent 起本地容器仍要人批")
+    void strictStillAsksForLocalInfra() throws Exception {
+        ApprovalService svc = mock(ApprovalService.class);
+        when(svc.findPendingByRun(anyLong())).thenReturn(null);
         when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
                 any(), anyLong(), any(), anyLong(), any(), anyString(), any()))
                 .thenReturn(mock(Approval.class));
@@ -331,7 +381,7 @@ class ApprovalGateTest {
                  "rawInput":{"command":"docker compose ps"}}}
                 """.formatted(ROOT));
 
-        var v = gate(svc, TrustLevel.STANDARD).gate(params, ROOT, 1L, 100L, "TASK-1", "claude-code");
+        var v = gate(svc, TrustLevel.STRICT).gate(params, ROOT, 1L, 100L, "TASK-1", "claude-code");
         assertNotNull(v.approval());
     }
 
@@ -339,7 +389,7 @@ class ApprovalGateTest {
     @DisplayName("再信任也不放行出仓库的动作")
     void trustedStillAsksForPush() throws Exception {
         ApprovalService svc = mock(ApprovalService.class);
-        when(svc.findPendingByRunAndRule(anyLong(), anyString())).thenReturn(null);
+        when(svc.findPendingByRun(anyLong())).thenReturn(null);
         when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
                 any(), anyLong(), any(), anyLong(), any(), anyString(), any()))
                 .thenReturn(mock(Approval.class));
@@ -358,7 +408,7 @@ class ApprovalGateTest {
     @DisplayName("严格级 Agent 连装依赖也要人批")
     void strictAsksForDependencyInstall() throws Exception {
         ApprovalService svc = mock(ApprovalService.class);
-        when(svc.findPendingByRunAndRule(anyLong(), anyString())).thenReturn(null);
+        when(svc.findPendingByRun(anyLong())).thenReturn(null);
         when(svc.request(anyString(), anyString(), any(), anyString(), any(), anyString(),
                 any(), anyLong(), any(), anyLong(), any(), anyString(), any()))
                 .thenReturn(mock(Approval.class));

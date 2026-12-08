@@ -121,28 +121,32 @@ public class ApprovalService {
     }
 
     /**
-     * 找出这次执行里、因同一条规则而挂起的那张待审批单。
+     * 找出这次执行里还挂着的那张待审批单（一次执行最多一张）。
      *
-     * <p><b>为什么按「执行 + 规则」而不是「执行 + 命令」聚合</b>：
-     * 实测 TASK-10112 一次执行挂了六张单，六条命令都只是读 docker-compose.yml
-     * 的不同写法（`find … | sed`、`grep -nE …`、`git -C … show HEAD:docker/…`），
-     * 人要点的其实是同一个"这轮可以读写这些文件吗"。按命令做键，多一个参数就多一张单。
+     * <p><b>为什么按「执行」而不是「执行 + 规则」聚合</b>（2026-12-08 放宽）：
+     * 按规则聚合时，一次"改个小 bug"仍会出好几张单 —— 删临时文件是"破坏性"、
+     * 起容器是"本机环境"、推分支是"出仓库"，三条规则三张单，人要连着点三次，
+     * 而他要做的决定其实是同一件事："这轮改动可以落地吗"。
+     * 用户的判断是"简单的问题就不要生成审批单"，于是把聚合维度收到"一次执行"。
+     *
+     * <p><b>危险的那张不会被顺手批掉</b>：调用方 {@code ApprovalGate} 会比对
+     * 新请求的风险等级与这张单的等级，等级更高的（比如往一张"起容器"的
+     * 中危单里塞一条 push）不进聚合，另开一张 —— 否则人看到"起个容器"点同意，
+     * 顺手把 `git push` 也批了。
      *
      * <p><b>为什么只看 PENDING</b>：批过的单不能再往里追加命令 ——
      * 那等于让人批准过的决定覆盖了他从没看到的东西。
      *
-     * @param rule 命中规则原文；为空时按 {@code null} 视为"没有可聚合的维度"，返回 null，
-     *             让调用方照常建单（宁可多一张，也不能把不相干的动作并到一起）
+     * <p>查库失败返回 null，让调用方照常建单：聚合是优化，不是正确性要求。
      */
-    public Approval findPendingByRunAndRule(Long runId, String rule) {
-        if (runId == null || rule == null || rule.isBlank()) {
+    public Approval findPendingByRun(Long runId) {
+        if (runId == null) {
             return null;
         }
         try {
-            return approvalMapper.selectPendingByRunAndRule(runId, rule);
+            return approvalMapper.selectPendingByRun(runId);
         } catch (RuntimeException e) {
-            // 聚合是优化不是正确性要求：查不到就照常建新单，一张都不少
-            log.warn("按执行+规则查待审批单失败，退回逐条建单：{}", e.getMessage());
+            log.warn("按执行查待审批单失败，退回逐条建单：{}", e.getMessage());
             return null;
         }
     }

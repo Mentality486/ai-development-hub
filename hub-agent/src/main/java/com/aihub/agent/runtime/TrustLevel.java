@@ -18,14 +18,21 @@ import java.util.Locale;
  *
  * <p><b>三档的分界</b>：
  * <ul>
- *   <li>{@link #STRICT} —— 破坏性动作也要批。给刚接入、行为还没观测过的 Agent。</li>
- *   <li>{@link #STANDARD}（默认）—— 只读与"只改本项目工作区"直接放行；
- *       本地基建（docker/compose/依赖安装）与破坏性动作进审批；
- *       push / merge / deploy / 生产库进审批。</li>
- *   <li>{@link #TRUSTED} —— 在 STANDARD 基础上，把本地基建与工作区内的破坏性动作
- *       也放行（记审计不建单）。出仓库的动作仍然要批 —— 那一类失败的代价
- *       不是"多花几分钟"，而是"别人的分支被覆盖"。</li>
+ *   <li>{@link #STRICT} —— 破坏性动作与本地基建也要批。给刚接入、行为还没观测过的 Agent。</li>
+ *   <li>{@link #STANDARD}（默认）—— 只读、工作区编辑、本地基建（起停容器、装依赖、
+ *       构建、{@code git merge --ff-only}）全部直接放行；只有破坏性动作
+ *       （递归删除、改本地历史）与出仓库的动作（push / deploy / 生产库）才进审批。</li>
+ *   <li>{@link #TRUSTED} —— 只批出仓库的动作。破坏性动作也直接做（留审计）。</li>
  * </ul>
+ *
+ * <p><b>为什么默认档把本地基建放出去</b>（2026-12-08 调整）：实测一次"改个 bug"
+ * 的执行会跑 {@code docker compose ps}、{@code pip install}、{@code mvn -DskipTests compile}、
+ * {@code git merge --ff-only origin/v2.x} —— 这些全部落在 LOCAL_INFRA，
+ * 于是一次小修复能连出十几张单。用户的判断是"简单的问题就不要生成审批单"。
+ * 这类动作的共同点是<b>失败能重来</b>：容器再起一次、依赖再装一次、
+ * 快进合并不产生新提交，代价是几分钟，不是数据丢失。
+ * 真正需要人点头的是"删掉没提交的东西"与"推出去给别人看"，它们分别对应
+ * DESTRUCTIVE 与 PUBLISH，默认档仍然拦。
  */
 public enum TrustLevel {
 
@@ -62,7 +69,12 @@ public enum TrustLevel {
     public boolean needsApproval(PermissionPolicy.Risk risk) {
         return switch (risk) {
             case NONE, WORKSPACE -> false;
-            case LOCAL_INFRA, DESTRUCTIVE -> this != TRUSTED;
+            // 本地基建：起停容器、装依赖、跑构建、快进合并。只有 STRICT 才问。
+            // 依据是实测：一次"改个小 bug"会连出十几张这种单，而它们失败的代价
+            // 是"重来一遍几分钟"，不是数据丢失。见类注释。
+            case LOCAL_INFRA -> this == STRICT;
+            // 破坏性：递归删除、改本地历史。可能丢掉没提交的东西，默认要问。
+            case DESTRUCTIVE -> this != TRUSTED;
             // 出仓库的动作不分信任级别：push / merge / deploy / 生产库 / 集群
             case PUBLISH -> true;
             case BOUNDARY -> true;

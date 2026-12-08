@@ -75,7 +75,8 @@
 
         <!-- 信任级别：决定这个 Agent 的哪些动作还需要人点一下。
              放在模型下面，是因为两者都属于"这个程序怎么被对待"，
-             而它比模型更影响日常体验 —— 调高之后本地起容器、删文件不再问人。 -->
+             而它比模型更影响日常体验 —— 默认档下改代码、装依赖、起容器、
+             合并回分支都不再问人，只有删文件和 push/部署会停一下。 -->
         <div class="row">
           <span class="row__lb">信任</span>
           <el-select
@@ -86,8 +87,8 @@
             :disabled="trustSaving === a.id"
             @change="(v: string) => onTrustLevel(a, v)"
           >
-            <el-option value="STRICT" label="严格 · 破坏性动作也要人批" />
-            <el-option value="STANDARD" label="标准 · 只批破坏性与出仓库" />
+            <el-option value="STRICT" label="严格 · 连装依赖、起容器都要人批" />
+            <el-option value="STANDARD" label="标准 · 只批删文件与出仓库" />
             <el-option value="TRUSTED" label="信任 · 只批出仓库的动作" />
           </el-select>
         </div>
@@ -320,9 +321,9 @@ async function onTrustLevel(a: AgentView, value: string) {
 
 /** 信任级别下方的解释。说清"调高之后会少掉哪几道确认"，而不是只给一个档位名。 */
 function trustHint(level: string): string {
-  if (level === 'STRICT') return '本地起停容器、装依赖、删文件、出仓库的动作都会先问你'
+  if (level === 'STRICT') return '删文件、起停容器、装依赖、出仓库的动作都会先问你'
   if (level === 'TRUSTED') return '只在 push / 部署 / 出仓库这类动作上问你，其余直接做'
-  return '工作区内的读写不问你；删文件、起停容器、出仓库仍会问'
+  return '只批删文件和出仓库的动作；改代码、装依赖、起容器、合并回分支都直接做'
 }
 
 /** 状态 → 色调。同时接受状态字符串（检查抽屉里用）和整个 AgentView（卡片上用）。 */
