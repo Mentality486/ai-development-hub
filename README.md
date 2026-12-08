@@ -323,3 +323,5 @@ PATH 里 `/mnt/d/ProgramFiles/nvm/nodejs` 的 Windows shim 优先级更高。用
 - 不把 WSL 路径替换成 Windows 路径。
 - 数据库变更必须提供 SQL 脚本；新增接口必须更新文档。
 过期暂停验证
+
+<!-- probe -->
