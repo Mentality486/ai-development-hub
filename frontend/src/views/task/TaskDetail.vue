@@ -488,10 +488,15 @@ const merging = ref(false)
 
 async function onMerge() {
   if (!task.value) return
+  // 失败任务的确认文案必须不一样：那时合进去的是"没过验收的那份改动"，
+  // 和成功任务点这个按钮完全不是同一件事，用同一句话会让人以为是例行操作。
+  const isFailed = task.value.status === 'FAILED'
   try {
     await ElMessageBox.confirm(
-      '把任务分支快进合并到项目默认分支。合并后主分支上的内容会变，确认继续？',
-      '合并回主分支',
+      isFailed
+        ? '这个任务没有通过验收。它的改动会以快进合并的方式进到项目默认分支 —— 请先看过下面的 diff，确认这份改动本身可以接受。合并后主分支上的内容会变，确认继续？'
+        : '把任务分支快进合并到项目默认分支。合并后主分支上的内容会变，确认继续？',
+      isFailed ? '合并未验收的改动' : '合并回主分支',
       { type: 'warning' }
     )
   } catch {
@@ -509,10 +514,21 @@ async function onMerge() {
   }
 }
 
-/** 只有任务已经成功、有提交、且这次没合进去时，手工合并才有意义。 */
+/**
+ * 什么时候给人「现在合并」按钮。
+ *
+ * 原来是只对 SUCCESS 开放。实测 TASK-10135 才发现这等于把人堵死：那个任务
+ * 改了 9 个文件、提交在任务分支上，但因为复核否决被判失败 —— 改动本身是好的
+ * （和后来成功合并进 xiaoming 的 5a7ad415 内容完全一致），用户却在页面上
+ * 既看不到改动、也没有任何合并入口，只能去命令行找 task/wx-2-1796… 这种名字。
+ *
+ * 所以失败任务也开放这个按钮，但含义变了：系统不自动合（没过验收的改动不该
+ * 悄悄进你的分支），要不要合由人看完 diff 决定。这正是「危险动作要人点头」的用法。
+ */
 const canMergeManually = computed(() => {
   const t = task.value
-  if (!t || t.status !== 'SUCCESS' || !t.commitSha) return false
+  if (!t || !t.commitSha) return false
+  if (t.status !== 'SUCCESS' && t.status !== 'FAILED') return false
   return t.mergeStatus !== 'MERGED'
 })
 

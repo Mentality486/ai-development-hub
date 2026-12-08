@@ -1221,11 +1221,44 @@ public class TaskDispatcher {
                 if (autoRetry(fresh, reason)) {
                     return;
                 }
-                publishOutcome(fresh, TaskStatus.FAILED, null, reason, a);
+
+                // 失败也要把改动落地。修的是用户实测的那一幕：
+                // TASK-10135 真的改了 9 个文件、提交在 20aab8f 上，详情页却写着
+                // 「改动文件 0 个」，而那份改动孤零零躺在 task/wx-2-1796… 上，
+                // 既没合并、页面上也没有任何地方能看到它。
+                //
+                // 根因是 captureDelivery 只在成功路径被调用过，failTask 从来不抓，
+                // 于是 diff_stat 停在三处来源里最粗的那一处：验收阶段的
+                // `git status --porcelain` 计数 —— 而 Agent 已经自己 commit 过，
+                // 工作区是干净的，数出来就是 0。
+                //
+                // 顺序刻意放在 autoRetry 之后：还在重试说明任务没定型，
+                // 这时候提交半成品会在任务分支上叠出一串噪音提交，
+                // 下一个接手的 Agent 还得先读懂它们再动手。
+                Capture capt = captureDelivery(fresh, fresh.getWorktreePath(), a, null);
+                boolean touched = false;
+                if (capt != null && capt.diffStat() != null) {
+                    fresh.setDiffStat(capt.diffStat());
+                    touched = true;
+                }
+                MergeOutcome merged = landFailedWork(fresh, fresh.getWorktreePath(), capt);
+                String landed = landedText(capt, merged);
+                String finalReason = landed == null ? reason : truncate(reason + "\n\n" + landed, 4000);
+                if (landed != null) {
+                    fresh.setErrorMessage(finalReason);
+                    touched = true;
+                }
+                // 上面只改了内存里的对象，必须落一次库；否则 diff_stat 和补出来的
+                // "改动在哪" 都只活在这个方法里，页面照样显示旧的「改动文件 0 个」。
+                if (touched) {
+                    taskMapper.updateById(fresh);
+                }
+                publishOutcome(fresh, TaskStatus.FAILED, null, finalReason, a);
                 // 失败也要写记忆：下次同一个 Agent 被派到同类活之前，
                 // "它上次在这类任务上是怎么挂的"是最有用的一句话。
                 // 自动重试的分支上面已经 return 了，所以这里记的是"最终失败"。
-                rememberOutcome(fresh, a, TaskStatus.FAILED, reason, null, null);
+                rememberOutcome(fresh, a, TaskStatus.FAILED, finalReason,
+                        null, capt == null ? null : capt.diffStat());
             }
         } catch (RuntimeException e) {
             log.warn("标记任务失败时出错：{}", e.getMessage());
@@ -1594,7 +1627,10 @@ public class TaskDispatcher {
             List<String> ownCommits = svc.commitsSince(dir, baseRef);
             if (svc.allowLocalCommit(task.getProjectId())) {
                 if (changes.hasChanges()) {
-                    String msg = "task " + task.getTaskNo() + " by " + agent.getAgentKey()
+                    // agent 可能为 null：失败路径上主执行 Agent 可能已经被删掉了。
+                    // 这里退化成"未知"，而不是让一次抓取因为拼一句提交信息而整体作废。
+                    String who = agent == null ? "unknown" : agent.getAgentKey();
+                    String msg = "task " + task.getTaskNo() + " by " + who
                             + ": " + truncate(task.getTitle(), 120);
                     commit = svc.commitLocally(dir, msg);
                     commitNote = commit.committed() ? null : commit.message();
@@ -1641,7 +1677,7 @@ public class TaskDispatcher {
     }
 
     /** 交付物抓取摘要，供执行报告引用。 */
-    private record Capture(String files, String diffStat, String commitSha, String commitNote) {
+    record Capture(String files, String diffStat, String commitSha, String commitNote) {
     }
 
     /**
@@ -1754,6 +1790,69 @@ public class TaskDispatcher {
         }
     }
 
+    /**
+     * 失败任务：把改动"落地"到人能看见、能取用的地方。
+     *
+     * <p><b>为什么失败不自动合并</b>：合并会真的改写用户主工作副本的 HEAD。成功的任务
+     * 合并，是因为编译、测试、复核都过了；失败任务的改动<b>恰恰是没过验收的那份</b>
+     * （TASK-10135 就是这样：复核明确指出「判合格时旧的记录事项不会被清空」，
+     * 而那处代码确实没改）。把没过验收的改动合进用户配置的分支，等于把半成品
+     * 当成成品留在主干上 —— 用户下次拉代码就踩坑。所以这里只落地、不合并。
+     *
+     * <p><b>但它必须可被发现、可一键取用</b>：修复前失败任务的改动既没合并、
+     * 页面上也没有「改动文件」和 diff，用户唯一的选择是去命令行找那个
+     * {@code task/wx-2-1796…} 分支 —— 而那个名字正是他不该被迫记住的东西。
+     * 现在 diff 落库、分支名写进失败原因、详情页「现在合并」按钮对失败任务也开放。
+     *
+     * @return 合并状态（失败任务恒为 SKIPPED，note 说明改动在哪）
+     */
+    private MergeOutcome landFailedWork(HubTask task, String cwd, Capture capt) {
+        if (capt == null || capt.commitSha() == null || capt.commitSha().isBlank()) {
+            // 没有提交就没有可落地的东西。仍然记一条 SKIPPED，
+            // 让页面那一栏不是空着让人猜"是没合并还是没跑"。
+            return skip(task, "任务失败，没有可合并的提交");
+        }
+        String target = defaultBranchOf(task.getProjectId());
+        String where = cwd == null || cwd.isBlank()
+                ? "任务分支"
+                : "task/" + Path.of(cwd).getFileName();
+        return skip(task, "任务失败，改动保留在 " + where + " 上（提交 "
+                + capt.commitSha().substring(0, Math.min(8, capt.commitSha().length()))
+                + "），没有合并回 " + (target == null ? "默认分支" : target)
+                + " —— 没过验收的改动不该进你的分支。确认可以用就点「现在合并」");
+    }
+
+    /**
+     * 失败原因后面追加的一句"改动还在哪"，让微信那头也能看到成果没有凭空消失。
+     *
+     * <p>写成静态纯函数是为了能直接单测：这里一旦拼错，用户看到的就是
+     * "任务失败了，但你改的东西在哪我不知道"，比不写更糟。
+     *
+     * @return 追加文本；没有值得说的改动时返回 null（不拿废话污染失败原因）
+     */
+    static String landedText(Capture capt, MergeOutcome merged) {
+        if (capt == null || capt.commitSha() == null || capt.commitSha().isBlank()) {
+            return null;
+        }
+        String sha = capt.commitSha().substring(0, Math.min(8, capt.commitSha().length()));
+        String stat = capt.diffStat();
+        StringBuilder sb = new StringBuilder();
+        if (stat == null || stat.isBlank()) {
+            // 没有改动量就别留「改动没有丢：，提交 …」这种断句，
+            // 提交号本身就够用户找回东西了。
+            sb.append("改动没有丢，提交 ").append(sha);
+        } else {
+            sb.append("改动没有丢：").append(stat);
+            if (!stat.contains(sha)) {
+                sb.append("，提交 ").append(sha);
+            }
+        }
+        if (merged != null && merged.note() != null && !merged.note().isBlank()) {
+            sb.append("。").append(merged.note());
+        }
+        return sb.toString();
+    }
+
     /** 记一条"按配置/环境不合并"，返回给报告用。 */
     private MergeOutcome skip(HubTask task, String why) {
         try {
@@ -1766,7 +1865,7 @@ public class TaskDispatcher {
     }
 
     /** 合并结果，供执行报告引用。 */
-    private record MergeOutcome(String status, String note) {
+    record MergeOutcome(String status, String note) {
     }
 
     /**
@@ -1787,12 +1886,18 @@ public class TaskDispatcher {
         if (task == null) {
             return java.util.Map.of("status", "FAILED", "note", "任务不存在");
         }
-        if (!com.aihub.task.entity.TaskStatus.SUCCESS.equals(task.getStatus())) {
-            // 只让成功过的任务合并：失败任务的改动可能只做了一半，
-            // 合进默认分支等于把半成品当成成品留在主干上。
+        // 成功和失败都允许人手工合并，但含义不同、理由不同：
+        //   - 成功：自动合并可能被项目配置关掉了，或者目标分支上有别人的新提交快进不了；
+        //   - 失败：改动恰恰是"没过验收的那份"。系统不会自动替你合（那等于把半成品
+        //     留在主干上），但人看过 diff、认为可以接受时，必须有办法一键合进去 ——
+        //     否则他唯一的出路是去命令行找 task/wx-2-1796… 这种他本不该记的分支名。
+        // 正在跑/排队中的任务仍然拒绝：那时候改动还在动，合进去合的是个移动靶。
+        String st = TaskStatus.normalize(task.getStatus());
+        if (!com.aihub.task.entity.TaskStatus.SUCCESS.equals(st)
+                && !com.aihub.task.entity.TaskStatus.FAILED.equals(st)) {
             return java.util.Map.of("status", "FAILED",
-                    "note", "只有成功的任务才能合并（当前状态："
-                            + com.aihub.task.entity.TaskStatus.label(task.getStatus()) + "）");
+                    "note", "只有已结束的任务才能合并（当前状态："
+                            + com.aihub.task.entity.TaskStatus.label(st) + "）");
         }
         MergeOutcome o = doMerge(task, task.getWorktreePath(), true);
         java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
