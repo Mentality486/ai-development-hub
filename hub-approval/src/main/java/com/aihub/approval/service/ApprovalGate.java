@@ -294,6 +294,7 @@ public class ApprovalGate {
      * 在这里按同一批关键字再猜一遍，两边口径迟早会分叉 ——
      * 出现过 {@code find xxx/docker -type f} 被打成 DEPLOY 的事，因为命令里有个 "docker "。
      */
+    // 把政策里的 Risk 映射成审批单上给人看的严重程度。
     static String riskLevelOf(PermissionPolicy.Risk risk) {
         return switch (risk) {
             case NONE, WORKSPACE -> Approval.RISK_LOW;
