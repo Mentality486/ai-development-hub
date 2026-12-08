@@ -54,6 +54,8 @@ export interface TaskView {
   mergedAt?: string | null
   /** 工作区回收时间。回收后 worktreePath 指向的目录已经不在了。 */
   worktreeCleanedAt?: string | null
+  /** 挂在哪张审批单上。有值说明这一步被审批门拦下了，在等人点头。 */
+  pendingApprovalNo?: string | null
   startedAt?: string | null
   finishedAt?: string | null
   createdAt?: string | null

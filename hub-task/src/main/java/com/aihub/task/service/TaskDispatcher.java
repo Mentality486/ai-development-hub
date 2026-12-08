@@ -437,6 +437,12 @@ public class TaskDispatcher {
                 }
                 StepOutcome outcome = executeStep(task, step, agent, cwd);
                 lastRun = outcome.run();
+                if (outcome.isSuspended()) {
+                    // 单号从 outcome 带过来，不再回头查库：这中间 run 可能已被清理，
+                    // 查不到就会把"在等审批"误判成"没跑成"。
+                    suspendForApproval(task, step, outcome.approvalNo());
+                    return;
+                }
                 if (outcome.queueBack()) {
                     // Agent 忙不是失败，是排队。步骤退回 PENDING 让下一次重新领，
                     // 任务回 QUEUED —— 不消耗重试次数，也不算进失败统计。
@@ -445,13 +451,6 @@ public class TaskDispatcher {
                     taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
                             "步骤 " + step.getSeq() + " 要用的 Agent 正忙，任务退回队列等待：" + outcome.reason());
                     return;
-                }
-                if (lastRun != null && !AgentRun.STATUS_SUCCESS.equals(lastRun.getStatus())) {
-                    String pendingNo = executionService.pendingApprovalOf(lastRun.getId());
-                    if (pendingNo != null) {
-                        suspendForApproval(task, step, pendingNo);
-                        return;
-                    }
                 }
                 if (lastRun == null || !AgentRun.STATUS_SUCCESS.equals(lastRun.getStatus())) {
                     // 单步失败：不再继续后续步骤
@@ -635,6 +634,24 @@ public class TaskDispatcher {
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已下发执行：" + run.getRunNo());
             AgentRun finished = awaitRun(run.getId(), stepTimeoutMs());
             step.setRunId(run.getId());
+
+            // 先问"这轮是不是在等审批"，而且**必须在判成功之前问**。
+            //
+            // 原先这一问写在下面的 else if 里，只有 run 非成功才走得到。实测 TASK-10131：
+            // Agent 要执行 git push，审批门回了 cancelled，但它没停 —— 绕开这条命令把
+            // 其余活干完、正常收尾，run 记成 SUCCESS。于是：
+            //   · 挂起检查被跳过，任务一路走到 SUCCESS；
+            //   · 那张 CRITICAL 级的 push 审批单在任务收尾时被作废（"任务成功，不用再批了"）；
+            //   · 结果是"批准了也执行不了、不批准也没发生"—— 门看着在，其实谁都没拦。
+            // Agent 收到 cancelled 之后继续干活是它的自由，我们只能以"有没有产生挂起单"
+            // 为准：只要有单，这一步就没做完，必须停下来等人。
+            if (finished != null) {
+                String pendingNo = executionService.pendingApprovalOf(run.getId());
+                if (pendingNo != null) {
+                    return StepOutcome.suspended(finished, pendingNo);
+                }
+            }
+
             if (finished != null && AgentRun.STATUS_SUCCESS.equals(finished.getStatus())) {
                 step.setStatus(TaskStep.SUCCESS);
                 step.setOutputSummary(truncate(safe(finished.getOutput(), ""), 2000));
@@ -649,13 +666,7 @@ public class TaskDispatcher {
                 }
                 return StepOutcome.done(finished);
             } else if (finished != null) {
-                // 先问一句"这轮是不是在等审批"。挂起时 Agent 收到的也是 cancelled，
-                // 状态与"被拒/出错"完全一样；不问这一句就会把等审批的任务判成失败，
-                // 后面人点了同意也没有任务可接 —— 这正是修复前那个"批了也没用"的死结。
-                String pendingNo = executionService.pendingApprovalOf(run.getId());
-                if (pendingNo != null) {
-                    return StepOutcome.done(finished);
-                }
+                // 挂起的情况已经在上面统一问过了，走到这里就是真的没成。
                 return StepOutcome.failed(finished, "执行未成功（" + finished.getStatus() + "）："
                         + safe(finished.getError(), safe(finished.getStopReason(), "无更多信息")));
             }
@@ -703,19 +714,35 @@ public class TaskDispatcher {
      * @param reason    失败原因；成功或挂起时为 {@code null}
      * @param queueBack 是否该把任务退回队列而不是判失败
      */
-    record StepOutcome(AgentRun run, String reason, boolean queueBack) {
+    record StepOutcome(AgentRun run, String reason, boolean queueBack, String approvalNo) {
 
         static StepOutcome done(AgentRun run) {
-            return new StepOutcome(run, null, false);
+            return new StepOutcome(run, null, false, null);
         }
 
         static StepOutcome failed(AgentRun run, String reason) {
-            return new StepOutcome(run, reason, false);
+            return new StepOutcome(run, reason, false, null);
         }
 
         /** 步骤没跑起来（建会话就炸了）。没有 run 可依，原因只能靠这句话带出去。 */
         static StepOutcome broken(String reason) {
-            return new StepOutcome(null, reason, false);
+            return new StepOutcome(null, reason, false, null);
+        }
+
+        /**
+         * 这一轮被审批门拦下了，等人点头。
+         *
+         * <p>与 {@code done} 的区别只在有没有单号：run 可能记的是 SUCCESS（Agent 绕开
+         * 被拦的命令、把别的活干完了），也可能记的是 CANCELLED。两种都算"这步没做完"。
+         * 单号放进 record 而不是让调用方再查一次库，是因为这中间的几秒里 run 可能已被
+         * 清理，查不到就又会判成"没挂起"。
+         */
+        static StepOutcome suspended(AgentRun run, String approvalNo) {
+            return new StepOutcome(run, null, false, approvalNo);
+        }
+
+        boolean isSuspended() {
+            return approvalNo != null;
         }
 
         /**
@@ -730,7 +757,7 @@ public class TaskDispatcher {
          * 结果是：调度器认为自己选中了一个可用的 Agent，实际撞墙，然后把任务判死。
          */
         static StepOutcome busy(String reason) {
-            return new StepOutcome(null, reason, true);
+            return new StepOutcome(null, reason, true, null);
         }
     }
 

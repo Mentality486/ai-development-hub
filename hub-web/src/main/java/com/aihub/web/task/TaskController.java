@@ -376,6 +376,9 @@ public class TaskController {
         m.put("mergeNote", t.getMergeNote());
         m.put("mergedAt", t.getMergedAt());
         m.put("worktreeCleanedAt", t.getWorktreeCleanedAt());
+        // 挂在哪张审批单上。没有它，"待审批"这个状态页面上只是一句标签 ——
+        // 人看不见是哪一步、要批什么，只能去审批中心里一条条翻。
+        m.put("pendingApprovalNo", t.getPendingApprovalNo());
         m.put("startedAt", t.getStartedAt());
         m.put("finishedAt", t.getFinishedAt());
         m.put("retryCount", t.getRetryCount());

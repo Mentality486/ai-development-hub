@@ -27,6 +27,22 @@
       </div>
     </section>
 
+    <!--
+      被审批门拦下的横幅。
+      没有它，页面只显示一个"待审批"标签 —— 人不知道在等哪张单、要批什么，
+      只能去审批中心一条条翻，翻不到就当任务卡死了。
+    -->
+    <section v-if="task?.status === 'WAITING_APPROVAL'" class="wait">
+      <div class="wait__main">
+        <b>停在一步危险操作上，等你点头</b>
+        <code class="wait__no">{{ task.pendingApprovalNo || '（单号缺失）' }}</code>
+      </div>
+      <p class="wait__hint">
+        批准后会从这一步继续跑；不批就一直停着。超过时限会转为「已暂停」，之后可以点「恢复」接着来。
+      </p>
+      <el-button type="primary" size="small" @click="$router.push('/approvals')">去审批中心</el-button>
+    </section>
+
     <div class="cols">
       <div class="col col--main">
         <!-- 用户原话：一字不改地展示，这是判断"AI 有没有跑偏"的基准 -->
@@ -529,9 +545,12 @@ function mergeTone(s?: MergeStatus | null): string {
 let timer: number | undefined
 onMounted(() => {
   load()
-  // 任务在推进中就自动跟着刷，收尾后停
+  // 任务在推进中就自动跟着刷，收尾后停。
+  // 「待审批」也要刷：人可能在另一个标签页批了单，这里得跟着动起来，
+  // 否则会一直停在"待审批"，看起来像批了没生效。
   timer = window.setInterval(() => {
-    if (task.value && isActive(task.value.status)) load()
+    const s = task.value?.status
+    if (s && (isActive(s) || s === 'WAITING_APPROVAL')) load()
   }, 5000)
 })
 
@@ -545,6 +564,45 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+}
+
+/* -------------------------------------------------------------- 待审批横幅 */
+.wait {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  background: var(--warn-50, #fffbf0);
+  border: 1px solid var(--warn-200, #f5d98b);
+  border-left: 3px solid var(--warn-500, #e6a23c);
+  border-radius: var(--radius);
+}
+.wait__main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.wait__main b {
+  font-size: var(--text-md);
+  color: var(--ink-900);
+}
+.wait__no {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--warn-200, #f5d98b);
+  color: var(--ink-700);
+}
+.wait__hint {
+  flex: 1 1 320px;
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  color: var(--ink-500);
 }
 
 /* ------------------------------------------------------------------ 头部 */
