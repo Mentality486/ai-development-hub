@@ -322,3 +322,4 @@ PATH 里 `/mnt/d/ProgramFiles/nvm/nodejs` 的 Windows shim 优先级更高。用
 - 不使用 Mock 数据冒充已完成的后端功能；页面未接通的指标一律显示占位，不填假数字。
 - 不把 WSL 路径替换成 Windows 路径。
 - 数据库变更必须提供 SQL 脚本；新增接口必须更新文档。
+过期暂停验证
