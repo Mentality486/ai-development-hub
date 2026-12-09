@@ -677,7 +677,29 @@ public class ChatController {
         if (!viaChannel) {
             sessionKey = "openai:" + claimedUser;
         } else {
-            sessionKey = channelIdentityService.resolve(wechatChannelKey(), null).session().getSessionKey();
+            // 渠道身份解析可能直接拒绝（白名单为空、渠道没配置、发送者被停用）。
+            //
+            // 【2026-12-09 M7】这段以前是裸调用 resolve(...)，异常直接往外冒，
+            // 被 GlobalExceptionHandler 兜成一个 R<T> 体 + HTTP 200。
+            // 那个体里没有 choices，WeClaw 解析不出内容 —— 用户看到的
+            // 是"消息发出去了但没有回复"，而日志里只有一条"渠道消息被拒"。
+            // 现在按 OpenAI 的错误形状回，并带上真实状态码：
+            // 任何按状态码判断的调用方都能看出这次没成功。
+            com.aihub.channel.service.ChannelIdentityService.Resolved resolved;
+            try {
+                resolved = channelIdentityService.resolve(wechatChannelKey(), null);
+            } catch (com.aihub.common.BusinessException e) {
+                log.warn("网关请求没有带 user，渠道身份解析拒绝：{}", e.getMessage());
+                return gatewayError(response, HttpStatus.FORBIDDEN, "channel_unauthorized",
+                        "invalid_request_error", e.getMessage());
+            }
+            sessionKey = resolved.session().getSessionKey();
+            // 这条日志是"所有不带 user 的调用方共用同一个会话"这个事实的落点。
+            // 单账号自用时它是对的（就是那个人）；换第二个人用同一个网关时，
+            // 两个人的话会进同一个上下文 —— 这一点必须能在日志里看见，
+            // 而不是等发现上下文串了才回头猜。
+            log.info("网关请求没有带 user，落到会话 {}（身份={}，解析到的发送者={}）",
+                    sessionKey, resolved.session().getIdentitySource(), resolved.externalUserId());
         }
         long now = System.currentTimeMillis()/1000;
         String id = "chatcmpl-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 24);
