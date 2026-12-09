@@ -67,6 +67,13 @@ public class WeChatInboundService {
      * 记忆少命中一条而已，不该让整条消息处理失败。
      */
     private final com.aihub.system.mapper.SysUserMapper userMapper;
+    /**
+     * 对话表。派活/查询的往返也要进模型上下文 —— 见 {@link #recordRoutedExchange}。
+     *
+     * <p>允许为 null（单测手工 new 时不传）：少写两条对话而已，
+     * 不该让派活本身失败。
+     */
+    private final com.aihub.system.conversation.ConversationService conversation;
 
     public WeChatInboundService(ChannelIdentityService identityService,
                                 ChannelSendService sendService,
@@ -76,7 +83,7 @@ public class WeChatInboundService {
                                 ChannelTaskRouter taskRouter,
                                 com.aihub.channel.mapper.ChannelUserMapper channelUserMapper) {
         this(identityService, sendService, commandService, messageMapper, sessionMapper,
-                taskRouter, channelUserMapper, null, null);
+                taskRouter, channelUserMapper, null, null, null);
     }
 
     public WeChatInboundService(ChannelIdentityService identityService,
@@ -88,7 +95,20 @@ public class WeChatInboundService {
                                 com.aihub.channel.mapper.ChannelUserMapper channelUserMapper,
                                 org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> rejectRecorder) {
         this(identityService, sendService, commandService, messageMapper, sessionMapper,
-                taskRouter, channelUserMapper, rejectRecorder, null);
+                taskRouter, channelUserMapper, rejectRecorder, null, null);
+    }
+
+    public WeChatInboundService(ChannelIdentityService identityService,
+                                ChannelSendService sendService,
+                                CommandService commandService,
+                                HubMessageMapper messageMapper,
+                                ChannelSessionMapper sessionMapper,
+                                ChannelTaskRouter taskRouter,
+                                com.aihub.channel.mapper.ChannelUserMapper channelUserMapper,
+                                org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> rejectRecorder,
+                                com.aihub.system.mapper.SysUserMapper userMapper) {
+        this(identityService, sendService, commandService, messageMapper, sessionMapper,
+                taskRouter, channelUserMapper, rejectRecorder, userMapper, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -100,7 +120,8 @@ public class WeChatInboundService {
                                 ChannelTaskRouter taskRouter,
                                 com.aihub.channel.mapper.ChannelUserMapper channelUserMapper,
                                 org.springframework.beans.factory.ObjectProvider<ChannelRejectRecorder> rejectRecorder,
-                                com.aihub.system.mapper.SysUserMapper userMapper) {
+                                com.aihub.system.mapper.SysUserMapper userMapper,
+                                com.aihub.system.conversation.ConversationService conversation) {
         this.identityService = identityService;
         this.sendService = sendService;
         this.commandService = commandService;
@@ -110,6 +131,7 @@ public class WeChatInboundService {
         this.channelUserMapper = channelUserMapper;
         this.rejectRecorder = rejectRecorder;
         this.userMapper = userMapper;
+        this.conversation = conversation;
     }
 
     /**
@@ -207,6 +229,7 @@ public class WeChatInboundService {
         if (!hasImages) {
             ChannelTaskRouter.Routed r = taskRouter.route(session, text);
             if (r.kind() != ChannelTaskRouter.Kind.CHAT) {
+                recordRoutedExchange(session, text, r.reply(), r.projectId());
                 return r.reply();
             }
             // 聊天也要带上项目上下文：用户刚问过"mgiot-pms 是干什么的"，
@@ -229,6 +252,47 @@ public class WeChatInboundService {
                 channelUserKey(session),
                 mentioned != null ? mentioned : session.getProjectId(),
                 null, text, imageDataUrls);
+    }
+
+    /**
+     * 把派活/查询的往返写进对话表。
+     *
+     * <p><b>这里曾经漏掉一半对话，是真实事故</b>：派活与命令走的都是路由分支，
+     * 路由分支只回 {@code reply}，什么都不落 —— 于是模型的上下文里只有后来的
+     * 「任务完成」推送（那是 TaskOutcomeNotifier 写的），看不到用户当时的请求，
+     * 也看不到自己说过的「收到，已拆成 2 步」。实测模型会当场承认
+     * 「我的历史里只有任务推送」，然后把它从没说过的"后续任务"编出来 ——
+     * 一半真一半假的上下文比全没有更危险。
+     *
+     * <p>统一记所有非 CHAT 档（TASK/QUERY/命令），不做选择性持久化：
+     * 用户说的话永远值得进上下文，而"哪类值得记"的判断一旦写死在代码里，
+     * 就会再造 M1 式的隐形不对称 —— 缺口的形状是看不见的。/help 这类样板
+     * 会占一点历史窗口，但窗口只留最近 20 条，自然稀释。
+     *
+     * <p>聊天分支不经过这里：{@code chatOnceFor} 内部已经先存用户话、答完存回复。
+     *
+     * <p><b>为什么整体 try/catch</b>：调用点在事务里。对话写失败不该连累
+     * 刚建好的任务 —— rollback 会把任务一起吞掉，用户那边却已经在等结果了。
+     * {@code appendUserTracked} 内部虽然吞掉了写消息的异常，
+     * 但 {@code openActive} 还在它的 try 外面，这里再兜一层才算兜住。
+     *
+     * @param projectId 路由认出来的项目（{@code Routed.projectId()}），
+     *                  没有就退回会话上锚定的；都为 null 就不绑
+     */
+    private void recordRoutedExchange(ChannelSession session, String text, String reply, Long projectId) {
+        if (conversation == null || session == null) {
+            return;
+        }
+        try {
+            com.aihub.system.conversation.ConversationService.Appended appended =
+                    conversation.appendUserTracked(session.getSessionKey(), identityUserId(session),
+                            com.aihub.system.conversation.HubConversation.CHANNEL_WECHAT,
+                            projectId != null ? projectId : session.getProjectId(), text, 0);
+            conversation.appendAssistant(appended.conversation(), reply, 0, 0);
+        } catch (RuntimeException e) {
+            log.warn("派活/查询的往返没能写进对话（sessionKey={}）：{}",
+                    session.getSessionKey(), e.getMessage());
+        }
     }
 
     /**
