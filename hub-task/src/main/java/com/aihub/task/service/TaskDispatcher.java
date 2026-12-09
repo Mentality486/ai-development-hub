@@ -14,6 +14,7 @@ import com.aihub.task.entity.TaskAgent;
 import com.aihub.task.entity.TaskLog;
 import com.aihub.task.entity.TaskStatus;
 import com.aihub.task.entity.TaskStep;
+import com.aihub.task.entity.TaskType;
 import com.aihub.task.dispatch.ReviewPlanner;
 import com.aihub.task.event.TaskOutcomeEvent;
 import com.aihub.task.mapper.HubTaskMapper;
@@ -786,6 +787,14 @@ public class TaskDispatcher {
                 task.setDiffStat(capt.diffStat());
             }
 
+            // 改代码的任务交了白卷，必须当场留痕：只写进报告的话，用户得读完全文
+            // 才能注意到；日志里这条 WARN 让「任务成功但可疑」在任务日志里就能搜到。
+            String zero = zeroChangeWarning(task.getTaskType(),
+                    capt == null ? null : capt.files(), capt == null ? null : capt.commitSha());
+            if (zero != null) {
+                taskService.log(task.getId(), TaskLog.TYPE_SYSTEM, TaskLog.LEVEL_WARN, zero);
+            }
+
             // 合并回默认分支。放在这里而不是"回收工作区的时候"：
             // 回收是几小时后另一个定时器干的事，那时任务分支可能已经被删、
             // 项目配置也可能已经改了 —— 合并该紧跟着产出它的那一刻做。
@@ -937,7 +946,8 @@ public class TaskDispatcher {
             AgentRun run = executionService.startRun(sessionKey, stepPrompt(task, step),
                     task.getId(), task.getTaskNo());
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已下发执行：" + run.getRunNo());
-            AgentRun finished = awaitRun(run.getId(), stepTimeoutMs());
+            RunWait wait = awaitRun(run.getId(), stepTimeoutMs());
+            AgentRun finished = wait.run();
             step.setRunId(run.getId());
 
             // 先问"这轮是不是在等审批"，而且**必须在判成功之前问**。
@@ -950,11 +960,31 @@ public class TaskDispatcher {
             //   · 结果是"批准了也执行不了、不批准也没发生"—— 门看着在，其实谁都没拦。
             // Agent 收到 cancelled 之后继续干活是它的自由，我们只能以"有没有产生挂起单"
             // 为准：只要有单，这一步就没做完，必须停下来等人。
+            // （它也必须排在超时分支之前：Agent 是在等审批才挂住的，判超时会把
+            //   "等人点头"误报成"卡死了"，还顺手把那张审批单作废掉。）
             if (finished != null) {
                 String pendingNo = executionService.pendingApprovalOf(run.getId());
                 if (pendingNo != null) {
                     return StepOutcome.suspended(finished, pendingNo);
                 }
+            }
+
+            // 到点没等到终态：说清楚超时了，并把还在跑的 Agent 叫停。
+            // 不叫停的代价是真实的 —— 步骤已经判负，Agent 继续跑完只剩白烧
+            // 模型调用，还可能在我们判定失败之后又往工作区里写东西。
+            // cancel 对"刚结束的 run"会抛错（它确实结束了，是好事），吞掉即可。
+            if (wait.timedOut()) {
+                try {
+                    executionService.cancel(run.getId());
+                } catch (RuntimeException ce) {
+                    taskService.log(task.getId(), TaskLog.TYPE_AGENT, TaskLog.LEVEL_WARN,
+                            "步骤超时后尝试叫停 Agent 没有成功（它可能刚好自己跑完了）：" + ce.getMessage());
+                }
+                String why = stepTimeoutReason(stepTimeoutMs(),
+                        finished == null ? null : finished.getStatus(), run.getId());
+                taskService.log(task.getId(), TaskLog.TYPE_AGENT, TaskLog.LEVEL_ERROR,
+                        "步骤 " + step.getSeq() + " 超时：" + why);
+                return StepOutcome.failed(finished, why);
             }
 
             if (finished != null && AgentRun.STATUS_SUCCESS.equals(finished.getStatus())) {
@@ -1066,25 +1096,40 @@ public class TaskDispatcher {
         }
     }
 
-    /** 轮询等 run 到终态。Agent 一次真实执行可能几分钟，所以给足超时。 */
-    private AgentRun awaitRun(Long runId, long timeoutMs) {
+    /**
+     * 轮询等 run 到终态。Agent 一次真实执行可能几分钟，所以给足超时。
+     *
+     * <p>返回 {@link RunWait} 而不是裸快照，是为了把「到点没等到」和「真跑完了」
+     * 分开：到点没等到时，调用方要给的是一句"超时了、已叫停、东西还在"，
+     * 而不是把 RUNNING 快照当成失败原因，报成一句谁也看不懂的
+     * 「执行未成功（RUNNING）：无更多信息」—— 实测 TASK-10004 就是这么留下来的。
+     */
+    private RunWait awaitRun(Long runId, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
             AgentRun r = runMapper.selectById(runId);
-            if (r != null && (AgentRun.STATUS_SUCCESS.equals(r.getStatus())
-                    || AgentRun.STATUS_FAILED.equals(r.getStatus())
-                    || AgentRun.STATUS_CANCELLED.equals(r.getStatus())
-                    || AgentRun.STATUS_TIMEOUT.equals(r.getStatus()))) {
-                return r;
+            if (r != null && isTerminal(r.getStatus())) {
+                return new RunWait(r, false);
             }
             try {
                 Thread.sleep(2000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return runMapper.selectById(runId);
+                return new RunWait(runMapper.selectById(runId), false);
             }
         }
-        return runMapper.selectById(runId);
+        AgentRun last = runMapper.selectById(runId);
+        return new RunWait(last, last == null || !isTerminal(last.getStatus()));
+    }
+
+    /** {@link #awaitRun} 的结果：run 快照 + 是不是等到超时仍没有终态。 */
+    record RunWait(AgentRun run, boolean timedOut) {
+    }
+
+    /** run 是否到了终态。实体上只有实例方法；等待循环里拿的是快照，用得上字符串版。 */
+    static boolean isTerminal(String status) {
+        return AgentRun.STATUS_SUCCESS.equals(status) || AgentRun.STATUS_FAILED.equals(status)
+                || AgentRun.STATUS_CANCELLED.equals(status) || AgentRun.STATUS_TIMEOUT.equals(status);
     }
 
     /** 验收结果。 */
@@ -1194,6 +1239,49 @@ public class TaskDispatcher {
             return "编译验收未通过" + tail;
         }
         return "测试未通过（编译已通过）。测试红了不判成功" + tail;
+    }
+
+    /**
+     * 步骤等待超时的失败原因。包级可见纯函数，一行一个用例钉住。
+     *
+     * <p>为什么不能只回「执行未成功（RUNNING）：无更多信息」：那是把数据库状态码
+     * 直接甩给用户，三个要素全丢了 —— 等了多久、还能不能等、东西丢没丢。
+     * 实测 TASK-10004 的失败原因就是这么一句话，事后完全无法判断该重试还是该放弃。
+     */
+    static String stepTimeoutReason(long waitedMs, String lastStatus, Long runId) {
+        long minutes = Math.max(1, waitedMs / 60_000);
+        String runRef = runId == null ? "" : "（run #" + runId + "）";
+        return "执行超时：等了 " + minutes + " 分钟仍没有等到执行终态（最后状态："
+                + (lastStatus == null || lastStatus.isBlank() ? "未知" : lastStatus)
+                + "），已叫停这次执行" + runRef
+                + "。可能任务量超出时限、Agent 卡住或会话失去响应；"
+                + "已产生的输出和改动都保留在工作区里，可在执行日志查看，重试会接着这份工作区继续。";
+    }
+
+    /**
+     * 声称要改代码的任务，交付时却零改动 —— 返回提醒文案；正常时返回 {@code null}。
+     *
+     * <p>实测 TASK-10006：「给 MathUtil 增加一个 add 方法」，任务记成 SUCCESS，
+     * 改动文件 0 个，报告里没有一个字解释 —— 用户看到的是一句谎话。
+     * 只盯 CODE_CHANGE / BUG_FIX：只读盘点、纯 push、"只回复 OK"这类任务
+     * 本来就不改文件，提醒它们才是误报。
+     *
+     * <p>有文件清单或有提交都算有改动：captureDelivery 是对着基线分支数的，
+     * Agent 自己 commit 过的改动也会出现在清单里，不会因为工作区干净而漏计。
+     */
+    static String zeroChangeWarning(String taskType, String files, String commitSha) {
+        boolean expectsCode = TaskType.CODE_CHANGE.equals(taskType) || TaskType.BUG_FIX.equals(taskType);
+        if (!expectsCode) {
+            return null;
+        }
+        boolean hasFiles = files != null && !files.isBlank();
+        boolean hasCommit = commitSha != null && !commitSha.isBlank();
+        if (hasFiles || hasCommit) {
+            return null;
+        }
+        return "⚠ 这个任务要做的是「" + TaskType.label(taskType)
+                + "」，但整个任务分支上没有检测到任何改动（没有文件变更，也没有提交）。"
+                + "要么没有真正动手，要么改动落在了别处 —— 请核对后再决定要不要重派。";
     }
 
     /**
@@ -1803,7 +1891,26 @@ public class TaskDispatcher {
             AgentRun run = executionService.startRun(session.getSessionKey(), plan.prompt(),
                     task.getId(), task.getTaskNo());
             taskService.log(task.getId(), TaskLog.TYPE_AGENT, "已下发复核：" + run.getRunNo());
-            AgentRun finished = awaitRun(run.getId(), stepTimeoutMs());
+            RunWait wait = awaitRun(run.getId(), stepTimeoutMs());
+            AgentRun finished = wait.run();
+
+            // 复核也等得到超时：说清超时并叫停，按"复核未完成"处理（不算否决 ——
+            // 复核者自己没跑完，不代表执行者的改动有问题）。
+            if (wait.timedOut()) {
+                try {
+                    executionService.cancel(run.getId());
+                } catch (RuntimeException ce) {
+                    log.warn("复核超时后叫停失败：{}", ce.getMessage());
+                }
+                if (record != null) {
+                    taskAgentMapper.updateStatus(record.getId(), TaskAgent.STATUS_FAILED);
+                }
+                String why = stepTimeoutReason(stepTimeoutMs(),
+                        finished == null ? null : finished.getStatus(), run.getId());
+                taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                        "复核超时：" + why);
+                return ReviewPlanner.Outcome.none("（复核超时未完成：" + why + "）");
+            }
 
             boolean ok = finished != null && AgentRun.STATUS_SUCCESS.equals(finished.getStatus());
             if (record != null) {
@@ -1884,6 +1991,13 @@ public class TaskDispatcher {
                 default -> sb.append("未执行 —— ").append(merged.note())
                         .append("；改动在任务分支 task/").append(taskNoOfWorktree(task)).append(" 上\n");
             }
+        }
+        // 改代码的任务交了白卷：报告里必须有一行点出来，不能只靠 diffStat 那个
+        // 数字让用户自己发现矛盾（TASK-10006 就是这么溜过去的）。
+        String zero = zeroChangeWarning(task.getTaskType(),
+                capt == null ? null : capt.files(), capt == null ? null : capt.commitSha());
+        if (zero != null) {
+            sb.append('\n').append(zero).append('\n');
         }
         if (lastRun != null && lastRun.getOutput() != null && !lastRun.getOutput().isBlank()) {
             sb.append("\nAgent 结论：").append(truncate(lastRun.getOutput().trim(), 1500));
