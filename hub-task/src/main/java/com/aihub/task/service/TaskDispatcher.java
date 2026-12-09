@@ -598,6 +598,31 @@ public class TaskDispatcher {
                 }
                 StepOutcome outcome = executeStep(task, step, agent, cwd);
                 lastRun = outcome.run();
+
+                // 「是不是我们叫它停的」必须排在最前面，排在挂起/排队/失败三个分支之前。
+                //
+                // 顺序放反的后果实测过（TASK-10137）：用户在 run 跑到一半时点取消，
+                // 而这一轮恰好还留着一张待审批单，于是先撞上 isSuspended 分支 ——
+                // suspendForApproval 想把任务改成 WAITING_APPROVAL，可它已经是 CANCELLED，
+                // transition 抛异常，最后落成一句「无法写入挂起状态」的 WARN。
+                // 任务本身没错（终态保护挡住了），但那句 WARN 把一次正常的取消报成了故障，
+                // 排查的人会被引到审批模块去；同时步骤还被退回 PENDING，
+                // 页面上看着"还能继续跑"。
+                HubTask now = taskMapper.selectById(task.getId());
+                if (now != null && (TaskStatus.CANCELLED.equals(now.getStatus())
+                        || TaskStatus.PAUSED.equals(now.getStatus()))) {
+                    task = now;
+                    taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                            "步骤 " + step.getSeq() + " 被中止（任务已"
+                                    + TaskStatus.label(task.getStatus()) + "），不计为执行失败");
+                    if (TaskStatus.PAUSED.equals(task.getStatus())) {
+                        // 暂停是会恢复的，步骤退回 PENDING 才能被重新领走。
+                        // 取消不会恢复，步骤就停在原处，别再制造"看着还能跑"的假象。
+                        stepMapper.updateStatus(step.getId(), TaskStep.PENDING);
+                    }
+                    return;
+                }
+
                 if (outcome.isSuspended()) {
                     // 单号从 outcome 带过来，不再回头查库：这中间 run 可能已被清理，
                     // 查不到就会把"在等审批"误判成"没跑成"。
@@ -614,27 +639,7 @@ public class TaskDispatcher {
                     return;
                 }
                 if (lastRun == null || !AgentRun.STATUS_SUCCESS.equals(lastRun.getStatus())) {
-                    // 先分清"它自己没跑成"和"是我们叫它停的"。
-                    //
-                    // 用户点了取消/暂停之后，cancel/pause 会给 Agent 发 session/cancel，
-                    // run 随即落成 CANCELLED —— 这时候如果照着老路子 markStepFailed +
-                    // failTask，就会把一次用户主动中止记成一次执行失败：任务的失败原因
-                    // 写着"执行未成功（CANCELLED）"，Agent 的成功率被无端扣一分，
-                    // 自动重试还可能把它又拉起来跑一遍（用户明明刚说过不要了）。
-                    HubTask after = taskMapper.selectById(task.getId());
-                    if (after != null && (TaskStatus.CANCELLED.equals(after.getStatus())
-                            || TaskStatus.PAUSED.equals(after.getStatus()))) {
-                        task = after;
-                        taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
-                                "步骤 " + step.getSeq() + " 被中止（任务已"
-                                        + TaskStatus.label(task.getStatus()) + "），不计为执行失败");
-                        if (TaskStatus.PAUSED.equals(task.getStatus())) {
-                            // 暂停是会恢复的，步骤退回 PENDING 才能被重新领走。
-                            // 取消不会恢复，步骤就停在原处，别再制造"看着还能跑"的假象。
-                            stepMapper.updateStatus(step.getId(), TaskStep.PENDING);
-                        }
-                        return;
-                    }
+                    // 走到这里，"是不是我们叫它停的"上面已经排除了，就是它自己没跑成。
                     // 单步失败：不再继续后续步骤
                     markStepFailed(step, outcome.reason());
                     failTask(task, "步骤 " + step.getSeq() + " 执行失败：" + outcome.reason());

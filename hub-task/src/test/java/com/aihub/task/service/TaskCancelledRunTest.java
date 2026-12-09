@@ -167,6 +167,55 @@ class TaskCancelledRunTest {
         verify(stepMapper).updateStatus(72L, TaskStep.PENDING);
     }
 
+    @Test
+    @DisplayName("取消那一刻恰好还挂着一张审批单：不许去改 WAITING_APPROVAL")
+    void cancelDuringSuspensionDoesNotFightTheStateMachine() {
+        HubTask queued = task(44L, "TASK-41004", TaskStatus.QUEUED);
+        HubTask running = task(44L, "TASK-41004", TaskStatus.RUNNING);
+        HubTask cancelled = task(44L, "TASK-41004", TaskStatus.CANCELLED);
+        when(taskMapper.selectById(44L)).thenReturn(queued, running, cancelled);
+        when(agentMapper.selectById(2L)).thenReturn(agent(2L, "claude-code"));
+
+        TaskStep step = step(74L, 44L);
+        when(stepMapper.selectNextReady(44L)).thenReturn(step);
+        when(stepMapper.countByTask(44L)).thenReturn(1);
+        when(taskAgentMapper.selectByTask(44L)).thenReturn(List.of());
+
+        AgentSession session = new AgentSession();
+        session.setId(84L);
+        session.setSessionKey("task-44-claude-code");
+        session.setAcpSessionId("acp-84");
+        when(executionService.createSession(eq("claude-code"), anyString(), anyString()))
+                .thenReturn(session);
+
+        AgentRun paused = new AgentRun();
+        paused.setId(94L);
+        paused.setRunNo("RUN-94");
+        paused.setStatus(AgentRun.STATUS_CANCELLED);
+        when(executionService.startRun(anyString(), anyString(), anyLong(), anyString())).thenReturn(paused);
+        when(runMapper.selectById(94L)).thenReturn(paused);
+        // 这一轮确实产生了一张待审批单 —— 这正是顺序放反时会被踩到的那条路
+        when(executionService.pendingApprovalOf(94L)).thenReturn("APR-42001");
+
+        TaskDispatcher d = dispatcher();
+        ReflectionTestUtils.invokeMethod(d, "runTask", queued);
+
+        // 关键断言：任务已经是 CANCELLED，就不许再往 WAITING_APPROVAL 上改。
+        // 改了会过渡失败，落成一句「无法写入挂起状态」的 WARN ——
+        // 一次正常的取消在日志里长得像审批模块出了故障。
+        verify(taskMapper, never()).setPendingApproval(anyLong(), anyString());
+        verify(taskMapper, never()).transition(anyLong(), anyString(), eq(TaskStatus.WAITING_APPROVAL));
+
+        ArgumentCaptor<String> texts = ArgumentCaptor.forClass(String.class);
+        verify(taskService, org.mockito.Mockito.atLeastOnce())
+                .log(anyLong(), anyString(), anyString(), texts.capture());
+        String all = String.join("\n", texts.getAllValues());
+        assertEquals(true, all.contains("被中止") && all.contains("不计为执行失败"),
+                "要写成「用户叫停」，不能写成等审批或执行失败：\n" + all);
+        assertEquals(false, all.contains("无法写入挂起状态"),
+                "取消不该走挂起那条路：\n" + all);
+    }
+
     private TaskDispatcher dispatcher() {
         TaskDispatcher d = new TaskDispatcher(
                 taskMapper, stepMapper, taskAgentMapper, agentMapper, runMapper,
