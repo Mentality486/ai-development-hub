@@ -577,8 +577,16 @@ public class TaskDispatcher {
         try {
             // 逐步执行
             while (true) {
-                task = taskMapper.selectById(task.getId());
-                if (task == null || TaskStatus.CANCELLED.equals(task.getStatus())
+                Long taskId = task.getId();
+                HubTask current = taskMapper.selectById(taskId);
+                if (current == null) {
+                    // 任务行被人删了。老代码这里会把 null 传进 log() 再吃一个 NPE，
+                    // 最后在 catch 里对着一具空壳 failTask —— 报出来的话完全对不上。
+                    log.warn("任务 id={} 已被删除，停止推进", taskId);
+                    return;
+                }
+                task = current;
+                if (TaskStatus.CANCELLED.equals(task.getStatus())
                         || TaskStatus.PAUSED.equals(task.getStatus())) {
                     taskService.log(task.getId(), TaskLog.TYPE_STATE,
                             "任务在" + TaskStatus.label(task.getStatus()) + "状态下停止推进");
@@ -606,6 +614,27 @@ public class TaskDispatcher {
                     return;
                 }
                 if (lastRun == null || !AgentRun.STATUS_SUCCESS.equals(lastRun.getStatus())) {
+                    // 先分清"它自己没跑成"和"是我们叫它停的"。
+                    //
+                    // 用户点了取消/暂停之后，cancel/pause 会给 Agent 发 session/cancel，
+                    // run 随即落成 CANCELLED —— 这时候如果照着老路子 markStepFailed +
+                    // failTask，就会把一次用户主动中止记成一次执行失败：任务的失败原因
+                    // 写着"执行未成功（CANCELLED）"，Agent 的成功率被无端扣一分，
+                    // 自动重试还可能把它又拉起来跑一遍（用户明明刚说过不要了）。
+                    HubTask after = taskMapper.selectById(task.getId());
+                    if (after != null && (TaskStatus.CANCELLED.equals(after.getStatus())
+                            || TaskStatus.PAUSED.equals(after.getStatus()))) {
+                        task = after;
+                        taskService.log(task.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_WARN,
+                                "步骤 " + step.getSeq() + " 被中止（任务已"
+                                        + TaskStatus.label(task.getStatus()) + "），不计为执行失败");
+                        if (TaskStatus.PAUSED.equals(task.getStatus())) {
+                            // 暂停是会恢复的，步骤退回 PENDING 才能被重新领走。
+                            // 取消不会恢复，步骤就停在原处，别再制造"看着还能跑"的假象。
+                            stepMapper.updateStatus(step.getId(), TaskStep.PENDING);
+                        }
+                        return;
+                    }
                     // 单步失败：不再继续后续步骤
                     markStepFailed(step, outcome.reason());
                     failTask(task, "步骤 " + step.getSeq() + " 执行失败：" + outcome.reason());
@@ -614,6 +643,26 @@ public class TaskDispatcher {
             }
 
             // 所有步骤完成 → 验收
+            //
+            // 但这中间有个窗口：最后一步刚跑完、验收还没开始，用户正好点了取消。
+            // 光靠循环顶部那道判断挡不住 —— 那时候循环已经不转了，接下来就是
+            // 编译、测试、合并、判成功，一条龙跑完再把一个已取消的任务改成成功
+            // （transition 会因为当前状态不是 VERIFYING 之外而抛错，整个 runTask
+            // 掉进 catch，最后报一句莫名其妙的"执行异常"）。
+            // 所以出门前再确认一次：它还是不是我们要收尾的那个任务。
+            HubTask beforeVerify = taskMapper.selectById(task.getId());
+            if (beforeVerify == null) {
+                return;
+            }
+            if (TaskStatus.CANCELLED.equals(beforeVerify.getStatus())
+                    || TaskStatus.PAUSED.equals(beforeVerify.getStatus())) {
+                taskService.log(beforeVerify.getId(), TaskLog.TYPE_STATE,
+                        "任务在" + TaskStatus.label(beforeVerify.getStatus())
+                                + "状态下停止推进（步骤都已完成，但没有进入验收，改动留在工作区）");
+                return;
+            }
+            task = beforeVerify;
+
             taskService.transition(task, TaskStatus.VERIFYING);
             taskService.log(task.getId(), TaskLog.TYPE_STATE, "全部步骤完成，进入验收");
             BuildOutcome bo = verify(task, cwd);

@@ -51,11 +51,14 @@ public class TaskService {
     private final AgentRegistryMapper agentMapper;
     private final AgentCapabilityMapper capabilityMapper;
     /**
-     * 只用来做路径校验（{@code normalizeCwdPublic}）。
+     * 只用来做路径校验（{@code normalizeCwdPublic}）和叫停正在跑的执行。
      *
      * <p>为什么复用执行服务里的那套规则而不是另写一份：路径合法性只有一处定义
      * 才不会出现"创建时放行、执行时拒绝"的割裂。这里刻意不直接调它执行任务，
      * 执行仍走 {@link TaskDispatcher}，职责不混。
+     *
+     * <p>叫停是个例外：{@code cancel/pause} 必须能打断正在跑的 ACP 调用，
+     * 而 runId 只存在于执行服务的内存里，绕开它就没法真的停下来。
      */
     private final AgentExecutionService executionService;
 
@@ -726,14 +729,57 @@ public class TaskService {
             throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
                     "任务已是终态（" + TaskStatus.label(t.getStatus()) + "），无法取消");
         }
+        // 先真的叫停，再改状态。
+        //
+        // 顺序反了就只是"账面上取消了"：TaskDispatcher 只在两个步骤之间回头看
+        // 状态，而一个步骤（一次 ACP run）可能跑半小时 —— 这半小时里 Agent 还在
+        // 改文件、mvn 还在编译，用户却已经看到「已取消」。等它自己跑完才发现
+        // 改动是真的落盘了，那是最容易被当成"系统骗人"的时刻。
+        int stopped = interruptRunning(t);
         transition(t, TaskStatus.CANCELLED);
         // 参战记录也要收尾。原先这里只改了 hub_task，task_agent 里那几条
         // 永远停在 ASSIGNED/RUNNING —— 任务详情页显示"执行中"，而任务已经取消了。
         // 记 CANCELLED 而不是 FAILED：用户主动取消不是谁失败，事后统计成功率时
         // 混进 FAILED 会让某个 Agent 的成功率无故下降。
         int closed = closeParticipants(t.getId(), TaskAgent.STATUS_CANCELLED);
-        log(t.getId(), TaskLog.TYPE_STATE, "任务已取消" + (closed > 0 ? "，同时收尾 " + closed + " 条参战记录" : ""));
+        log(t.getId(), TaskLog.TYPE_STATE, "任务已取消"
+                + (stopped > 0 ? "，已向 " + stopped + " 个正在跑的 Agent 发出中止" : "")
+                + (closed > 0 ? "，同时收尾 " + closed + " 条参战记录" : ""));
         return t;
+    }
+
+    /**
+     * 给这个任务正在跑的 ACP 执行发 session/cancel，返回发出去了几个。
+     *
+     * <p><b>不抛异常</b>：叫不停也不能挡住"把任务标成已取消"。反过来更糟 ——
+     * 用户点了取消，页面上却因为打断失败而还是「执行中」，他只能再点一次。
+     * 叫不停这件事写进日志和任务日志，让人能看见"Agent 可能还在跑"。
+     */
+    private int interruptRunning(HubTask t) {
+        if (executionService == null) {
+            return 0;
+        }
+        int n = 0;
+        List<Long> runIds;
+        try {
+            runIds = executionService.runningRunIdsOf(t.getId());
+        } catch (RuntimeException e) {
+            log.warn("查询任务 {} 正在跑的执行失败：{}", t.getTaskNo(), e.getMessage());
+            return 0;
+        }
+        for (Long runId : runIds) {
+            try {
+                executionService.cancel(runId);
+                n++;
+            } catch (RuntimeException e) {
+                // 「执行已结束」是最常见的：查完到发之间它自己跑完了，这不算问题。
+                log.info("任务 {} 的执行 {} 未能中止（可能已经结束）：{}",
+                        t.getTaskNo(), runId, e.getMessage());
+                log(t.getId(), TaskLog.TYPE_STATE,
+                        "有一个正在跑的执行没能中止（可能刚好结束）：" + e.getMessage());
+            }
+        }
+        return n;
     }
 
     /**
@@ -763,8 +809,13 @@ public class TaskService {
             throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
                     "只有排队中或执行中的任务可以暂停，当前为" + TaskStatus.label(t.getStatus()));
         }
+        // 暂停也要真的停下来。不打断的话，"暂停"只是把状态改成 PAUSED，
+        // Agent 照样把手上那一步跑完、照样改文件 —— 用户看到的是「已暂停」，
+        // 过一会儿又发现工作区多了一堆改动。
+        int stopped = interruptRunning(t);
         transition(t, TaskStatus.PAUSED);
-        log(t.getId(), TaskLog.TYPE_STATE, "任务已暂停（进度保留，恢复后从当前步骤继续）");
+        log(t.getId(), TaskLog.TYPE_STATE, "任务已暂停（进度保留，恢复后从当前步骤继续）"
+                + (stopped > 0 ? "；已向 " + stopped + " 个正在跑的 Agent 发出中止" : ""));
         return t;
     }
 

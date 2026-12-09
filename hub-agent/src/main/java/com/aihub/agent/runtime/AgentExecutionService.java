@@ -421,6 +421,34 @@ public class AgentExecutionService {
         }
     }
 
+    /**
+     * 某个任务此刻还在跑的执行，返回 runId。
+     *
+     * <p>为什么要从内存里找：{@code agent_run} 表没有 {@code task_id} 列，
+     * 而"任务与执行"的关系是在 {@link #startRun} 里回填到 {@link RunContext} 的。
+     * 走数据库只能拿 session 反查（hub_task_agent.session_id → agent_session →
+     * agent_run.session_id AND status='RUNNING'），既绕又会在刚落库那一瞬漏掉。
+     *
+     * <p>只返回还没被取消过的：已经在取消路上的不必再发一次 session/cancel，
+     * 重复发只是多打两条日志。
+     */
+    public List<Long> runningRunIdsOf(Long taskId) {
+        if (taskId == null) {
+            return List.of();
+        }
+        List<Long> out = new java.util.ArrayList<>();
+        for (Map.Entry<Long, RunContext> e : active.entrySet()) {
+            RunContext ctx = e.getValue();
+            if (ctx == null || ctx.cancelled.get()) {
+                continue;
+            }
+            if (taskId.equals(ctx.taskId)) {
+                out.add(e.getKey());
+            }
+        }
+        return out;
+    }
+
     private void execute(RunContext ctx) {
         AgentRun run = ctx.run;
         AgentSession session = ctx.session;
