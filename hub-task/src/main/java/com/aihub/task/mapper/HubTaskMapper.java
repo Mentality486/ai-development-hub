@@ -252,6 +252,38 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     int clearMergeResult(@Param("id") Long id);
 
     /**
+     * 查还有哪些任务占着这个工作区目录（不含自己）。
+     *
+     * <p><b>为什么必须查</b>：`hub_task.worktree_path` 上没有唯一约束，建任务时的
+     * {@code prepareCwd} 对调用方显式传进来的 {@code cwd} 是<b>原样采用、不做任何占用检查</b>。
+     * 于是两个（甚至三个）任务可以落在同一个目录里 —— 实测 TASK-10015/10016/10017 就是这样：
+     * 三次独立建单都指向 {@code worktrees/TASK-RETRYDEMO}，第一个跑失败的 Agent 留下一个
+     * 编译不过的 {@code Broken.java}，之后每个新任务一进门就先编到别人的坏文件，
+     * 秒判"编译验收未通过"，而它的需求原文是「只回复 OK 两个字，不要修改任何文件」。
+     *
+     * <p><b>为什么排除 SUCCESS</b>：成功的任务其改动已经合并回项目分支、工作区在
+     * 保留期到了之后会被回收器删掉。它占着目录这件事本身无害（代码就是项目当前的代码），
+     * 拿它把用户挡在门外只会让人困惑。真正危险的是"别人还有没处理完的改动"。
+     *
+     * <p><b>为什么 {@code activeOnly} 要分两种口径</b>：建新任务时，一个失败任务留在
+     * 目录里的半成品恰恰是最危险的 —— 它会被算进新任务的 diff，也会让新任务一出门就
+     * 编译失败（TASK-10015/16/17 三个失败任务共用 {@code worktrees/TASK-RETRYDEMO}，
+     * 每个新的一进来就先编到别人的 {@code Broken.java}），所以建单时连已结束的也算占用。
+     * 但<b>重试</b>必须只按"还有没有活着的人在用"来判：重试的本意就是在原来那个目录里
+     * 接着干，如果连"另一个早就失败的任务也指着这里"都算占用，那三个都失败的任务会
+     * 互相锁死，谁都没法重试 —— 一个用户完全没有出口的死锁，比原来的 bug 更难受。
+     */
+    @Select("SELECT * FROM hub_task WHERE worktree_path = #{path} "
+            + "AND (#{selfId} IS NULL OR id <> #{selfId}) "
+            + "AND worktree_cleaned_at IS NULL "
+            + "AND status <> 'SUCCESS' "
+            + "AND (#{activeOnly} = 0 OR status NOT IN ('FAILED','CANCELLED')) "
+            + "ORDER BY id DESC LIMIT 5")
+    List<HubTask> selectHoldingWorktree(@Param("path") String path,
+                                        @Param("selfId") Long selfId,
+                                        @Param("activeOnly") boolean activeOnly);
+
+    /**
      * 记下"这个任务的工作区已经被回收"。
      *
      * <p>显式 SQL 是因为 {@code updateById} 跳过 null，而"回收过了"这个动作

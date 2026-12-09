@@ -236,6 +236,57 @@ public class TaskService {
     }
 
     /**
+     * 确认这个工作区目录没有被别的、还没收尾的任务占着。
+     *
+     * <p><b>为什么需要</b>（实测，不是推测）：{@code hub_task.worktree_path} 上没有唯一约束，
+     * 而建任务时调用方显式传进来的 {@code cwd} 是<b>原样采用、不做任何占用检查</b>的。
+     * 于是三个任务可以先后落在同一个目录里 —— TASK-10015/10016/10017 就是这样，
+     * 三次建单都指向 {@code worktrees/TASK-RETRYDEMO}。第一个跑失败的 Agent 在里面
+     * 留下一个编译不过的 {@code Broken.java}，之后每个新任务一进门就先编到别人的坏文件，
+     * 几秒钟就判"编译验收未通过"，而它的需求原文是「只回复 OK 两个字，不要修改任何文件」。
+     * 更糟的是失败原因会写进它自己的记录，看起来像是它自己搞坏的。
+     *
+     * <p><b>为什么排除 SUCCESS</b>：成功的任务改动已经合并回项目分支，工作区里就是
+     * 项目当前的代码，拿它把用户挡在门外只会让人困惑。真正危险的是别人的半成品。
+     *
+     * <p><b>为什么 FAILED / CANCELLED 也算占用</b>：那正是"没处理完的改动" ——
+     * 它们在 {@code worktree_cleaned_at} 之前一直留着上次的东西。新任务在这里开工，
+     * 那份东西会被算进它的 diff，也会参与它自己的编译。
+     *
+     * @param cwd        要检查的工作区路径，null/空 时不检查（没有工作区就谈不上占用）
+     * @param selfId     自己是哪个任务（重试时要把自己排除掉），新建任务传 null
+     * @param activeOnly 只把"还在排队/执行中"的任务算占用。
+     *                   建新任务时传 false（别人的失败半成品一样会毁掉你）;
+     *                   重试时传 true（重试就是在原目录接着干，把"另一个早就失败的任务
+     *                   也指着这里"算成占用，会让三个都失败的任务互相锁死，谁都重试不了）
+     */
+    void requireWorktreeFree(String cwd, Long selfId, boolean activeOnly) {
+        if (cwd == null || cwd.isBlank()) {
+            return;
+        }
+        List<HubTask> holders;
+        try {
+            holders = taskMapper.selectHoldingWorktree(cwd, selfId, activeOnly);
+        } catch (RuntimeException e) {
+            // 查不出来不能把用户挡在门外 —— 这是个防踩踏的检查，不是安全边界。
+            // 挡错了的代价比漏挡一次大得多。
+            log.warn("检查工作区占用失败，放行：{}", e.getMessage());
+            return;
+        }
+        if (holders == null || holders.isEmpty()) {
+            return;
+        }
+        HubTask h = holders.get(0);
+        throw new BusinessException(ErrorCode.TASK_STATE_INVALID,
+                "这个工作区里还有没处理完的任务（" + h.getTaskNo() + "，当前 "
+                        + TaskStatus.label(h.getStatus()) + "，需求：" + abbreviate(h.getRawRequirement(), 40)
+                        + "…）。两个任务共用一个目录会互相踩：它的半成品会被算进新任务的改动、"
+                        + "也会让新任务一出门就编译失败。"
+                        + "要复用它，先在任务中心把 " + h.getTaskNo() + " 处理掉（重试或合并），"
+                        + "或者给新任务换一个独立工作区（不传 cwd 就会自动开一个）");
+    }
+
+    /**
      * 需求正文归一化：去掉所有空白与中英文标点，再转小写。
      *
      * <p>只去标点不做别的，是为了让"帮我看看PMS有没有bug"和
@@ -307,6 +358,10 @@ public class TaskService {
         if (req.cwd() != null && !req.cwd().isBlank()) {
             executionService.normalizeCwdPublic(req.cwd());
         }
+        // 同一个工作区里不能同时住着两个没结束的任务。
+        // 放在这里而不是 TaskController 里，理由和 requireProjectAccess 一样：
+        // 微信那条链路根本不经过控制器，只在控制器里拦等于没拦。
+        requireWorktreeFree(req.cwd(), null, false);
         // 派活前先确认这个项目归不归他。必须在这里（而不是只在控制器里）：
         // 微信那条链路根本不经过 TaskController。
         requireProjectAccess(req.userId(), req.projectId());
@@ -838,6 +893,12 @@ public class TaskService {
                             : TaskStatus.CANCELLED.equals(t.getStatus()) ? "已取消的任务不允许重试，请新建任务"
                             : "只有失败的任务可以重试，当前是" + TaskStatus.label(t.getStatus()));
         }
+        // 重试复用的是上一次那个工作区，所以要先确认它没被别人占走。
+        // 这一条是"三个任务共用一个目录"的另一半：光拦新建任务挡不住老数据，
+        // 也挡不住"任务 A 失败后目录被任务 B 接管，A 又被人点重试"。
+        // 必须排在 bumpRetry 之前 —— 反过来的话检查没过也已经把重试次数加了，
+        // 用户改完占用再点一次，会看到"第 2 次尝试"却一次都没跑过。
+        requireWorktreeFree(t.getWorktreePath(), t.getId(), true);
         taskMapper.bumpRetry(t.getId());
         // bumpRetry 是 SQL 自增（retry_count = retry_count + 1），只改了库没改内存对象。
         // 不回填的话日志里永远写"第 1 次尝试"，重试三次和重试一次看起来一样。

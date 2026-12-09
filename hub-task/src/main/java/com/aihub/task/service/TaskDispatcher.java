@@ -543,6 +543,40 @@ public class TaskDispatcher {
         submitTask(task, true);
     }
 
+    /**
+     * 这个任务的工作区是不是正被别的任务占着。返回 null 表示没冲突，否则是给人看的原因。
+     *
+     * <p>抽成单独一个方法而不是写进 {@code runTask}，是因为它要能被单测直接钉住：
+     * 「三个任务共用目录」这件事在库里是既成事实，只能在执行期兜住。
+     */
+    private String worktreeConflict(HubTask task) {
+        String cwd = task.getWorktreePath();
+        if (cwd == null || cwd.isBlank()) {
+            return null;
+        }
+        List<HubTask> holders;
+        try {
+            holders = taskMapper.selectHoldingWorktree(cwd, task.getId(), true);
+        } catch (RuntimeException e) {
+            log.warn("检查任务 {} 的工作区占用失败，放行：{}", task.getTaskNo(), e.getMessage());
+            return null;
+        }
+        if (holders == null || holders.isEmpty()) {
+            return null;
+        }
+        HubTask h = holders.get(0);
+        StringBuilder sb = new StringBuilder();
+        sb.append("工作目录 ").append(cwd).append(" 还归 ").append(h.getTaskNo())
+                .append("（").append(TaskStatus.label(h.getStatus())).append("）用着");
+        if (holders.size() > 1) {
+            sb.append("，另外还有 ").append(holders.size() - 1).append(" 个任务也在这个目录里");
+        }
+        sb.append("。两个任务共用一个目录会互相踩：它的改动会被算进本次，"
+                + "它的坏文件也会让本次一出门就编译失败。本次没有动任何文件。"
+                + "请先处理掉 " + h.getTaskNo() + "，或者把这个任务换成独立工作区");
+        return sb.toString();
+    }
+
     private void runTask(HubTask task) {
         // 重新读一遍：入队到真正执行之间可能已被取消
         task = taskMapper.selectById(task.getId());
@@ -554,6 +588,18 @@ public class TaskDispatcher {
         AgentRegistry agent = agentId == null ? null : agentMapper.selectById(agentId);
         if (agent == null) {
             failTask(task, "主执行 Agent 不存在或已被删除");
+            return;
+        }
+        // 工作区里住着别人的半成品就别开工。建任务时已经拦过一次，这里是第二道：
+        // 老数据里存在三个任务共用一个目录的情况（TASK-10015/10016/10017 实测），
+        // 它们当初是绕过了第一道拦进来的，现在还躺在库里。真让它们跑起来，
+        // 别人的坏文件会被算进本次 diff、也会让本次一出门就编译失败，
+        // 而失败原因会记在它自己头上，看起来像是它自己搞坏的。
+        String conflict = worktreeConflict(task);
+        if (conflict != null) {
+            // 文案里带"工作目录"，是刻意让 AutoRetryPolicy 认成不可重试 —— 占了就是占了，
+            // 再跑一遍还是同一个目录、同一个人占着，只会白烧一轮。
+            failTask(task, conflict);
             return;
         }
         if (!AgentStatus.dispatchable(agent.getStatus())) {
@@ -1463,6 +1509,12 @@ public class TaskDispatcher {
                 fresh.setFinishedAt(java.time.LocalDateTime.now());
                 taskMapper.updateById(fresh);
                 taskMapper.transition(fresh.getId(), TaskStatus.normalize(fresh.getStatus()), TaskStatus.FAILED);
+                // 内存对象也要跟上。transition 是直接打库的条件 UPDATE，不回写实体，
+                // 所以 fresh.getStatus() 此刻还是 QUEUED —— 而下面抓交付物之后还有一次
+                // updateById(fresh)，那一次会把 QUEUED 原样写回去，等于把刚置的 FAILED 抹掉。
+                // 实测后果：任务在库里变回 QUEUED，调度器 5 秒后又把它领出来、又失败、
+                // 又写回 QUEUED —— 死循环，每轮都刷一条"任务失败"日志，永远停不下来。
+                fresh.setStatus(TaskStatus.FAILED);
                 taskService.log(fresh.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_ERROR, "任务失败：" + reason);
                 // 失败路径同样要把参战记录收尾，否则页面显示"执行中"而任务已失败
                 taskAgentMapper.selectByTask(fresh.getId()).forEach(ta -> {
