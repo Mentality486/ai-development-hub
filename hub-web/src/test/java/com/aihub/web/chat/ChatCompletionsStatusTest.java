@@ -30,7 +30,7 @@ class ChatCompletionsStatusTest {
 
     private static ChatController controller(String tokenEnv) {
         var commandService = mock(com.aihub.system.llm.CommandService.class);
-        when(commandService.chatOnceFor(any(), anyString(), any(), any(), any(), anyString()))
+        when(commandService.chatOnceFor(any(), anyString(), any(), any(), any(), anyString(), any()))
                 .thenReturn("hi");
         var usage = mock(com.aihub.system.llm.LlmUsageRecorder.class);
         when(usage.sessionContext(anyString())).thenReturn(Map.of());

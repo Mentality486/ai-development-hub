@@ -5,6 +5,7 @@ import com.aihub.common.R;
 import com.aihub.system.entity.HubIdentity;
 import com.aihub.system.identity.IdentityService;
 import com.aihub.system.llm.CommandService;
+import com.aihub.system.llm.GatewayHistory;
 import com.aihub.system.llm.LlmClient;
 import com.aihub.web.security.WhoAmI;
 import org.slf4j.Logger;
@@ -632,8 +633,19 @@ public class ChatController {
         String gatewayUserKey = boundUser == null ? null : boundUser.getUsername();
         List<Map<String, Object>> rawMessages = castMessages(body.get("messages"));
 
-        // 取最后一条 user 消息作为本轮输入；历史我们自己在 CommandService 里维护，
-        // 因为第三方传来的 messages 数组可能非常长，直接拼进去会撑爆上下文。
+        // 取最后一条 user 消息作为本轮输入。
+        //
+        // 历史以前是整份丢掉的，理由写着"第三方传来的 messages 数组可能非常长，
+        // 直接拼进去会撑爆上下文"。理由本身成立，结论下错了：中枢自己确实有一份
+        // 持久化历史（hub_conversation_message），所以正常连续对话并不会断；
+        // 但一旦中枢那份是空的 —— 用户刚点了「重新开始」、换了一个 sessionKey、
+        // 或者网关那边保留着一段中枢从未见过的对话（我们这条链路是后来才接上的）——
+        // 网关手里的历史就是唯一的一份，丢掉它等于把用户前面说的话全删了。
+        //
+        // 现在的规则：中枢有历史就用自己的，没有才采用网关这份（见 CommandService
+        // 的 pickHistory）。两份都用会让同一轮对话各送一遍，模型会问"你为什么重复说"。
+        // 采用时必须裁剪：WeClaw 拼进来的 system 是它自己的人格设定，tool 角色没有
+        // 配对会直接 400，末尾那条就是本轮输入（下面还会手工拼一次）。
         String lastUser = "";
         for (int i = rawMessages.size() - 1; i >= 0; i--) {
             Map<String, Object> m = rawMessages.get(i);
@@ -648,6 +660,7 @@ public class ChatController {
         }
         // 下面的流式回调里要用，必须是 effectively final
         final String userText = lastUser;
+        final List<LlmClient.Msg> gatewayHistory = GatewayHistory.normalize(rawMessages, userText);
 
         // 会话键：带 user 就用它（自己的调用方），没带就落到渠道的默认会话。
         //
@@ -679,10 +692,12 @@ public class ChatController {
                     // hub_message 表 —— 管理页的"消息回放"永远是空的，会话的
                     // messageCount 一直是 0。功能看起来能用（对话确实有回复），
                     // 但审计与排查彻底断链。这是被"消息回放空列表"实测发现的。
-                    var handled = weChatInboundService.handle(wechatChannelKey(), null, null, userText);
+                    var handled = weChatInboundService.handle(wechatChannelKey(), null, null, userText,
+                            gatewayHistory);
                     reply = handled.reply();
                 } else {
-                    reply = commandService.chatOnceFor(gatewayUserId, sessionKey, gatewayUserKey, null, null, userText);
+                    reply = commandService.chatOnceFor(gatewayUserId, sessionKey, gatewayUserKey, null, null,
+                            userText, gatewayHistory);
                 }
             } catch (RuntimeException e) {
                 log.warn("OpenAI 兼容接口调用失败：{}", e.getMessage());
@@ -715,7 +730,8 @@ public class ChatController {
         SseEmitter emitter = new SseEmitter(0L);
         streamExecutor.submit(() -> {
             try {
-                commandService.chatFor(streamUserId, sessionKey, streamUserKey, null, null, userText, delta -> {
+                commandService.chatFor(streamUserId, sessionKey, streamUserKey, null, null, userText,
+                        gatewayHistory, delta -> {
                     Map<String, Object> chunk = new LinkedHashMap<>();
                     chunk.put("id", id);
                     chunk.put("object", "chat.completion.chunk");

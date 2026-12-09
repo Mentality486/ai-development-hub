@@ -10,6 +10,7 @@ import com.aihub.channel.wechat.ILinkTypes;
 import com.aihub.common.BusinessException;
 import com.aihub.common.ErrorCode;
 import com.aihub.system.llm.CommandService;
+import com.aihub.system.llm.LlmClient;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
@@ -173,7 +174,7 @@ public class WeChatInboundService {
      * 路由本身不持有对话历史，也不该替对话决定怎么说。
      */
     private String routeOrChat(ChannelSession session, String text) {
-        return routeOrChat(session, text, List.of());
+        return routeOrChat(session, text, List.of(), null);
     }
 
     /**
@@ -186,6 +187,22 @@ public class WeChatInboundService {
      * 用户需要动手时再单独交代一句（那时是纯文本，派任务没问题）。
      */
     private String routeOrChat(ChannelSession session, String text, List<String> imageDataUrls) {
+        return routeOrChat(session, text, imageDataUrls, null);
+    }
+
+    /**
+     * 同上，另外可以带一份"网关手里的历史"。
+     *
+     * <p>只有 WeClaw 的 HTTP 模式会带：它在请求体 {@code messages} 里塞了自己维护的
+     * 一段对话。中枢有历史就用中枢的，中枢没有（刚点过「重新开始」、换了会话、
+     * 或者这段对话比这条链路还早）才采用它 —— 否则用户前面说的话会被静默删掉。
+     * 二选一的判断在 {@code CommandService.pickHistory}，这里只负责传。
+     *
+     * <p><b>只在聊天分支用</b>：派任务的回执、查状态的答复都是中枢自己算出来的，
+     * 和"用户之前聊过什么"无关；把它们也接上历史只会让模型多背一段无关的话。
+     */
+    private String routeOrChat(ChannelSession session, String text, List<String> imageDataUrls,
+                              List<LlmClient.Msg> gatewayHistory) {
         boolean hasImages = imageDataUrls != null && !imageDataUrls.isEmpty();
         if (!hasImages) {
             ChannelTaskRouter.Routed r = taskRouter.route(session, text);
@@ -203,7 +220,7 @@ public class WeChatInboundService {
             // 会话是建会话那一刻的快照，管理员事后才把这条微信绑上账号时，
             // 快照里还是 null，得回查白名单才认得出来。
             return commandService.chatOnceFor(identityUserId(session), session.getSessionKey(),
-                    channelUserKey(session), r.projectId(), null, text);
+                    channelUserKey(session), r.projectId(), null, text, gatewayHistory);
         }
         // 带图不派任务，但项目照样认：用户发了张报错截图又说"pms 里这个怎么修"，
         // 认出项目后记下来，下一条纯文字就能直接派活，不用再重复项目名。
@@ -266,6 +283,22 @@ public class WeChatInboundService {
      */
     @Transactional
     public Handled handle(String channelKey, String externalUserId, String externalMsgId, String text) {
+        return handle(channelKey, externalUserId, externalMsgId, text, null);
+    }
+
+    /**
+     * 同上，并允许带一份网关手里的历史。
+     *
+     * <p>WeClaw 的 HTTP 模式没有发送者标识，会话键是渠道侧推导出来的；一旦那条会话
+     * 被关掉（用户点了「重新开始」）或者在会话边上换了一次，中枢这边就没有历史了。
+     * 这时网关 {@code messages} 里那段对话是唯一的一份，丢掉它等于把用户前面说的话删掉。
+     * 采用与否由 {@code CommandService.pickHistory} 决定（中枢有就不采用）。
+     *
+     * @param gatewayHistory 可为 null；调用方应已用 {@code GatewayHistory.normalize} 裁剪过
+     */
+    @Transactional
+    public Handled handle(String channelKey, String externalUserId, String externalMsgId, String text,
+                          List<LlmClient.Msg> gatewayHistory) {
         if (text == null || text.isBlank()) {
             return new Handled(false, false, null, null, false, "空消息");
         }
@@ -303,7 +336,7 @@ public class WeChatInboundService {
         String reply;
         String error = null;
         try {
-            reply = routeOrChat(session, text);
+            reply = routeOrChat(session, text, List.of(), gatewayHistory);
         } catch (RuntimeException e) {
             error = e.getMessage();
             reply = fallbackReply(e);

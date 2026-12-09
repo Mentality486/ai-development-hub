@@ -131,7 +131,7 @@ class WeChatInboundServiceTest {
                 .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null));
         // 四参重载：带项目上下文的那条路。两参的旧重载内部委托到它，
         // 所以这里桩四参就够，且能顺带验证 userKey 确实传下去了。
-        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("你好。");
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any(), any())).thenReturn("你好。");
         when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
     }
 
@@ -283,7 +283,7 @@ class WeChatInboundServiceTest {
     @DisplayName("总指挥报错也要回复用户，不能静默失败")
     void repliesEvenWhenCommanderFails() {
         happyPath();
-        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any()))
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("模型调用超时"));
 
         WeChatInboundService.Handled h = service.handleWithNative(1L, SENDER, BOT_ID,
@@ -420,7 +420,7 @@ class WeChatInboundServiceTest {
         when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
         when(taskRouter.route(any(), any()))
                 .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, 7L));
-        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
 
         service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-13",
                 "那它的登录模块在哪", TOKEN, baseUrl(), BOT_ID);
@@ -431,7 +431,7 @@ class WeChatInboundServiceTest {
         // 测试跟着旧行为走，就等于在锁死一个已知缺陷。
         // 第一个参数（系统账号 id）这里恰好是 null —— 这条用例的白名单成员没绑账号，
         // 正好说明"没绑账号就退回兜底身份"这条路径没有被绑账号的改动破坏。
-        verify(commandService).chatOnceFor(any(), any(), eq(SENDER), eq(7L), any(), any());
+        verify(commandService).chatOnceFor(any(), any(), eq(SENDER), eq(7L), any(), any(), any());
     }
 
     @Test
@@ -470,13 +470,13 @@ class WeChatInboundServiceTest {
         when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
         when(taskRouter.route(any(), any()))
                 .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, null));
-        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
         when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
 
         service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-14",
                 "你好", TOKEN, baseUrl(), BOT_ID);
 
-        verify(commandService).chatOnceFor(eq(42L), any(), any(), any(), any(), any());
+        verify(commandService).chatOnceFor(eq(42L), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -496,13 +496,13 @@ class WeChatInboundServiceTest {
         when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
         when(taskRouter.route(any(), any()))
                 .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, null));
-        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
         when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
 
         service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-15",
                 "你好", TOKEN, baseUrl(), BOT_ID);
 
-        verify(commandService).chatOnceFor(eq(42L), any(), any(), any(), any(), any());
+        verify(commandService).chatOnceFor(eq(42L), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -525,14 +525,14 @@ class WeChatInboundServiceTest {
         when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
         when(taskRouter.route(any(), any()))
                 .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, null));
-        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
         when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
 
         service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-16",
                 "你好", TOKEN, baseUrl(), BOT_ID);
 
         // 第二个参数是会话键，第三个才是记忆键
-        verify(commandService).chatOnceFor(eq(42L), any(), eq("lizhuozhuang"), any(), any(), any());
+        verify(commandService).chatOnceFor(eq(42L), any(), eq("lizhuozhuang"), any(), any(), any(), any());
     }
 
     @Test
@@ -550,12 +550,12 @@ class WeChatInboundServiceTest {
         when(identityService.resolveById(anyLong(), anyString())).thenReturn(resolved);
         when(taskRouter.route(any(), any()))
                 .thenReturn(new ChannelTaskRouter.Routed(ChannelTaskRouter.Kind.CHAT, null, null, null));
-        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
+        when(commandService.chatOnceFor(any(), any(), any(), any(), any(), any(), any())).thenReturn("嗯。");
         when(messageMapper.countByExternalId(anyLong(), anyString())).thenReturn(0);
 
         service.handleWithNative(1L, SENDER, BOT_ID, "ctx-token", "msg-17",
                 "你好", TOKEN, baseUrl(), BOT_ID);
 
-        verify(commandService).chatOnceFor(eq(42L), any(), eq(SENDER), any(), any(), any());
+        verify(commandService).chatOnceFor(eq(42L), any(), eq(SENDER), any(), any(), any(), any());
     }
 }

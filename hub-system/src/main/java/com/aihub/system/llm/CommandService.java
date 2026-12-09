@@ -560,6 +560,27 @@ public class CommandService {
     public String chatFor(Long userId, String sessionKey, String userKey, Long projectId,
                           String agentKey, String userText,
                           java.util.function.Consumer<String> onDelta) {
+        return chatFor(userId, sessionKey, userKey, projectId, agentKey, userText, null, onDelta);
+    }
+
+    /**
+     * 流式对话，并允许调用方<b>在中枢自己没有历史时</b>补一份进来。
+     *
+     * <p>补进来的那份来自网关（{@code /v1/chat/completions} 请求体里的
+     * {@code messages}）。为什么不是"总是拼进去"：中枢自己也有一份持久化历史，
+     * 两份都送会让模型看到同一轮对话各躺一遍 —— 用户会得到"你怎么把我说的话重复两遍"
+     * 这种回答。所以规则是二选一，中枢为空才采用网关的。
+     *
+     * <p>什么情况下中枢会是空的：用户刚点了「重新开始」（活跃对话被置 CLOSED，
+     * 下一次说话会开一条新的）、换了一个 sessionKey、或者网关那边保留着一段
+     * 中枢从未见过的对话（我们这条链路是后来才接上的）。
+     *
+     * @param fallbackHistory 可为 null；调用方应已用 {@link GatewayHistory#normalize} 裁剪过
+     */
+    public String chatFor(Long userId, String sessionKey, String userKey, Long projectId,
+                          String agentKey, String userText,
+                          List<LlmClient.Msg> fallbackHistory,
+                          java.util.function.Consumer<String> onDelta) {
         HubIdentity id = resolveIdentity(userId);
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
@@ -588,7 +609,7 @@ public class CommandService {
             return reply;
         }
 
-        List<LlmClient.Msg> history = historyOf(sessionKey, appended.messageId());
+        List<LlmClient.Msg> history = pickHistory(sessionKey, appended.messageId(), fallbackHistory);
         List<LlmClient.Msg> messages = new ArrayList<>();
         messages.add(LlmClient.Msg.system(
                 identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
@@ -937,6 +958,37 @@ public class CommandService {
         return historyOf(sessionKey, null);
     }
 
+    /**
+     * 取本轮要送进模型的历史：中枢自己有就用自己的，没有才采用网关带过来的那份。
+     *
+     * <p><b>为什么是二选一，不是叠加</b>：中枢的历史（{@code hub_conversation_message}）
+     * 和网关的历史（请求体里的 {@code messages}）记的是同一段对话。两份都送，
+     * 模型会看到用户每句话各躺两遍，然后很自然地问"你为什么重复说"。
+     *
+     * <p><b>为什么兜底时要把网关那份写进缓存</b>：这样下一轮就不用再依赖网关 ——
+     * 网关一旦断开或换了实现，上下文不会突然断掉。缓存本来就是"省一次查询"，
+     * 在这里顺便起到"接上被丢掉的上下文"的作用。
+     *
+     * <p><b>为什么不写库</b>：那是编造历史。网关那份内容我们无法确认对应哪几条
+     * 数据库记录、也无法确认它没被网关自己改写过（WeClaw 有个滑动窗口会裁掉旧轮次）。
+     * 存进库里会让"消息回放"看起来像我们真收到过这些消息，而实际上没有。
+     */
+    private List<LlmClient.Msg> pickHistory(String sessionKey, Long excludeMessageId,
+                                            List<LlmClient.Msg> fallback) {
+        List<LlmClient.Msg> own = historyOf(sessionKey, excludeMessageId);
+        if (!own.isEmpty()) {
+            return own;
+        }
+        if (fallback == null || fallback.isEmpty()) {
+            return own;
+        }
+        if (sessionKey != null) {
+            sessions.put(sessionKey, new ArrayList<>(fallback));
+        }
+        log.info("中枢这边没有历史，采用网关带来的 {} 条：sessionKey={}", fallback.size(), sessionKey);
+        return fallback;
+    }
+
     /** 把这一轮追加进内存缓存（库已经写过，这里只是让它立刻可读）。 */
     private void rememberHistory(String sessionKey, String userText, String reply) {
         if (sessionKey == null) {
@@ -1090,6 +1142,22 @@ public class CommandService {
      */
     public String chatOnceFor(Long userId, String sessionKey, String userKey, Long projectId,
                               String agentKey, String userText) {
+        return chatOnceFor(userId, sessionKey, userKey, projectId, agentKey, userText, null);
+    }
+
+    /**
+     * 非流式对话，并允许在中枢自己没有历史时采用调用方带来的一份。
+     *
+     * <p>网关（{@code /v1/chat/completions}）走的是这条：它手里有一段中枢从未见过的
+     * 对话时，不信它这份就等于把用户前面说的话全删掉。语义与
+     * {@link #chatFor(Long, String, String, Long, String, String, List, java.util.function.Consumer)}
+     * 的 {@code fallbackHistory} 完全一致 —— 中枢有历史就用自己的，没有才采用。
+     *
+     * @param fallbackHistory 可为 null；调用方应已用 {@link GatewayHistory#normalize} 裁剪过
+     */
+    public String chatOnceFor(Long userId, String sessionKey, String userKey, Long projectId,
+                              String agentKey, String userText,
+                              List<LlmClient.Msg> fallbackHistory) {
         HubIdentity id = resolveIdentity(userId);
         String provider = id == null ? null : id.getLlmProvider();
         String model = id == null ? null : id.getLlmModel();
@@ -1111,7 +1179,7 @@ public class CommandService {
         List<LlmClient.Msg> messages = new ArrayList<>();
         messages.add(LlmClient.Msg.system(
                 identityService.buildSystemPrompt(id, userKey, projectId, agentKey)));
-        messages.addAll(historyOf(sessionKey, appended.messageId()));
+        messages.addAll(pickHistory(sessionKey, appended.messageId(), fallbackHistory));
         messages.add(LlmClient.Msg.user(userText));
 
         long started = System.currentTimeMillis();
