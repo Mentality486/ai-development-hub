@@ -207,4 +207,22 @@ for u in aihub-hub aihub-frontend aihub-autopull; do
 done
 
 echo
+echo "━━━ 数据层检查：排序规则必须全库一致 ━━━"
+# 为什么这条要放进部署自检：M5（先删表建表时写了 COLLATE=utf8mb4_unicode_ci）
+# 不会在编译、单元测试、或它自己那张表的增删改查里报错，只有当两张不同排序规则
+# 的表出现在同一个 WHERE 里时才报 ERROR 1267。那种错要么在开发时被撞到、要么
+# 在用户面前才第一次出现。搬到部署自检里，最迟装完就能知道。
+# 脚本自身的问题（没凭据、容器没起）一律算"跳过"，不算失败 —— 自检不该因为
+# 一个可选依赖缺失就报警。
+if [ "$MODE" = "all" ]; then
+  if bash deploy/check-collation.sh --quiet; then
+    ok "排序规则全库一致"
+  else
+    bad "排序规则不一致 —— 跨表 JOIN 会报 ERROR 1267，跑 bash deploy/check-collation.sh 看明细"
+  fi
+else
+  note "静态模式下跳过排序规则检查（这是运行时状态）"
+fi
+
+echo
 [ "$FAIL" -eq 0 ] && { echo "全部通过。"; exit 0; } || { echo "发现 $FAIL 个问题。"; exit 1; }
