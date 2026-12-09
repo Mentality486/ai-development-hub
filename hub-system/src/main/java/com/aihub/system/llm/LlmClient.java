@@ -169,6 +169,24 @@ public class LlmClient {
         public LlmException(String message, Throwable cause) { super(message, cause); }
     }
 
+    /**
+     * 内部标记：这次失败<b>值得再试一次</b>（连接被重置、连不上、超时、上游 429/5xx）。
+     * 只在 {@link #withRetry} 的重试循环里流转；重试耗尽才翻成 {@link LlmException}，
+     * 带上「已重试 N 次」的完整上下文。实测 magpie 中转 oneshot 场景近三天 14% 的失败
+     * 全是连接建立即断（4-7ms），重试能把它们全部救回来。
+     */
+    private static class TransientUpstream extends RuntimeException {
+        TransientUpstream(String message) { super(message); }
+        TransientUpstream(String message, Throwable cause) { super(message, cause); }
+    }
+
+    /**
+     * 重试退避：第一次等 1.5s，第二次等 3s，共 3 次尝试。
+     * 不用越来越长的指数退避：用户在聊天框另一头等着，救得回来比省 token 重要，
+     * 但也不能让人干等半分钟。测试里会把内容清零，让重试路径不必真等 4.5 秒。
+     */
+    static final long[] RETRY_DELAYS_MS = {1500, 3000};
+
     /** 解析后的调用目标：地址、模型、密钥都从"供应商配置 + 身份设置"拼出来。 */
     private record Target(String baseUrl, String apiKey, String model) {}
 
@@ -245,6 +263,88 @@ public class LlmClient {
             b = b.substring(0, b.length() - 1);
         }
         return b + "/chat/completions";
+    }
+
+    /**
+     * 重试壳。{@code attempt} 里抛 {@link TransientUpstream} 表示"值得再试"
+     * （连接层抖动、上游 429/5xx），其他异常原样穿出 —— 4xx 参数错重试也是白烧，
+     * 中断更不能吞。重试耗尽翻成 {@link LlmException}，把最后一次的原因带上。
+     */
+    private <T> T withRetry(String what, java.util.function.Supplier<T> attempt) {
+        TransientUpstream last = null;
+        for (int i = 0; ; i++) {
+            try {
+                return attempt.get();
+            } catch (TransientUpstream e) {
+                last = e;
+                if (i >= RETRY_DELAYS_MS.length) {
+                    break;
+                }
+                log.warn("{} 第 {} 次尝试失败，{}ms 后重试：{}", what, i + 1, RETRY_DELAYS_MS[i], e.getMessage());
+                try {
+                    Thread.sleep(RETRY_DELAYS_MS[i]);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new LlmException(what + "的重试等待被中断", ie);
+                }
+            }
+        }
+        throw new LlmException(what + "失败（已重试 " + RETRY_DELAYS_MS.length
+                + " 次，仍然不成功）：最后原因是 " + last.getMessage(), last);
+    }
+
+    /**
+     * 发一次请求。传输层异常（连不上/被重置/超时）统一翻成可重试的
+     * {@link TransientUpstream} —— 中转（magpie 这类）最常见的死法就是连接
+     * 建立即断，实测 4-7ms 就返回错误，重试几乎必然换到一条好连接。
+     */
+    private <T> HttpResponse<T> sendOnce(Target t, String payload,
+                                         Map<String, String> extraHeaders,
+                                         HttpResponse.BodyHandler<T> handler) {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url(t)))
+                .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + t.apiKey());
+        if (extraHeaders != null) {
+            extraHeaders.forEach(b::header);
+        }
+        HttpRequest req = b.POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8)).build();
+        try {
+            return httpClient().send(req, handler);
+        } catch (java.io.IOException e) {
+            throw new TransientUpstream(reason(e, url(t)), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new LlmException("大模型调用被中断", e);
+        }
+    }
+
+    /** 状态检查（响应正文是字符串的版本）。429/5xx 标记可重试；其余非 2xx 直接失败。 */
+    private static void requireOk(String what, int code, String body) {
+        if (code == 429 || code / 100 == 5) {
+            throw new TransientUpstream("上游返回 " + code + "：" + abbreviate(body));
+        }
+        if (code / 100 != 2) {
+            // 把上游原文带出来。实测 400 的原文形如
+            // {"error":{"message":"The supported API model names are deepseek-flash, ..."}}
+            // 直接透出比"调用失败"有用一百倍。
+            throw new LlmException(what + "返回 " + code + "：" + abbreviate(body));
+        }
+    }
+
+    /** 状态检查（流式版本）：错误正文要先从 InputStream 读成文字。 */
+    private static void requireOk(String what, int code, java.io.InputStream body) {
+        if (code / 100 == 2) {
+            return;
+        }
+        String text;
+        try {
+            text = new String(body.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            // 错误详情读不出来也按可重试处理：反正这次请求没产出任何东西
+            throw new TransientUpstream("上游返回 " + code + "（错误详情读取失败：" + e + "）", e);
+        }
+        requireOk(what, code, text);
     }
 
     /**
@@ -380,22 +480,15 @@ public class LlmClient {
         long start = System.currentTimeMillis();
         try {
             ObjectNode body = buildBody(t, messages, false, maxTokens, temperature);
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url(t)))
-                    .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + t.apiKey())
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
-                    .build();
+            String payload = objectMapper.writeValueAsString(body);
 
-            HttpResponse<String> resp = httpClient().send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> resp = withRetry("大模型调用", () -> {
+                HttpResponse<String> r = sendOnce(t, payload, null,
+                        HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                requireOk("大模型调用", r.statusCode(), r.body());
+                return r;
+            });
             long cost = System.currentTimeMillis() - start;
-
-            if (resp.statusCode() / 100 != 2) {
-                // 把上游原文带出来。实测 400 的原文形如
-                // {"error":{"message":"The supported API model names are deepseek-flash, ..."}}
-                // 直接透出比"调用失败"有用一百倍。
-                throw new LlmException("大模型返回 " + resp.statusCode() + "：" + abbreviate(resp.body()));
-            }
 
             JsonNode root = objectMapper.readTree(resp.body());
             JsonNode choice = root.path("choices").path(0);
@@ -413,9 +506,6 @@ public class LlmClient {
             return new Result(content, providerKey, usedModel, pt, ct, cached, cost);
         } catch (LlmException e) {
             throw e;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new LlmException("大模型调用被中断", e);
         } catch (Exception e) {
             throw new LlmException("大模型调用失败（" + (System.currentTimeMillis() - start) + "ms）：" + reason(e, url(t)), e);
         }
@@ -438,19 +528,15 @@ public class LlmClient {
         long start = System.currentTimeMillis();
         try {
             ObjectNode body = buildBody(t, messages, false, maxTokens, temperature, tools);
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url(t)))
-                    .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + t.apiKey())
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
-                    .build();
+            String payload = objectMapper.writeValueAsString(body);
 
-            HttpResponse<String> resp = httpClient().send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> resp = withRetry("大模型工具轮调用", () -> {
+                HttpResponse<String> r = sendOnce(t, payload, null,
+                        HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                requireOk("大模型工具轮调用", r.statusCode(), r.body());
+                return r;
+            });
             long cost = System.currentTimeMillis() - start;
-
-            if (resp.statusCode() / 100 != 2) {
-                throw new LlmException("大模型返回 " + resp.statusCode() + "：" + abbreviate(resp.body()));
-            }
 
             JsonNode root = objectMapper.readTree(resp.body());
             JsonNode msg = root.path("choices").path(0).path("message");
@@ -481,9 +567,6 @@ public class LlmClient {
             return new Turn(r, calls);
         } catch (LlmException e) {
             throw e;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new LlmException("大模型工具轮调用被中断", e);
         } catch (Exception e) {
             throw new LlmException("大模型工具轮调用失败（" + (System.currentTimeMillis() - start) + "ms）：" + reason(e, url(t)), e);
         }
@@ -557,21 +640,17 @@ public class LlmClient {
         int cached = 0;
         try {
             ObjectNode body = buildBody(t, messages, true, maxTokens, temperature, tools);
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url(t)))
-                    .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "text/event-stream")
-                    .header("Authorization", "Bearer " + t.apiKey())
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
-                    .build();
+            String payload = objectMapper.writeValueAsString(body);
 
-            HttpResponse<java.io.InputStream> resp = httpClient()
-                    .send(req, HttpResponse.BodyHandlers.ofInputStream());
-
-            if (resp.statusCode() / 100 != 2) {
-                String err = new String(resp.body().readAllBytes(), StandardCharsets.UTF_8);
-                throw new LlmException("大模型返回 " + resp.statusCode() + "：" + abbreviate(err));
-            }
+            // 重试只护住「连接建立」这一段：send 一返回，字节就可能已经推给用户了，
+            // 流中途断掉没法倒带重放 —— 那种失败照旧往上传，由调用方决定怎么救。
+            HttpResponse<java.io.InputStream> resp = withRetry("大模型流式调用", () -> {
+                HttpResponse<java.io.InputStream> r = sendOnce(t, payload,
+                        Map.of("Accept", "text/event-stream"),
+                        HttpResponse.BodyHandlers.ofInputStream());
+                requireOk("大模型流式调用", r.statusCode(), r.body());
+                return r;
+            });
 
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
                 String line;
@@ -640,9 +719,6 @@ public class LlmClient {
             return new Turn(r, calls);
         } catch (LlmException e) {
             throw e;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new LlmException("大模型流式调用被中断", e);
         } catch (Exception e) {
             throw new LlmException("大模型流式调用失败：" + reason(e, url(t)), e);
         }
