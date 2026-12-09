@@ -40,8 +40,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -93,14 +95,85 @@ public class TaskDispatcher {
     @Value("${hub.task.step-timeout-ms:1800000}")
     private long stepTimeoutMs;
 
+    /**
+     * 同时最多跑几个任务。
+     *
+     * <p>修复前这里是 {@code Executors.newCachedThreadPool()}（无界）：每 5 秒取一条队列任务，
+     * 取到就开一个线程，于是"同时跑几个"完全取决于队列里堆了多少条 ——
+     * 一次性灌进来 20 条就真的会起 20 个线程、20 条 ACP 会话、20 份 mvn 编译。
+     * 机器不是无限的，Agent 的 maxConcurrency 也不是白写的。
+     *
+     * <p>8 是默认值：一台开发机能同时扛住的编译/AI 会话大致在这个量级，
+     * 再多只是把 CPU 和内存切成更薄的片，每个任务都变慢，谁都不先做完。
+     */
+    @Value("${hub.task.max-workers:8}")
+    private int maxWorkers;
+
     /** 正在跑的任务 id，防止重复领取 */
     private final Set<Long> inFlight = ConcurrentHashMap.newKeySet();
-    private final ExecutorService workers = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "task-dispatch");
-        t.setDaemon(true);
-        return t;
-    });
+
+    /**
+     * 本调度器此刻正为每个 Agent 跑着几个任务。
+     *
+     * <p><b>为什么光看数据库不够</b>：并发上限的正经判定在
+     * {@code AgentExecutionService.createSession}（{@code countBusyByAgent >= safeMax}
+     * 就抛 AGENT_BUSY），而那要等会话真正建起来才看得见。同一轮里连着派两条给一个
+     * 只有一格容量的 Agent，两次预检都会看到"当前 0 个忙碌"，都会放行 ——
+     * 第二条必然撞墙、退回队列、5 秒后再来一遍。用户看到的是队列空转，
+     * 日志里是那句"退回队列等待"反复刷。
+     *
+     * <p><b>为什么不直接和数据库的忙碌数相加</b>：会话建起来之后它同时出现在两边，
+     * 相加就是 2，一个只有一格容量的 Agent 会立刻被自己算成"超载"，
+     * 于是它一跑起来就再也领不到第二条 —— 上限被悄悄砍成 1。所以取 {@code max}：
+     * 两边各自都只是"至少这么多"，多的那一份才是真实负载。
+     */
+    private final Map<Long, Integer> agentLoad = new ConcurrentHashMap<>();
+
+    /**
+     * 真正干活的线程池：**有界**，且延迟创建。
+     *
+     * <p><b>为什么延迟创建</b>：{@code maxWorkers} 是 {@code @Value} 注入的，
+     * 字段初始化那一刻它还是 0。在这里直接 new 会得到一个容量为 1 的池，
+     * 配置写多少都没用 —— 而且症状极其隐蔽：系统能跑，只是一次只能跑一个任务。
+     *
+     * <p><b>为什么用 {@link SynchronousQueue} 而不是无界队列</b>：池满了要立刻表现为
+     * {@link RejectedExecutionException}，而不是悄悄进队列 ——进去之后任务仍算
+     * {@code inFlight}，但没人知道它其实还没开始，并发统计和看板数字同时失真。
+     * 拒绝之后任务保持 QUEUED，下一轮轮询会再取到它，不丢也不假跑。
+     */
+    private volatile ThreadPoolExecutor workers;
+
+    private ThreadPoolExecutor workers() {
+        ThreadPoolExecutor pool = workers;
+        if (pool == null) {
+            synchronized (this) {
+                pool = workers;
+                if (pool == null) {
+                    int n = Math.max(1, maxWorkers);
+                    pool = new ThreadPoolExecutor(n, n, 60L, TimeUnit.SECONDS,
+                            new SynchronousQueue<>(),
+                            r -> {
+                                Thread t = new Thread(r, "task-dispatch");
+                                t.setDaemon(true);
+                                return t;
+                            },
+                            new ThreadPoolExecutor.AbortPolicy());
+                    workers = pool;
+                }
+            }
+        }
+        return pool;
+    }
+
     private final AtomicBoolean polling = new AtomicBoolean(false);
+
+    /**
+     * 一轮轮询最多看多少条排队任务。
+     *
+     * <p>跳过的下轮还会被取到，所以这个数只影响"一次能越过多少个跑不了的任务"，
+     * 不影响正确性。
+     */
+    private static final int SCAN_BATCH = 20;
 
     /**
      * 调度规则配置来源。可选：读不到就用配置文件里的 {@code hub.task.step-timeout-ms}。
@@ -328,6 +401,16 @@ public class TaskDispatcher {
      *
      * <p>用 @Scheduled + 内存锁而不是消息队列：第一阶段单实例部署，
      * 引入 MQ 只会多一个要维护、会丢消息的组件。等真要多实例时再换。
+     *
+     * <p><b>为什么一次要看一批，而不是只看队头那一条</b>（实测踩到）：原来是
+     * {@code selectNextQueued()} 取一条、跑不了就退回队列，下一轮再取 —— 又是它。
+     * 于是只要队头那条的主 Agent 正忙（或被停用、被删），后面所有任务就一起饿死，
+     * 而且症状极像"系统卡了"：队列里明明有活，谁都不动，日志里只有一行
+     * "退回队列等待" 反复刷。
+     *
+     * <p>现在一次取 {@link #SCAN_BATCH} 条，逐条看主 Agent 能不能接：
+     * 能接就派，不能接就**跳过它看下一条**，队头那条下一轮自然还会被取到。
+     * 真正的并发上限由 {@link #workers()} 的池容量守着，池满就停手，剩下的留到下一轮。
      */
     @Scheduled(fixedDelayString = "${hub.task.poll-interval-ms:5000}")
     public void poll() {
@@ -338,25 +421,107 @@ public class TaskDispatcher {
             return; // 上一轮还没取完
         }
         try {
-            HubTask next = taskMapper.selectNextQueued();
-            if (next == null) {
+            List<HubTask> batch = taskMapper.selectQueuedBatch(SCAN_BATCH);
+            if (batch == null || batch.isEmpty()) {
                 return;
             }
-            if (!inFlight.add(next.getId())) {
-                return;
-            }
-            workers.submit(() -> {
-                try {
-                    runTask(next);
-                } catch (RuntimeException e) {
-                    log.error("任务 {} 调度异常", next.getTaskNo(), e);
-                    failTask(next, "调度异常：" + e.getMessage());
-                } finally {
-                    inFlight.remove(next.getId());
+            for (HubTask next : batch) {
+                if (next == null || TaskStatus.terminal(TaskStatus.normalize(next.getStatus()))) {
+                    continue;
                 }
-            });
+                if (inFlight.contains(next.getId())) {
+                    continue;
+                }
+                if (!agentFits(next)) {
+                    // 这条现在跑不了，但别挡住后面的：下一轮会再看到它
+                    continue;
+                }
+                if (!submitTask(next, false)) {
+                    // 线程池满了：剩下的留给下一轮，不丢
+                    return;
+                }
+            }
         } finally {
             polling.set(false);
+        }
+    }
+
+    /**
+     * 这条任务的主 Agent 现在接得了活吗。
+     *
+     * <p>三道：状态可调度、没满、本调度器没把它的格子先占光。
+     *
+     * <p>纯读，不改任何状态 —— 真正的判定和执行都在 {@link #runTask} 里重做一遍，
+     * 这里只是"别把注定要退回去的任务塞进线程池"。所以这里宁可宽松：
+     * 查不到 Agent 就返回 true，让 runTask 去报那个更有用的错
+     * （"主执行 Agent 不存在或已被删除"）。
+     */
+    private boolean agentFits(HubTask task) {
+        Long agentId = task.getPrimaryAgentId();
+        if (agentId == null) {
+            return true;
+        }
+        try {
+            AgentRegistry a = agentMapper.selectById(agentId);
+            if (a == null) {
+                return true; // 让 runTask 去报"Agent 不存在"，那句话对用户更有用
+            }
+            if (!AgentStatus.dispatchable(a.getStatus())) {
+                return false;
+            }
+            // 并发上限：数据库里的忙碌数与本地预占取最大，别相加（见 agentLoad 的说明）
+            int max = com.aihub.agent.service.AgentOccupancy.safeMax(a.getMaxConcurrency());
+            int known = a.getCurrentSessions() == null ? 0 : a.getCurrentSessions();
+            int mine = agentLoad.getOrDefault(agentId, 0);
+            return Math.max(known, mine) < max;
+        } catch (RuntimeException e) {
+            // 查不动就交给 runTask 判断，别因为一次查询失败把整条队列憋住
+            log.debug("预检任务 {} 的主 Agent 失败：{}", task.getTaskNo(), e.getMessage());
+            return true;
+        }
+    }
+
+    /**
+     * 把任务交给工作线程。
+     *
+     * @return true 已提交；false 线程池已满，调用方应当停止本轮派发
+     */
+    private boolean submitTask(HubTask task, boolean manual) {
+        if (!inFlight.add(task.getId())) {
+            return true; // 已经有人在跑它，不算"池满"
+        }
+        Long agentId = task.getPrimaryAgentId();
+        if (agentId != null) {
+            agentLoad.merge(agentId, 1, Integer::sum);
+        }
+        try {
+            workers().submit(() -> {
+                try {
+                    if (manual) {
+                        runTask(taskMapper.selectById(task.getId()));
+                    } else {
+                        runTask(task);
+                    }
+                } catch (RuntimeException e) {
+                    log.error("任务 {} {}调度异常", task.getTaskNo(), manual ? "手动" : "", e);
+                    failTask(task, "调度异常：" + e.getMessage());
+                } finally {
+                    inFlight.remove(task.getId());
+                    if (agentId != null) {
+                        agentLoad.computeIfPresent(agentId, (k, v) -> v <= 1 ? null : v - 1);
+                    }
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException e) {
+            // 池满了。任务保持在 QUEUED，把名额还回去，下一轮再取。
+            // 这里绝不能凭空标失败：系统没坏，只是当前这一段满了。
+            inFlight.remove(task.getId());
+            if (agentId != null) {
+                agentLoad.computeIfPresent(agentId, (k, v) -> v <= 1 ? null : v - 1);
+            }
+            log.debug("工作线程已满，任务 {} 留到下一轮", task.getTaskNo());
+            return false;
         }
     }
 
@@ -375,19 +540,7 @@ public class TaskDispatcher {
         if (TaskStatus.terminal(task.getStatus())) {
             return;
         }
-        if (!inFlight.add(task.getId())) {
-            return;
-        }
-        workers.submit(() -> {
-            try {
-                runTask(taskMapper.selectById(task.getId()));
-            } catch (RuntimeException e) {
-                log.error("任务 {} 手动调度异常", task.getTaskNo(), e);
-                failTask(task, "调度异常：" + e.getMessage());
-            } finally {
-                inFlight.remove(task.getId());
-            }
-        });
+        submitTask(task, true);
     }
 
     private void runTask(HubTask task) {
@@ -1999,12 +2152,18 @@ public class TaskDispatcher {
 
     @PreDestroy
     public void shutdown() {
-        workers.shutdownNow();
+        ThreadPoolExecutor pool = workers; // 可能从未创建过（一次都没派过任务）
+        if (pool != null) {
+            pool.shutdownNow();
+        }
     }
 
     /** 供接口查询"当前在跑几个任务"。 */
     public Map<String, Object> runtime() {
+        ThreadPoolExecutor pool = workers;
         return Map.of("enabled", enabled, "inFlight", inFlight.size(),
+                "maxWorkers", Math.max(1, maxWorkers),
+                "poolSize", pool == null ? 0 : pool.getPoolSize(),
                 "pollIntervalMs", pollIntervalMs, "stepTimeoutMs", stepTimeoutMs,
                 "workflowEngines", workflowRegistry().all().stream()
                         .map(e -> Map.of("name", e.name(),

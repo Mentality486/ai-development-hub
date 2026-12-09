@@ -83,7 +83,8 @@ class TaskDispatcherSwitchTest {
         TaskDispatcher d = dispatcher(false);
         d.poll();
 
-        verify(taskMapper, never()).selectNextQueued();
+        // 取队列的入口只有一个，钉住它。
+        verify(taskMapper, never()).selectQueuedBatch(org.mockito.ArgumentMatchers.anyInt());
     }
 
     @Test

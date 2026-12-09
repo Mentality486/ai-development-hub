@@ -16,13 +16,26 @@ public interface HubTaskMapper extends BaseMapper<HubTask> {
     HubTask selectByNo(@Param("taskNo") String taskNo);
 
     /**
-     * 取一条可执行的排队任务。
+     * 取一小批排队中的任务，供调度器挑一个"现在真能开跑"的。
      *
      * <p>按 priority 升序再按创建时间升序：优先级相同的按先来后到，
      * 避免低优先级任务被无限插队饿死。
+     *
+     * <p><b>为什么不能只取一条</b>（实测踩到）：队列顺序是死的（优先级 + 创建时间），而
+     * "这条能不能跑"是活的（它指定的 Agent 可能正满载）。原来只取队头一条时，
+     * 队头那条如果恰好卡在满载的 Agent 上，调度器会一轮一轮把它领出来、
+     * 发现跑不了、再退回去 —— 后面所有任务永远轮不到。这是队头阻塞，
+     * 在"一个任务独占一个 Agent"的场景下必然发生。
+     *
+     * <p>取一批之后由调度器跳过跑不了的那几条，去领能跑的。批大小只影响
+     * 一次跳过多少个，不影响正确性（跳过的下轮还会被取到）。
+     *
+     * <p>老的单条入口 {@code selectNextQueued()} 已经删掉：它还在的时候，
+     * 谁想加个"顺手取一条"的地方都会再踩一遍队头阻塞。
      */
-    @Select("SELECT * FROM hub_task WHERE status = 'QUEUED' ORDER BY priority ASC, created_at ASC LIMIT 1")
-    HubTask selectNextQueued();
+    @Select("SELECT * FROM hub_task WHERE status = 'QUEUED' "
+            + "ORDER BY priority ASC, created_at ASC LIMIT #{limit}")
+    List<HubTask> selectQueuedBatch(@Param("limit") int limit);
 
     /** 排队中的任务数，用于队列上限判断。 */
     @Select("SELECT COUNT(*) FROM hub_task WHERE status = 'QUEUED'")
