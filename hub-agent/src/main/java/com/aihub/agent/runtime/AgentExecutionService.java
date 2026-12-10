@@ -281,18 +281,61 @@ public class AgentExecutionService {
         if (session == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "会话不存在");
         }
+        closeSession(session);
+    }
+
+    /**
+     * 按数据库 id 关闭会话。任务收尾时手上只有 {@code hub_task_agent.session_id}，
+     * 没有 sessionKey —— 这条路径就是为它准备的。
+     *
+     * <p>找不到就当已关：收尾是"尽力而为"的动作，不该因为一行记录不在了而抛异常，
+     * 把整个任务收尾流程带崩。
+     */
+    public boolean closeSessionById(Long sessionId) {
+        if (sessionId == null) {
+            return false;
+        }
+        AgentSession session = sessionMapper.selectById(sessionId);
+        if (session == null) {
+            return false;
+        }
+        return closeSession(session);
+    }
+
+    /**
+     * 真正的关闭逻辑。返回是否真的从打开态转成了关闭态。
+     *
+     * <p><b>幂等</b>：已经 CLOSED 的直接返回 false。回收器和任务收尾可能同时碰到
+     * 同一条会话，两边都发一次 session/close 会让 Agent 报 "session not found"。
+     */
+    private boolean closeSession(AgentSession session) {
+        if (AgentSession.STATUS_CLOSED.equals(session.getStatus())) {
+            return false;
+        }
         pool.unsubscribe(session.getAcpSessionId());
-        try {
-            ObjectNode params = MAPPER.createObjectNode();
-            params.put("sessionId", session.getAcpSessionId());
-            pool.acquire(session.getAgentKey()).client().request("session/close", params, 10_000);
-        } catch (RuntimeException e) {
-            // 部分 Agent 不支持 session/close，属正常，不当失败处理
-            log.debug("session/close 不受支持或被忽略: {}", e.getMessage());
+        // 只在进程还活着的时候发 session/close。
+        //
+        // 这里原先是 pool.acquire(...)，而 acquire 的语义是"没有就拉一个" —— 于是一个
+        // 进程早就退出的会话，关闭动作会先凭空拉起一个全新的 Agent 子进程，再对它发
+        // "关闭一个它从没见过的 sessionId"。回收器接进来之后这条路径会每分钟走一遍，
+        // 等于用回收动作不断制造新进程，与回收的目的正好相反。
+        if (session.getAcpSessionId() != null && pool.isRunning(session.getAgentKey())) {
+            try {
+                ObjectNode params = MAPPER.createObjectNode();
+                params.put("sessionId", session.getAcpSessionId());
+                pool.acquire(session.getAgentKey()).client().request("session/close", params, 10_000);
+            } catch (RuntimeException e) {
+                // 部分 Agent 不支持 session/close，属正常，不当失败处理
+                log.debug("session/close 不受支持或被忽略: {}", e.getMessage());
+            }
         }
         sessionMapper.closeSession(session.getId(), AgentSession.STATUS_CLOSED);
+        session.setStatus(AgentSession.STATUS_CLOSED);
         // 关掉会话也可能把最后一个占用的槽位释放掉
         markBusy(session.getAgentId());
+        log.info("会话已关闭: id={} agent={} cwd={} runCount={}",
+                session.getId(), session.getAgentKey(), session.getCwd(), session.getRunCount());
+        return true;
     }
 
     // ------------------------------------------------------------ 执行
@@ -552,7 +595,12 @@ public class AgentExecutionService {
             } catch (RuntimeException e) {
                 log.error("写入执行结果失败 runNo={}", run.getRunNo(), e);
             }
-            sessionMapper.updateStatus(session.getId(), AgentSession.STATUS_ACTIVE, run.getError());
+            // 用 updateStatusTouch：顺手把 last_active_at 推到此刻。
+            // 会话不在这里关（ACTIVE 的会话允许复用跑下一轮，比如"即时执行"），
+            // 但"最后一轮何时结束"必须如实记下来 —— 闲置回收器全靠这个时刻判断。
+            // 若沿用 updateStatus，last_active_at 会停在 run 开始那一刻，
+            // 一个跑了半小时的会话收尾时就显得"闲了半小时"，刚干完活就被回收。
+            sessionMapper.updateStatusTouch(session.getId(), AgentSession.STATUS_ACTIVE, run.getError());
             active.remove(run.getId());
             // 这一轮结束了，占用要立刻降回来。
             // 停在 BUSY 是最坏的"卡住"：进程好好的、页面显示忙碌、调度器再也不派活。

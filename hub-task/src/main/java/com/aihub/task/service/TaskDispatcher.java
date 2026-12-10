@@ -1604,13 +1604,11 @@ public class TaskDispatcher {
                 // 又写回 QUEUED —— 死循环，每轮都刷一条"任务失败"日志，永远停不下来。
                 fresh.setStatus(TaskStatus.FAILED);
                 taskService.log(fresh.getId(), TaskLog.TYPE_STATE, TaskLog.LEVEL_ERROR, "任务失败：" + reason);
-                // 失败路径同样要把参战记录收尾，否则页面显示"执行中"而任务已失败
-                taskAgentMapper.selectByTask(fresh.getId()).forEach(ta -> {
-                    if (TaskAgent.STATUS_RUNNING.equals(ta.getStatus())
-                            || TaskAgent.STATUS_ASSIGNED.equals(ta.getStatus())) {
-                        taskAgentMapper.updateStatus(ta.getId(), TaskAgent.STATUS_FAILED);
-                    }
-                });
+                // 失败路径同样要把参战记录收尾，否则页面显示"执行中"而任务已失败。
+                // 走 closeParticipants 而不是自己遍历：那里顺带会关掉这些记录名下的
+                // ACP 会话。失败的任务尤其要关 —— 一个失败后没人管的 ACTIVE 会话，
+                // 会让闲置进程回收器一直认为这个 Agent 还有活，子进程永远不释放。
+                taskService.closeParticipants(fresh.getId(), TaskAgent.STATUS_FAILED);
                 AgentRegistry a = fresh.getPrimaryAgentId() == null
                         ? null : agentMapper.selectById(fresh.getPrimaryAgentId());
                 updateAgentStats(a, false);

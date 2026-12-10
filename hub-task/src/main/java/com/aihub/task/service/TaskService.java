@@ -842,20 +842,59 @@ public class TaskService {
      *
      * <p>用 {@code selectByTask} + 逐条 {@code updateStatus} 而不是一条 UPDATE ... WHERE IN，
      * 是为了能记下到底收尾了几条写进日志；这张表一个任务最多三四行，逐条不慢。
+     *
+     * <p><b>顺带关掉这些记录名下的 ACP 会话</b>。任务进终态了，会话留着没有任何用处，
+     * 而它是有代价的：一条 ACTIVE 会话会让闲置进程回收器认为"这个 Agent 还有活"，
+     * 于是子进程永远不释放。实机查过一次，124 条会话的 {@code closed_at} 全都等于
+     * 上一次 Hub 启动的时刻 —— 它们不是正常收尾关的，是重启时批量清掉的。
+     *
+     * <p>关会话不看参战记录的<b>当前</b>状态：成功路径上主执行者已经被置成 DONE 了，
+     * 但它的会话同样要关。只认 {@code session_id} 有没有值。
      */
     public int closeParticipants(Long taskId, String toStatus) {
         if (taskId == null) {
             return 0;
         }
         int closed = 0;
-        for (TaskAgent ta : taskAgentMapper.selectByTask(taskId)) {
+        List<TaskAgent> all = taskAgentMapper.selectByTask(taskId);
+        for (TaskAgent ta : all) {
             String s = ta.getStatus();
             if (TaskAgent.STATUS_ASSIGNED.equals(s) || TaskAgent.STATUS_RUNNING.equals(s)) {
                 taskAgentMapper.updateStatus(ta.getId(), toStatus);
                 closed++;
             }
         }
+        closeSessionsOf(all);
         return closed;
+    }
+
+    /**
+     * 关掉这些参战记录名下的会话。包内可见，便于单测直接调。
+     *
+     * <p><b>尽力而为</b>：单条关不掉只记日志，不影响任务收尾。会话关不掉的最坏后果
+     * 是它多活一会儿 —— 闲置回收器还会再来一次，而"任务已经成功但收尾抛异常"
+     * 会让调用方把整个任务判成失败，那才是真事故。
+     *
+     * <p><b>只关得掉"最后一次"</b>：{@code hub_task_agent.session_id} 每次
+     * {@code executeStep} 都会被新会话覆盖（一个任务多步骤就是多个会话），
+     * 前面几步的会话在这里已经找不到 id 了。那些靠
+     * {@code SessionReaper} 的闲置回收兜底 —— 这也是回收器必须存在的理由。
+     */
+    void closeSessionsOf(List<TaskAgent> participants) {
+        if (participants == null || participants.isEmpty()) {
+            return;
+        }
+        for (TaskAgent ta : participants) {
+            if (ta.getSessionId() == null) {
+                continue;
+            }
+            try {
+                executionService.closeSessionById(ta.getSessionId());
+            } catch (RuntimeException e) {
+                log.warn("任务 {} 收尾时关闭会话 {} 失败（不影响收尾）：{}",
+                        ta.getTaskId(), ta.getSessionId(), e.getMessage());
+            }
+        }
     }
 
     public HubTask pause(String taskNo) {

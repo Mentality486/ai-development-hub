@@ -56,6 +56,9 @@ hub:
     models: ${RELAY_MODELS}
   agent:
     run-timeout-ms: ${HUB_AGENT_RUN_TIMEOUT_MS:1800000}
+    session-idle-minutes: ${HUB_AGENT_SESSION_IDLE_MINUTES:60}
+    reap-interval-ms: ${HUB_AGENT_REAP_INTERVAL_MS:300000}
+    reap-processes: ${HUB_AGENT_REAP_PROCESSES:true}
   task:
     enabled: ${HUB_TASK_ENABLED:true}
     poll-interval-ms: ${HUB_TASK_POLL_INTERVAL_MS:5000}

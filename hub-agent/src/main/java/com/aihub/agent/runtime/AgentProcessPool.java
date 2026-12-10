@@ -132,6 +132,23 @@ public class AgentProcessPool {
         return (int) pool.values().stream().filter(p -> p.client().isAlive()).count();
     }
 
+    /**
+     * 当前真正活着的常驻进程对应的 agentKey。
+     *
+     * <p>给空闲回收器用：它需要知道"现在有哪些进程占着资源"，再逐个判断还有没有
+     * 理由留着。返回的是快照，调用方遍历期间池可能变化，所以遍历里必须容忍
+     * {@link #evict} 找不到进程（那说明别人已经关过了）。
+     */
+    public java.util.Set<String> runningAgentKeys() {
+        java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+        pool.forEach((key, p) -> {
+            if (p.client().isAlive()) {
+                keys.add(key);
+            }
+        });
+        return keys;
+    }
+
     /** 关闭某 Agent 的进程（取消全部会话、释放子进程）。 */
     public void evict(String agentKey) {
         Pooled p = pool.remove(agentKey);

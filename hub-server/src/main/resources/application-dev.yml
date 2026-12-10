@@ -100,6 +100,16 @@ hub:
     # 单次 Agent 执行的总超时（毫秒）。OpenCode 跑一个真实改动约 4-220 秒，
     # 给到 30 分钟是为了容纳大项目上的多轮工具调用。
     run-timeout-ms: ${HUB_AGENT_RUN_TIMEOUT_MS:1800000}
+    # 闲置会话回收阈值（分钟）。0 或负数 = 关掉这个功能。
+    # 默认 60 而不是 5：会话留着是有价值的 —— 同一工作区再跑一轮时 Agent 还带着上下文；
+    # 真正该急的是泄漏，而泄漏的量级是小时和天，不是分钟。
+    session-idle-minutes: ${HUB_AGENT_SESSION_IDLE_MINUTES:60}
+    # 回收轮询间隔（毫秒）。默认 5 分钟一轮，单实例部署够用。
+    reap-interval-ms: ${HUB_AGENT_REAP_INTERVAL_MS:300000}
+    # 是否回收"已经没有任何打开会话"的常驻 Agent 子进程。默认开。
+    # 不单独配"闲置多少分钟"：进程该不该留的唯一判据是还有没有打开的会话，
+    # 另记一份时间戳必然和库里那份漂开。
+    reap-processes: ${HUB_AGENT_REAP_PROCESSES:true}
     # 沙箱：把 Agent 子进程关进 bubblewrap 的 mount namespace。
     # 默认关闭 —— 开错的表现是"Agent 起不来"或"能起但写不了文件"，会打断所有任务，
     # 所以默认取不影响现有链路的那一侧，由人确认后打开。

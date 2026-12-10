@@ -34,17 +34,19 @@ class TaskParticipantCloseTest {
 
     private HubTaskMapper taskMapper;
     private TaskAgentMapper taskAgentMapper;
+    private AgentExecutionService executionService;
     private TaskService service;
 
     @BeforeEach
     void setUp() {
         taskMapper = mock(HubTaskMapper.class);
         taskAgentMapper = mock(TaskAgentMapper.class);
+        executionService = mock(AgentExecutionService.class);
         TaskStepMapper stepMapper = mock(TaskStepMapper.class);
         TaskLogMapper logMapper = mock(TaskLogMapper.class);
         service = new TaskService(taskMapper, stepMapper, taskAgentMapper, logMapper,
                 mock(AgentRegistryMapper.class), mock(AgentCapabilityMapper.class),
-                mock(AgentExecutionService.class), null, null);
+                executionService, null, null);
     }
 
     private static TaskAgent participant(long id, String status) {
@@ -54,6 +56,12 @@ class TaskParticipantCloseTest {
         ta.setAgentId(1L);
         ta.setRole(TaskAgent.ROLE_PRIMARY);
         ta.setStatus(status);
+        return ta;
+    }
+
+    private static TaskAgent withSession(long id, String status, Long sessionId) {
+        TaskAgent ta = participant(id, status);
+        ta.setSessionId(sessionId);
         return ta;
     }
 
@@ -121,5 +129,60 @@ class TaskParticipantCloseTest {
         // 这里只验证方法照实执行；真正的约束是调用方不该这么传。
         // 写这条是为了留个记号：新增调用点时看一眼 toStatus 是不是终态。
         assertEquals(1, service.closeParticipants(9L, TaskAgent.STATUS_CANCELLED));
+    }
+
+    // ------------------------------------------------- 会话收尾（本次新增）
+
+    @Test
+    @DisplayName("收尾时把参战记录名下的会话一起关掉")
+    void closesSessionsOfParticipants() {
+        // 任务进终态后，会话留着没用；更糟的是它会让闲置进程回收器
+        // 一直认为这个 Agent 还有活，子进程永远不释放。
+        when(taskAgentMapper.selectByTask(9L)).thenReturn(List.of(
+                withSession(1L, TaskAgent.STATUS_RUNNING, 501L),
+                withSession(2L, TaskAgent.STATUS_ASSIGNED, 502L)));
+
+        service.closeParticipants(9L, TaskAgent.STATUS_FAILED);
+
+        verify(executionService).closeSessionById(501L);
+        verify(executionService).closeSessionById(502L);
+    }
+
+    @Test
+    @DisplayName("已经结束的参战记录，名下的会话照样要关")
+    void closesSessionEvenIfParticipantAlreadyDone() {
+        // 成功路径上主执行者早被置成 DONE 了，但它的会话同样是开着的。
+        // 关会话只看 session_id 有没有值，不看参战记录的当前状态。
+        when(taskAgentMapper.selectByTask(9L)).thenReturn(List.of(
+                withSession(1L, TaskAgent.STATUS_DONE, 601L)));
+
+        service.closeParticipants(9L, TaskAgent.STATUS_SKIPPED);
+
+        verify(executionService).closeSessionById(601L);
+    }
+
+    @Test
+    @DisplayName("没有 session_id 的记录跳过，不拿 null 去查库")
+    void skipsRecordsWithoutSession() {
+        when(taskAgentMapper.selectByTask(9L)).thenReturn(List.of(
+                withSession(1L, TaskAgent.STATUS_RUNNING, null)));
+
+        service.closeParticipants(9L, TaskAgent.STATUS_CANCELLED);
+
+        verify(executionService, never()).closeSessionById(any());
+    }
+
+    @Test
+    @DisplayName("单条会话关不掉不能把整个任务收尾带崩")
+    void sessionCloseFailureDoesNotBreakTeardown() {
+        // 最坏后果只是那条会话多活一会儿，回收器还会再来一次；
+        // 而"任务已经成功但收尾抛异常"会让调用方把任务判成失败，那才是真事故。
+        when(taskAgentMapper.selectByTask(9L)).thenReturn(List.of(
+                withSession(1L, TaskAgent.STATUS_RUNNING, 701L),
+                withSession(2L, TaskAgent.STATUS_RUNNING, 702L)));
+        when(executionService.closeSessionById(701L)).thenThrow(new RuntimeException("ACP 忙"));
+
+        assertEquals(2, service.closeParticipants(9L, TaskAgent.STATUS_FAILED));
+        verify(executionService).closeSessionById(702L);
     }
 }
